@@ -1,0 +1,104 @@
+namespace lantern
+
+fn load_text(mut g: Game, mut r: wgpu_render.Renderer, path: str) -> bool needs { std.sys.Fs, wgpu.Setup, wgpu.Frame } fails { wgpu_render.NoGpu } {
+    if path.is_empty() { return true }
+    let bytes: Option<Vec<u8>> = try std.sys.Fs.read(path)
+    let .Some(data) = move bytes else { return false }
+    let asset: Option<assets.Asset> = try assets.decode(path, move data)
+    let .Some(.Font(font)) = move asset else { return false }
+    let glyphs = game_text.Glyphs.new(move font, 16, 1, 512)
+    let ready: Option<()> = try glyphs.prepare("灯りを集めて神社へ スペースでジャンプ")
+    if ready is .None { return false }
+    assert r.add(glyphs.atlas.page)? == glyphs.atlas.id
+    g.font = .Some(move glyphs)
+    true
+}
+
+fn shot(path: str, frame: u32) needs { wgpu.Setup, wgpu.Frame, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks }
+    fails { wgpu_render.NoGpu, std.sys.IoError, png.Error } {
+    let r = wgpu_render.Renderer.offscreen()?
+    defer r.close()
+    let out = r.make_offscreen(W * 2, H * 2)?
+    defer out.close()
+    let g = Game.new()
+    if !load_text(mut g, mut r, path)? { fail wgpu_render.NoGpu { what: "font" } }
+    if frame > 0 { play_to(mut g, frame) }
+    let c = raster2d.Canvas.new()
+    c.begin(W, H, raster2d.BLACK)
+    game_app.Game.draw(g, mut c, 1.0)
+    r.render(c, out.screen)?
+    let image = out.read(r)?
+    let rgba: Vec<u8> = Vec.with_capacity(image.pixels.len() * 4)
+    for p in image.pixels { rgba.push_u32_le(p) }
+    let bytes = png.encode(png.Image { width: image.width.to_u64(), height: image.height.to_u64(), rgba: move rgba }, .Parallel)?
+    std.sys.Stdio.write_out(bytes.view_of())?
+}
+
+fn sound_effect(base: f32, slope: f32) -> game_audio.Sound {
+    let data: Vec<f32> = []
+    let phase = 0.0f32
+    for i in 0..4800u32 {
+        let t = i.to_f32() / 4800.0
+        phase += (base + t * slope) * 6.283185 / 48000.0
+        data.push(phase.sin() * (1.0 - t) * (1.0 - t) * 0.14)
+    }
+    game_audio.Sound.new(1, 48000, data[..])
+}
+
+fn close_audio(move output: Option<audio_native.Speaker>) needs { audio_native.Device } {
+    let .Some(s) = move output else { return }
+    s.close()
+}
+
+fn feed(mut out: Option<audio_native.Speaker>, mut mixer: game_audio.Mixer, mut music: game_audio.Music) needs { audio_native.Device } {
+    let .Some(s) = std.mem.replace(mut out, .None) else { return }
+    let _ = s.feed(mut mixer, mut music)
+    out = .Some(move s)
+}
+
+fn play(path: str, smoke: bool) needs { wgpu.Setup, wgpu.Frame, wgpu_glfw.Glfw, audio_native.Device, std.sys.Fs }
+    fails { wgpu_render.NoGpu } {
+    let app = game_app.App.open(c"Lantern Run", W, H)?
+    defer app.close()
+    wgpu_glfw.Glfw.set_window_size(app.window.window, 1152, 648)
+    bind(mut app.bindings)
+    let g = Game.new()
+    if !load_text(mut g, mut app.window.renderer, path)? { fail wgpu_render.NoGpu { what: "font" } }
+    let mixer = game_audio.Mixer.new(48000)
+    let music = game_audio.Music {}
+    for (base, slope) in [(210.0f32, 550.0f32), (980.0, 460.0), (155.0, -110.0)] {
+        let _ = mixer.add(sound_effect(base, slope))
+    }
+    let speaker = if smoke { audio_native.Speaker.silent(48000, 1600) } else { audio_native.Speaker.open(48000, 1600) }
+    defer close_audio(move speaker)
+    if smoke { play_to(mut g, 100) }
+    while app.frame() {
+        while app.next() {
+            if !game_app.Game.update(mut g, app.input) { return }
+            if g.sound is .Some(id) { let _ = mixer.play(id, game_audio.Play {}) }
+        }
+        app.canvas.begin(W, H, raster2d.BLACK)
+        game_app.Game.draw(g, mut app.canvas, app.alpha)
+        feed(mut speaker, mut mixer, mut music)
+        let _ = app.window.present(app.canvas)?
+        if smoke && app.input.tick >= 8 { break }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    let args = std.os.args()
+    let path = std.sys.Env.var("LANTERN_FONT") ?? ""
+    try {
+        provide { wgpu.Setup, wgpu.Frame, wgpu_glfw.Glfw, audio_native.Device, std.tasks.PoolTasks } {
+            if args.contains("--shot") {
+                let frame = if args.len() > 1 { std.num.parse_u64(args[1])? } else { 273u64 }
+                if frame > 900 { std.sys.Stdio.eprintln("Use a tick from 0 to 900"); return 1 }
+                shot(path, frame.to_u32())?
+            } else { play(path, args.contains("--smoke"))? }
+            0
+        }
+    } catch {
+        wgpu_render.NoGpu { what } => { std.sys.Stdio.eprintln("Lantern Run failed at $what"); 1 }
+        _ => { std.sys.Stdio.eprintln("Lantern Run failed while reading arguments or writing PNG"); 1 }
+    }
+}

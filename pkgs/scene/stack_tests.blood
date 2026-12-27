@@ -1,0 +1,16 @@
+namespace scene
+
+test "overlays preserve local time and reset discards suspended scenes" {
+    let s = Stack.new("play")
+    s.advance()
+    s.push("pause")
+    s.push("settings")
+    s.replace("keys")
+    assert s.depth() == 3 && s.active.ticks == 0
+    assert s.pop() && s.active.state == "pause"
+    assert s.pop() && s.active.state == "play" && s.active.ticks == 1
+    assert !s.pop()
+    s.push("pause")
+    s.reset("title")
+    assert !s.pop() && s.active.ticks == 0 && s.active.state == "title"
+}

@@ -1,0 +1,29 @@
+namespace lantern
+
+test "pause suspends the run, defeat retries and escape exits" {
+    let g = Game.new()
+    let input = game_app.Input.new()
+    for action in [JUMP, 100u32, PAUSE] {
+        input.advance([action])
+        assert game_app.Game.update(mut g, input)
+    }
+    assert g.screens.active.state == .Pause
+    let x = g.run.x
+    input.advance([])
+    assert game_app.Game.update(mut g, input) && g.run.x == x
+    input.advance([PAUSE])
+    assert game_app.Game.update(mut g, input) && g.screens.active.state == .Run
+    for _ in 0..400 { input.advance([]); assert game_app.Game.update(mut g, input) }
+    assert g.screens.active.state == .Result && g.run.hearts == 0
+    input.advance([JUMP])
+    assert game_app.Game.update(mut g, input) && g.run.hearts == 3
+    input.advance([EXIT])
+    assert !game_app.Game.update(mut g, input)
+}
+
+test "the same inputs can collect all ten lights and reach the shrine" {
+    let g = Game.new()
+    play_to(mut g, 900)
+    assert g.run.score == 10 && g.run.hearts == 3
+    assert g.screens.active.state == .Result && g.run.x >= GOAL
+}

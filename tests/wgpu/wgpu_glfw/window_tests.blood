@@ -13,6 +13,9 @@ test "X11 surface draws after resizing, changing vsync and reopening" {
             assert app.poll()
             assert app.present(c)?
             assert app.renderer.stats.draws == 1
+            app.renderer.post_fx = .Some(wgpu_render.PostFx { fxaa: true, ssao: .Some(wgpu_render.Ssao {}) })
+            assert app.present(c)?
+            assert app.renderer.post_passes() == 5
             Glfw.set_window_size(app.window, 144, 72)
             app.set_vsync(false)
             assert app.poll()
@@ -22,6 +25,7 @@ test "X11 surface draws after resizing, changing vsync and reopening" {
             defer scene.close()
             let stage = scene3d.Stage.new()
             assert app.present_scene(mut scene, stage, c)?
+            assert app.renderer.post_passes() == 6
             app.renderer.wait()
         }
         assert wgpu.Setup.error_count() == 0
@@ -39,5 +43,31 @@ test "a failed frame drops its acquired surface texture" {
         c.begin(64, 64, raster2d.BLACK)
         assert app.present(c)?
         assert wgpu.Setup.error_count() == 0
+    }
+}
+
+pub extern service Inject {
+    fn tap(window: Window) = "kw_test_tap"
+}
+
+test "quick taps and scroll accumulate until simulation captures input" {
+    provide { wgpu.Setup, wgpu.Frame, Glfw, Inject } {
+        let app = App.open(c"input", 64, 48, true)?
+        defer app.close()
+        assert app.poll_events()
+        Inject.tap(app.window)
+        assert app.poll_events()
+        assert app.poll_events()
+        app.capture()
+        assert app.keys.just_pressed(KEY_SPACE) && app.mouse.just_pressed(MOUSE_LEFT)
+        assert app.wheel_x == -1.0 && app.wheel_y == 3.0
+        Inject.tap(app.window)
+        app.capture()
+        assert app.keys.just_released(KEY_SPACE) && app.mouse.just_released(MOUSE_LEFT)
+        app.capture()
+        assert app.keys.just_pressed(KEY_SPACE) && app.mouse.just_pressed(MOUSE_LEFT)
+        assert app.wheel_x == 0.0 && app.wheel_y == 0.0
+        app.capture()
+        assert app.keys.just_released(KEY_SPACE) && app.mouse.just_released(MOUSE_LEFT)
     }
 }

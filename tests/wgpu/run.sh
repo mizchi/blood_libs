@@ -6,9 +6,16 @@ root=$PWD
 packages=(game_loop maxrects raster2d geom3d scene3d wgpu wgpu_render)
 case ${1:-} in
     headless) tests=(wgpu wgpu_render) ;;
-    window)   tests=(wgpu_glfw); packages+=(wgpu_glfw) ;;
+    window)   tests=(wgpu_glfw game_app); packages+=(wgpu_glfw game_app) ;;
     bench)    tests=() ;;
-    demo)     tests=(); packages+=(png) ;;
+    demo)
+        if [[ $# -gt 2 || ( $# -eq 2 && $2 != --bench ) ]]; then
+            echo "usage: $0 demo [--bench]" >&2
+            exit 2
+        fi
+        tests=()
+        packages+=(png)
+        ;;
     *) echo "usage: $0 headless|window|demo|bench" >&2; exit 2 ;;
 esac
 bash tools/setup-wgpu.sh
@@ -23,6 +30,9 @@ done
 for pkg in "${tests[@]}"; do
     cp tests/wgpu/"$pkg"/*.blood "$tmp/pkgs/$pkg/"
 done
+if [[ $1 == window ]]; then
+    cat tests/wgpu/wgpu_glfw/input.c >> "$tmp/pkgs/wgpu_glfw/surface.c"
+fi
 if [[ $1 == bench ]]; then
     cp -R tests/wgpu/bench "$tmp/pkgs/wgpu_bench"
     cd "$tmp"
@@ -33,10 +43,11 @@ elif [[ $1 == demo ]]; then
     cp tests/wgpu/{package,demo}.blood "$tmp/pkgs/wgpu_demo/"
     cd "$tmp"
     blood build wgpu_demo.main -o "$tmp/beacon" --opt 3
-    "$tmp/beacon" > "$tmp/beacon.png"
+    "$tmp/beacon" "${@:2}" > "$tmp/beacon.png"
+    "$tmp/beacon" --post-fx "${@:2}" > "$tmp/beacon-postfx.png"
     mkdir -p "$root/dist/wgpu"
-    cp "$tmp/beacon.png" "$root/dist/wgpu/"
-    echo "Wrote dist/wgpu/beacon.png"
+    cp "$tmp/beacon.png" "$tmp/beacon-postfx.png" "$root/dist/wgpu/"
+    echo "Wrote dist/wgpu/beacon.png and dist/wgpu/beacon-postfx.png"
 else
     cd "$tmp"
     for pkg in "${tests[@]}"; do

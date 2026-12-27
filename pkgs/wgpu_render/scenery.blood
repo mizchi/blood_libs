@@ -370,7 +370,14 @@ pub fn Renderer.render_scene(mut r: Renderer, mut s: Scenery, stage: scene3d.Sta
     }
     let encoder = wgpu.Frame.encoder(r.device, .None)
     errdefer wgpu.Frame.release_encoder(encoder)
-    s.encode(r, encoder, stage, screen)?
+    let format = if r.post_fx.is_some() { wgpu.FORMAT_RGBA16_FLOAT } else { screen.format }
+    let backing = s.fit(Screen { format: format, ..screen })?
+    let depth: Option<CameraDepth> = if r.post_fx is .Some(fx) && fx.uses_depth() {
+        .Some(CameraDepth { view: backing.depth_view, samples: s.samples })
+    } else { .None }
+    let to = r.post_target(screen, depth)?
+    s.encode(r, encoder, stage, to, backing, depth.is_some())?
+    r.post.encode(encoder, screen)
     r.encode(encoder, c, screen, true)?
     r.submit(encoder)
 }
@@ -420,9 +427,8 @@ fn Scenery.write_things(s: Scenery, queue: wgpu.Queue, things: Vec<[u32; 16]>, a
     at + things.len()
 }
 
-fn Scenery.encode(mut s: Scenery, r: Renderer, encoder: wgpu.CommandEncoder, stage: scene3d.Stage, to: Screen) needs { wgpu.Setup, wgpu.Frame } fails { NoGpu } {
+fn Scenery.encode(mut s: Scenery, r: Renderer, encoder: wgpu.CommandEncoder, stage: scene3d.Stage, to: Screen, backing: Backing, keep_depth: bool) needs { wgpu.Setup, wgpu.Frame } fails { NoGpu } {
     let look = s.look(to.format)?
-    let backing = s.fit(to)?
     s.upload(r.queue, r.info.limits, stage)?
     s.stats = Stats {}
     let none = std.ffi.CSize.from_u64(0)
@@ -437,8 +443,9 @@ fn Scenery.encode(mut s: Scenery, r: Renderer, encoder: wgpu.CommandEncoder, sta
     let k = stage.clear
     let resolve: Option<wgpu.TextureView> = if backing.color.is_some() { .Some(to.view) } else { .None }
     let color = if backing.color is .Some((_, view)) { view } else { to.view }
-    let pass = wgpu.Frame.begin_scene(
-        encoder, .Some(color), resolve, backing.depth_view, k.r().to_f32() / 255.0, k.g().to_f32() / 255.0, k.b().to_f32() / 255.0
+    let pass = wgpu.Frame.begin_scene_with_depth(
+        encoder, .Some(color), resolve, backing.depth_view, k.r().to_f32() / 255.0, k.g().to_f32() / 255.0, k.b().to_f32() / 255.0,
+        if keep_depth { 1 } else { 0 }
     )
     wgpu.Frame.set_bind_group(pass, 0, s.scene_group, none, .None)
     // 空と粒子は画像を使わないが、枠は埋めておく必要がある。

@@ -3,8 +3,6 @@ namespace wgpu_glfw
 
 const GLFW_CLIENT_API: i32 = 0x22001
 const GLFW_NO_API: i32 = 0
-const GLFW_STICKY_KEYS: i32 = 0x33002
-const GLFW_STICKY_MOUSE_BUTTONS: i32 = 0x33003
 
 /// よく使うキーの番号（GLFW と同じ）。英字と数字は ASCII の大文字。
 pub const KEY_SPACE: u32 = 32
@@ -27,6 +25,14 @@ pub struct App {
     vsync: bool
     keys: game_loop.Buttons
     mouse: game_loop.Buttons
+    pad: game_loop.Buttons
+    pad_id: i32 = -1
+    axes: [f32; 6] = [0.0; 6]
+    wheel_x: f64 = 0.0
+    wheel_y: f64 = 0.0
+    priv keyboard: game_loop.PressLatch = game_loop.PressLatch {}
+    priv pointer: game_loop.PressLatch = game_loop.PressLatch {}
+    priv controller: game_loop.PressLatch = game_loop.PressLatch {}
     /// 画素での位置。
     mouse_x: f32
     mouse_y: f32
@@ -43,12 +49,11 @@ pub fn App.open_with(title: std.ffi.CStr, width: u32, height: u32, vsync: bool, 
     Glfw.hint(GLFW_CLIENT_API, GLFW_NO_API)
     let .Some(window) = Glfw.create_window(width.to_i32(), height.to_i32(), title, .None, .None) else { fail wgpu_render.NoGpu { what: "window" } }
     errdefer Glfw.destroy_window(window)
-    // 1フレームの間に押して離しても、次に読むときまでは押したことにする。
-    for mode in [GLFW_STICKY_KEYS, GLFW_STICKY_MOUSE_BUTTONS] { Glfw.set_input_mode(window, mode, 1) }
+    Glfw.watch(window)
     let (surface, renderer) = connect(window, options)?
     let app = App {
         window: window, surface: surface, renderer: move renderer, format: 0, width: 0, height: 0, vsync: vsync
-        keys: game_loop.Buttons.new(), mouse: game_loop.Buttons.new(), mouse_x: 0.0, mouse_y: 0.0
+        keys: game_loop.Buttons.new(), pad: game_loop.Buttons.new(), mouse: game_loop.Buttons.new(), mouse_x: 0.0, mouse_y: 0.0
     }
     app.resize() catch { wgpu_render.NoGpu { what } => {
         wgpu.Setup.release_surface(surface)
@@ -94,22 +99,33 @@ fn App.resize(mut a: App) needs { Glfw } fails { wgpu_render.NoGpu } {
     if a.format == 0 { fail wgpu_render.NoGpu { what: "surface format" } }
 }
 
-/// 入力を読む。窓が閉じられたら false。1フレームに1回呼ぶ。
-pub fn App.poll(mut a: App) -> bool needs { Glfw } {
+/// 描画ごとにイベントを集める。更新がないフレームでも呼ぶ。
+pub fn App.poll_events(mut a: App) -> bool needs { Glfw } {
     Glfw.poll_events()
-    a.keys.begin()
-    for key in 32..97i32 { if Glfw.key(a.window, key) == 1 { a.keys.press(key.to_u32()) } }
-    for key in 256..349i32 { if Glfw.key(a.window, key) == 1 { a.keys.press(key.to_u32()) } }
-    a.keys.finish()
+    let buttons = 0u32
+    a.pad_id = Glfw.pad(mut a.axes, mut buttons)
+    for i in 0..15u32 { a.controller.set(i, ((buttons >> i) & 1) != 0) }
+    Glfw.should_close(a.window) == 0
+}
+
+/// 更新ごとに1回。押した瞬間とホイールの移動は最初の更新だけに渡す。
+pub fn App.capture(mut a: App) needs { Glfw } {
+    Glfw.take(a.window, mut a.keyboard.held, mut a.keyboard.pressed, mut a.pointer.held[0],
+        mut a.pointer.pressed[0], mut a.wheel_x, mut a.wheel_y)
+    a.keyboard.take(mut a.keys)
+    a.pointer.take(mut a.mouse)
+    a.controller.take(mut a.pad)
     let at: [f64; 2] = [0.0; 2]
-    let held = 0u32
-    Glfw.mouse(a.window, mut at, mut held)
+    let ignored = 0u32
+    Glfw.mouse(a.window, mut at, mut ignored)
     a.mouse_x = at[0].to_f32()
     a.mouse_y = at[1].to_f32()
-    a.mouse.begin()
-    for button in 0..3u32 { if (held >> button) & 1 == 1 { a.mouse.press(button) } }
-    a.mouse.finish()
-    Glfw.should_close(a.window) == 0
+}
+
+pub fn App.poll(mut a: App) -> bool needs { Glfw } {
+    let open = a.poll_events()
+    a.capture()
+    open
 }
 
 /// 描いて窓に出す。窓の大きさが変わった直後などで出せなければ、そのフレームは飛ばして false。

@@ -1,0 +1,43 @@
+namespace raster2d
+
+@derive(Copy)
+pub struct Particle {
+    x: f32, y: f32, vx: f32, vy: f32, life: f32, size: f32, color: Color, age: f32 = 0.0
+}
+
+/// Fixed-capacity emitter. Expired particles are compacted in painter's order.
+pub struct Particles { priv items: Vec<Particle>, priv limit: u64 }
+
+pub fn Particles.new(limit: u64) -> Particles { Particles { items: Vec.with_capacity(limit), limit: limit } }
+pub fn Particles.len(p: Particles) -> u64 { p.items.len() }
+
+pub fn Particles.emit(mut p: Particles, part: Particle) -> bool {
+    if p.items.len() >= p.limit || part.life <= 0.0 || part.age >= part.life || part.size <= 0.0 { return false }
+    p.items.push(part)
+    true
+}
+
+pub fn Particles.update(mut p: Particles, seconds: f32, gravity: f32) {
+    if seconds <= 0.0 { return }
+    let kept = 0u64
+    for i in 0..p.items.len() {
+        let a = p.items[i]
+        a.age += seconds
+        if a.age >= a.life { continue }
+        a.x += a.vx * seconds
+        a.y += (a.vy + 0.5 * gravity * seconds) * seconds
+        a.vy += gravity * seconds
+        p.items[kept] = a
+        kept += 1
+    }
+    p.items.truncate(kept)
+}
+
+pub fn Particles.draw(p: Particles, mut canvas: Canvas, camera: Camera2d) {
+    for a in p.items {
+        let (x, y) = camera.screen(a.x, a.y)
+        let left = 1.0 - a.age / a.life
+        let side = a.size * camera.zoom * left
+        canvas.rect(x - side * 0.5, y - side * 0.5, side, side, a.color.fade((a.color.a().to_f32() * left).to_u32()))
+    }
+}

@@ -63,3 +63,59 @@ pub fn Buttons.just_released(b: Buttons, button: u32) -> bool { !has(b.now, butt
 pub fn Buttons.duration(b: Buttons, button: u32) -> u32 {
     if has(b.now, button) { b.frame - b.since[button.to_u64()] + 1 } else { 0 }
 }
+
+/// Kagura の PressLatch。入力イベントの受け取りとゲームの更新を分ける。
+pub struct PressLatch {
+    held: [u64; 8] = [0; 8]
+    pressed: [u64; 8] = [0; 8]
+}
+
+/// イベントのない機器では、前回の標本との比較から押し始めを記録する。
+pub fn PressLatch.set(mut l: PressLatch, code: u32, down: bool) {
+    if code >= BUTTON_COUNT { return }
+    let i = code >> 6
+    let bit = 1u64 << (code & 63)
+    if down {
+        l.pressed[i] |= bit & ~l.held[i]
+        l.held[i] |= bit
+    } else { l.held[i] &= ~bit }
+}
+
+/// 1更新だけの短押し。前回も押していたら一度離し、次の更新で再度押す。
+pub fn PressLatch.take(mut l: PressLatch, mut out: Buttons) {
+    out.begin()
+    for i in 0..WORDS {
+        let waiting = out.before[i] & l.pressed[i]
+        out.now[i] = (l.held[i] | l.pressed[i]) & ~waiting
+        l.pressed[i] = waiting
+    }
+    out.finish()
+}
+
+@derive(Copy, Eq)
+pub enum Control { Key(u32), Mouse(u32), Pad(u32) }
+
+/// 同じ操作に複数の入力を割り当てられる。どれかを押していれば操作は継続。
+pub struct Bindings { priv pairs: Vec<(u32, Control)> = [] }
+pub fn Bindings.new() -> Bindings { Bindings {} }
+
+pub fn Bindings.bind(mut b: Bindings, action: u32, control: Control) {
+    if action < BUTTON_COUNT && !b.pairs.contains((action, control)) { b.pairs.push((action, control)) }
+}
+
+pub fn Bindings.clear(mut b: Bindings, action: u32) {
+    b.pairs = [pair for pair in b.pairs if pair.0 != action]
+}
+
+pub fn Bindings.update(b: Bindings, mut actions: Buttons, keys: Buttons, mouse: Buttons, pad: Buttons) {
+    actions.begin()
+    for (action, control) in b.pairs {
+        let down = match control {
+            .Key(k) => keys.is_pressed(k)
+            .Mouse(k) => mouse.is_pressed(k)
+            .Pad(k) => pad.is_pressed(k)
+        }
+        if down { actions.press(action) }
+    }
+    actions.finish()
+}

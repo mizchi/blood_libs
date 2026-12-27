@@ -1,0 +1,77 @@
+namespace game_text
+
+@derive(Copy)
+struct Point { x: f32, y: f32 }
+
+fn mix(a: Point, b: Point, t: f32) -> Point { Point { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t } }
+
+/// Convert font units (Y up) to mask pixels (Y down), then flatten each curve.
+fn edges(path: [outline.Segment], scale: f32, left: f32, top: f32) -> Vec<(Point, Point)> {
+    let out: Vec<(Point, Point)> = []
+    let start = Point { x: 0.0, y: 0.0 }
+    let pen = start
+    for part in path {
+        match part {
+            .Move { x, y } => { start = Point { x: x, y: y }; pen = start }
+            .Line { x, y } => { let to = Point { x: x, y: y }; out.push((pen, to)); pen = to }
+            .Close => { out.push((pen, start)); pen = start }
+            .Quad { x1, y1, x, y } => {
+                let a = pen
+                let b = Point { x: x1, y: y1 }
+                let c = Point { x: x, y: y }
+                for i in 1..13u32 {
+                    let t = i.to_f32() / 12.0
+                    let to = mix(mix(a, b, t), mix(b, c, t), t)
+                    out.push((pen, to))
+                    pen = to
+                }
+            }
+            .Curve { x1, y1, x2, y2, x, y } => {
+                let a = pen
+                let b = Point { x: x1, y: y1 }
+                let c = Point { x: x2, y: y2 }
+                let d = Point { x: x, y: y }
+                for i in 1..17u32 {
+                    let t = i.to_f32() / 16.0
+                    let middle = mix(b, c, t)
+                    let to = mix(mix(mix(a, b, t), middle, t), mix(middle, mix(c, d, t), t), t)
+                    out.push((pen, to))
+                    pen = to
+                }
+            }
+        }
+    }
+    for i in 0..out.len() {
+        let (a, b) = out[i]
+        out[i] = (Point { x: a.x * scale - left, y: -a.y * scale - top }, Point { x: b.x * scale - left, y: -b.y * scale - top })
+    }
+    out
+}
+
+/// Nonzero winding, 4x4 coverage per pixel.
+fn mask(path: [outline.Segment], scale: f32, left: f32, top: f32, w: u32, h: u32) -> raster2d.Image {
+    let lines = edges(path, scale, left, top)
+    let image = raster2d.Image.new(w, h, raster2d.CLEAR)
+    let hits: Vec<(f32, i32)> = []
+    for row in 0..h * 4 {
+        let y = (row.to_f32() + 0.5) * 0.25
+        hits.clear()
+        for (a, b) in lines {
+            if (a.y > y) == (b.y > y) { continue }
+            let x = a.x + (b.x - a.x) * ((y - a.y) / (b.y - a.y))
+            hits.push((x, if b.y > a.y { 1 } else { -1 }))
+        }
+        hits.sort_by() { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } }
+        let winding = 0i32
+        let index = 0u64
+        for col in 0..w * 4 {
+            let x = (col.to_f32() + 0.5) * 0.25
+            while index < hits.len() && hits[index].0 <= x { winding += hits[index].1; index += 1 }
+            if winding != 0 { image.pixels[row / 4 * w + col / 4] += 1 }
+        }
+    }
+    for i in 0..image.pixels.len() {
+        image.pixels[i] = raster2d.WHITE.fade((image.pixels[i] * 255 + 8) / 16).bits
+    }
+    image
+}

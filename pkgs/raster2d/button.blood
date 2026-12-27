@@ -1,0 +1,19 @@
+namespace raster2d
+
+/// A pointer click starts and ends inside. Focused buttons also accept a keyboard action.
+@derive(Copy)
+pub struct Button { x: f32, y: f32, width: f32, height: f32, hot: bool = false, held: bool = false }
+
+pub fn Button.update(mut b: Button, x: f32, y: f32, pointer: game_loop.Buttons, button: u32, activate: bool) -> bool {
+    b.hot = x >= b.x && y >= b.y && x < b.x + b.width && y < b.y + b.height
+    if pointer.just_pressed(button) { b.held = b.hot }
+    let clicked = b.held && b.hot && pointer.just_released(button)
+    if !pointer.is_pressed(button) { b.held = false }
+    clicked || activate
+}
+
+pub fn Button.draw(b: Button, mut c: Canvas, label: str, dot: f32, normal: Color, hover: Color, ink: Color) {
+    let offset: f32 = if b.held && b.hot { 2.0 } else { 0.0 }
+    c.rect(b.x, b.y + offset, b.width, b.height, if b.hot { hover } else { normal })
+    c.text(b.x + (b.width - text_width(label, dot)) * 0.5, b.y + (b.height - dot * 5.0) * 0.5 + offset, label, dot, ink)
+}

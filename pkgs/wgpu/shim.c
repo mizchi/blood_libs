@@ -159,6 +159,40 @@ WGPUBindGroup kw_texture_group(WGPUDevice device, WGPUBindGroupLayout layout,
     });
 }
 
+// 画面全体の処理。各パスは同じ設定とサンプラーを使い、2枚目はブルームかカメラの深度。
+WGPUBindGroupLayout kw_post_layout(WGPUDevice device, uint32_t depth_samples) {
+    WGPUBindGroupLayoutEntry entries[4] = {
+        {.binding = 0, .visibility = WGPUShaderStage_Fragment,
+         .buffer = {.type = WGPUBufferBindingType_Uniform, .minBindingSize = 32}},
+        {.binding = 1, .visibility = WGPUShaderStage_Fragment,
+         .sampler = {.type = WGPUSamplerBindingType_Filtering}},
+        {.binding = 2, .visibility = WGPUShaderStage_Fragment,
+         .texture = {.sampleType = WGPUTextureSampleType_Float, .viewDimension = WGPUTextureViewDimension_2D}},
+    };
+    entries[3] = entries[2];
+    entries[3].binding = 3;
+    if (depth_samples) {
+        entries[3].texture.sampleType = WGPUTextureSampleType_Depth;
+        entries[3].texture.multisampled = depth_samples > 1;
+    }
+    return wgpuDeviceCreateBindGroupLayout(device, &(WGPUBindGroupLayoutDescriptor){
+        .entryCount = 4, .entries = entries,
+    });
+}
+
+WGPUBindGroup kw_post_group(WGPUDevice device, WGPUBindGroupLayout layout, WGPUBuffer params,
+                            WGPUSampler sampler, WGPUTextureView image, WGPUTextureView aux) {
+    WGPUBindGroupEntry entries[4] = {
+        {.binding = 0, .buffer = params, .size = 32},
+        {.binding = 1, .sampler = sampler},
+        {.binding = 2, .textureView = image},
+        {.binding = 3, .textureView = aux},
+    };
+    return wgpuDeviceCreateBindGroup(device, &(WGPUBindGroupDescriptor){
+        .layout = layout, .entryCount = 4, .entries = entries,
+    });
+}
+
 /// 頂点の並び。Blood 側の `VertexLayout` と同じ数字。
 enum { VERTICES_NONE = 0, VERTICES_F32 = 1, VERTICES_PACKED = 2, VERTICES_ATLAS = 3 };
 
@@ -234,7 +268,7 @@ static const WGPUTextureFormat DEPTH = WGPUTextureFormat_Depth32Float;
 
 WGPUTexture kw_depth_texture(WGPUDevice device, uint32_t width, uint32_t height, uint32_t samples) {
     return wgpuDeviceCreateTexture(device, &(WGPUTextureDescriptor){
-        .usage = WGPUTextureUsage_RenderAttachment | (samples == 1 ? WGPUTextureUsage_TextureBinding : 0),
+        .usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_TextureBinding,
         .dimension = WGPUTextureDimension_2D, .size = {width, height, 1},
         .format = DEPTH, .mipLevelCount = 1, .sampleCount = samples,
     });
@@ -368,10 +402,10 @@ WGPURenderPipeline kw_scene_pipeline(WGPUDevice device, WGPUPipelineLayout layou
 }
 
 /// 深度つきのパス。色も深度も消してから始める。`color` が NULL なら影で、深度を残す。
-/// `resolve` があれば、`color` を平らにならして書き出す。
-WGPURenderPassEncoder kw_begin_scene(WGPUCommandEncoder encoder, WGPUTextureView color,
-                                     WGPUTextureView resolve, WGPUTextureView depth,
-                                     float r, float g, float b) {
+/// `resolve` があれば、`color` を平らにならして書き出す。後処理で使う時だけカメラの深度を残す。
+WGPURenderPassEncoder kw_begin_scene_with_depth(WGPUCommandEncoder encoder, WGPUTextureView color,
+                                                WGPUTextureView resolve, WGPUTextureView depth,
+                                                float r, float g, float b, uint32_t keep_depth) {
     WGPURenderPassColorAttachment to = {
         .view = color, .resolveTarget = resolve, .depthSlice = WGPU_DEPTH_SLICE_UNDEFINED,
         .loadOp = WGPULoadOp_Clear, .storeOp = resolve ? WGPUStoreOp_Discard : WGPUStoreOp_Store,
@@ -381,9 +415,15 @@ WGPURenderPassEncoder kw_begin_scene(WGPUCommandEncoder encoder, WGPUTextureView
         .colorAttachmentCount = color ? 1 : 0, .colorAttachments = &to,
         .depthStencilAttachment = &(WGPURenderPassDepthStencilAttachment){
             .view = depth, .depthLoadOp = WGPULoadOp_Clear, .depthClearValue = 1.0f,
-            .depthStoreOp = color ? WGPUStoreOp_Discard : WGPUStoreOp_Store,
+            .depthStoreOp = color && !keep_depth ? WGPUStoreOp_Discard : WGPUStoreOp_Store,
         },
     });
+}
+
+WGPURenderPassEncoder kw_begin_scene(WGPUCommandEncoder encoder, WGPUTextureView color,
+                                     WGPUTextureView resolve, WGPUTextureView depth,
+                                     float r, float g, float b) {
+    return kw_begin_scene_with_depth(encoder, color, resolve, depth, r, g, b, 0);
 }
 
 // ---- 読み戻し -----------------------------------------------------------

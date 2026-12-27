@@ -1,0 +1,30 @@
+namespace raster2d
+
+test "camera follows within world bounds, including zoom and shake" {
+    let c = Camera2d { width: 100.0, height: 60.0, world_width: 200.0, world_height: 100.0, zoom: 2.0, shake_x: 2.0 }
+    c.follow(200.0, -1.0)
+    assert c.x == 150.0 && c.y == 0.0
+    let (x, y) = c.screen(158.0, 10.0)
+    assert c.world(x, y) == (158.0, 10.0)
+    assert c.visible(150.0, 10.0, 1.0, 1.0) && !c.visible(199.0, 10.0, 2.0, 1.0)
+}
+
+test "particles recycle capacity and integrate gravity" {
+    let p = Particles.new(1)
+    let a = Particle { x: 0.0, y: 0.0, vx: 1.0, vy: 0.0, life: 1.0, size: 2.0, color: WHITE }
+    assert p.emit(a) && !p.emit(a)
+    p.update(0.5, 8.0)
+    assert p.items[0].x == 0.5 && p.items[0].y == 1.0
+    p.update(0.5, 8.0)
+    assert p.len() == 0 && p.emit(a)
+}
+
+test "releasing outside cancels a button" {
+    let b = Button { x: 0.0, y: 0.0, width: 10.0, height: 10.0 }
+    let mouse = game_loop.Buttons.new()
+    mouse.update([0])
+    assert !b.update(1.0, 2.0, mouse, 0, false)
+    mouse.update([])
+    assert !b.update(10.0, 2.0, mouse, 0, false)
+    assert b.update(10.0, 2.0, mouse, 0, true)
+}

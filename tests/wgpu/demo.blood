@@ -4,7 +4,7 @@ namespace wgpu_demo
 const WIDTH: u32 = 960
 const HEIGHT: u32 = 600
 
-fn draw() -> raster2d.Image needs { wgpu.Setup, wgpu.Frame, std.sys.Stdio } fails { wgpu_render.NoGpu } {
+fn draw(effects: bool, bench: bool) -> raster2d.Image needs { wgpu.Setup, wgpu.Frame, std.sys.Stdio } fails { wgpu_render.NoGpu } {
     let r = wgpu_render.Renderer.offscreen()?
     defer r.close()
     std.sys.Stdio.eprintln("${r.info.name} (${r.info.backend})")
@@ -57,14 +57,41 @@ fn draw() -> raster2d.Image needs { wgpu.Setup, wgpu.Frame, std.sys.Stdio } fail
     c.rect(36.0, 36.0, 6.0, 50.0, raster2d.Color.hex(0x61dfcb))
     c.text(58.0, 36.0, "BLOOD", 4.0, raster2d.WHITE)
     c.text(58.0, 72.0, "WGPU / 4X MSAA", 2.0, raster2d.Color.hex(0xb0c7e5))
-    r.render_scene(mut gpu, stage, c, out.screen)?
+    if effects {
+        r.post_fx = .Some(wgpu_render.PostFx {
+            bloom_threshold: 0.95, bloom_intensity: 0.65, exposure: 1.1, fxaa: true
+            ssao: .Some(wgpu_render.Ssao { radius: 6.0, bias: 0.008, intensity: 0.65 })
+            fog: .Some(wgpu_render.Fog { color: [0.06, 0.13, 0.25], start: 0.31, end: 0.65 })
+        })
+    }
+    if bench {
+        // 準備済みの同じ場面を繰り返す。読み戻しと PNG の書き出しは計測しない。
+        let cpu: Vec<u64> = []
+        let total: Vec<u64> = []
+        for i in 0..105u32 {
+            let start = std.perf.now_ns()
+            r.render_scene(mut gpu, stage, c, out.screen)?
+            let sent = std.perf.now_ns()
+            r.wait()
+            let done = std.perf.now_ns()
+            if i >= 5 { cpu.push(sent - start); total.push(done - start) }
+        }
+        cpu.sort()
+        total.sort()
+        let submit_us = (cpu[49] + cpu[50]) / 2000
+        let total_us = (total[49] + total[50]) / 2000
+        std.sys.Stdio.eprintln("post_passes=${r.post_passes()} median_submit_us=$submit_us median_total_us=$total_us")
+    } else {
+        r.render_scene(mut gpu, stage, c, out.screen)?
+    }
     out.read(r)?
 }
 
-pub fn main() -> u8 needs { std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
     try {
         provide { wgpu.Setup, wgpu.Frame, std.tasks.PoolTasks } {
-            let image = draw()?
+            let args = std.os.args()
+            let image = draw(args.contains("--post-fx"), args.contains("--bench"))?
             let rgba: Vec<u8> = Vec.with_capacity(image.pixels.len() * 4)
             for p in image.pixels {
                 for shift in [0u32, 8, 16, 24] { rgba.push(((p >> shift) & 255).to_u8()) }

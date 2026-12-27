@@ -1,0 +1,21 @@
+namespace audio_test
+
+test "null output accepts and consumes stereo blocks from the mixer" {
+    provide { audio_native.Device, std.sys.Clock.Live } {
+        assert audio_native.Speaker.silent(44100, 0) is .None
+        assert audio_native.Speaker.silent(44100, std.u32.MAX) is .None
+        let .Some(s) = audio_native.Speaker.silent(44100, 1470) else { assert false; return }
+        defer s.close()
+        let m = game_audio.Mixer.new(44100)
+        let music = game_audio.Music {}
+        let sound = m.add(game_audio.Sound.new(1, 44100, [0.0f32, 0.1, 0.0, -0.1]))
+        let voice = m.play(sound, game_audio.Play { looping: true })
+        assert s.feed(mut m, mut music) == 1536
+        let drained = false
+        for _ in 0..40 {
+            std.time.sleep(std.time.millis(5))
+            if s.feed(mut m, mut music) > 0 { drained = true; break }
+        }
+        assert drained && m.state(voice) == .Playing
+    }
+}

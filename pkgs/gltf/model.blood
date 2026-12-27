@@ -1,0 +1,159 @@
+namespace gltf
+
+@derive(Copy)
+struct Local { trs: geom3d.Transform3d, matrix: Option<geom3d.Mat4> = .None }
+
+@derive(Copy)
+struct Link { node: u64, parent: Option<u64> }
+
+@derive(Copy)
+struct Bone { node: u64, inverse: geom3d.Mat4 }
+
+struct Skeleton { bones: Vec<Bone> }
+
+@derive(Copy)
+struct Instance { node: u64, first: u64, end: u64, skin: Option<u64> }
+
+pub struct Model {
+    parts: Vec<Part>
+    clips: Vec<Clip>
+    priv rest: Vec<Local>
+    priv order: Vec<Link>
+    priv skins: Vec<Skeleton>
+    priv instances: Vec<Instance>
+    priv pose: Vec<Local>
+    priv world: Vec<geom3d.Mat4>
+}
+
+fn triple(v: Vec<f64>, fallback: geom3d.Vec3) -> geom3d.Vec3 fails { Error } {
+    if v.is_empty() { return fallback }
+    if v.len() != 3 { fail .Hierarchy }
+    geom3d.Vec3.new(v[0], v[1], v[2])
+}
+
+fn local(n: Node) -> Local fails { Error } {
+    let q = geom3d.Quat.identity()
+    if !n.rotation.is_empty() {
+        if n.rotation.len() != 4 { fail .Hierarchy }
+        q = geom3d.Quat.new(n.rotation[0], n.rotation[1], n.rotation[2], n.rotation[3]).normalize()
+    }
+    let t = triple(n.translation, geom3d.Vec3.zero())?
+    let s = triple(n.scale, geom3d.Vec3.one())?
+    let result = Local { trs: geom3d.Transform3d.new(t, q, s) }
+    if !n.matrix.is_empty() {
+        if n.matrix.len() != 16 || !n.translation.is_empty() || !n.scale.is_empty() || !n.rotation.is_empty() { fail .Hierarchy }
+        let data: [f64; 16] = [0.0; 16]
+        for k in 0..16u64 { data[k] = n.matrix[k] }
+        result.matrix = .Some(geom3d.Mat4.from_array(data))
+    }
+    result
+}
+
+pub fn read_glb(bytes: [u8]) -> Model fails { Error } {
+    let (end, at) = chunks(bytes)?
+    read(bytes[20..end], bytes[at..])?
+}
+
+/// The caller supplies buffer 0. No file paths or network references are opened.
+pub fn read(json: [u8], bytes: [u8]) -> Model fails { Error } {
+    let f = document(json, bytes)?
+    let rest: Vec<Local> = []
+    for n in f.nodes { rest.push(local(n)?) }
+    // Some exporters leave the skeleton tree outside the active scene.
+    // Compute all parent transforms but instantiate only the selected scene.
+    let child = Vec.filled(f.nodes.len(), false)
+    let visible = Vec.filled(f.nodes.len(), false)
+    for n in f.nodes {
+        for j in n.children {
+            if j >= child.len() || child[j] { fail .Hierarchy }
+            child[j] = true
+        }
+    }
+    for node in f.scenes[f.scene].nodes {
+        if node >= child.len() || child[node] || visible[node] { fail .Hierarchy }
+        visible[node] = true
+    }
+    let order: Vec<Link> = []
+    for i in 0..child.len() { if !child[i] { order.push(Link { node: i, parent: .None }) } }
+    let i = 0u64
+    while i < order.len() {
+        let node = order[i].node
+        for j in f.nodes[node].children {
+            visible[j] = visible[node]
+            order.push(Link { node: j, parent: .Some(node) })
+        }
+        i += 1
+    }
+    if order.len() != f.nodes.len() { fail .Hierarchy }
+    let skins: Vec<Skeleton> = []
+    for skin in f.skins {
+        if skin.joints.len() > 256 || skin.joints.is_empty() { fail .Unsupported }
+        let bones: Vec<Bone> = []
+        let matrices: Option<View> = if skin.inverse_bind_matrices is .Some(id) { .Some(f.access(id, "MAT4", 16)?) } else { .None }
+        for j in 0..skin.joints.len() {
+            let node = skin.joints[j]
+            if node >= f.nodes.len() { fail .Hierarchy }
+            let inverse = geom3d.Mat4.identity()
+            if matrices is .Some(v) {
+                if j >= v.count { fail .Bounds }
+                let data: [f64; 16] = [0.0; 16]
+                for k in 0..16u64 { data[k] = v.number(bytes, j, k)? }
+                inverse = geom3d.Mat4.from_array(data)
+            }
+            bones.push(Bone { node: node, inverse: inverse })
+        }
+        skins.push(Skeleton { bones: move bones })
+    }
+    let parts: Vec<Part> = []
+    let ranges: Vec<(u64, u64)> = []
+    for m in f.meshes {
+        let start = parts.len()
+        for p in m.primitives { parts.push(primitive(f, p, bytes)?) }
+        ranges.push((start, parts.len()))
+    }
+    let instances: Vec<Instance> = []
+    for link in order {
+        if !visible[link.node] { continue }
+        let node = f.nodes[link.node]
+        let .Some(id) = node.mesh else { continue }
+        if id >= ranges.len() { fail .Hierarchy }
+        let (first, end) = ranges[id]
+        let available = 0u64
+        if node.skin is .Some(s) {
+            if s >= skins.len() { fail .Hierarchy }
+            available = skins[s].bones.len()
+        }
+        for j in first..end {
+            if parts[j].required_joints > available || parts[j].mesh.skinned != node.skin.is_some() { fail .Geometry }
+        }
+        instances.push(Instance { node: link.node, first: first, end: end, skin: node.skin })
+    }
+    let clips: Vec<Clip> = []
+    for a in f.animations { clips.push(clip(f, a, bytes)?) }
+    let model = Model {
+        parts: move parts, clips: move clips, pose: rest.clone(), rest: move rest, order: move order
+        skins: move skins, instances: move instances, world: Vec.filled(f.nodes.len(), geom3d.Mat4.identity())
+    }
+    model.sample(.None, 0.0)?
+    model
+}
+
+/// Register each part once with Scenery.add, then pass those IDs in the same order.
+pub fn Model.place(m: Model, mut stage: scene3d.Stage, ids: [u32], root: geom3d.Mat4) fails { Error } {
+    if ids.len() != m.parts.len() { fail .Bounds }
+    for id in ids { if id.to_u64() >= stage.buckets.len() { fail .Bounds } }
+    for item in m.instances {
+        let world = m.world[item.node]
+        let at = stage.joints.len().to_u32()
+        if item.skin is .Some(s) {
+            let inverse = world.inverse()
+            for bone in m.skins[s].bones {
+                stage.joints.push(inverse.multiply(m.world[bone.node]).multiply(bone.inverse).rows())
+            }
+        }
+        let transform = root.multiply(world)
+        for j in item.first..item.end {
+            stage.put_posed(ids[j], transform, m.parts[j].color, m.parts[j].material, at)
+        }
+    }
+}

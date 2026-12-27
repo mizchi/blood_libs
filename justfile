@@ -59,8 +59,22 @@ wgpu-bench:
 wgpu-compare *args:
     python3 tests/wgpu/kagura/compare.py "$@"
 
-wgpu-demo:
-    bash tests/wgpu/run.sh demo
+wgpu-demo *args:
+    bash tests/wgpu/run.sh demo "$@"
+
+game *args:
+    bash tests/game/run.sh play "$@"
+
+game-shot *args:
+    bash tests/game/run.sh shot "$@"
+
+game-test:
+    blood test pkgs/game_loop pkgs/scene pkgs/assets pkgs/game_text pkgs/raster2d pkgs/gltf
+    bash tests/game/run.sh audio
+    bash tests/game/run.sh test
+
+gltf-demo *args:
+    bash tests/game/run.sh model "$@"
 
 physics-demo *args:
     blood run --release blood_libs.physdemo.main -- "$@"

@@ -1,0 +1,10 @@
+Package {
+    name: "audio_test"
+    caps: []
+    test_caps: [.Clock]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "game_audio" }
+        Dep { name: "audio_native", allow_ffi: true }
+    ]
+}

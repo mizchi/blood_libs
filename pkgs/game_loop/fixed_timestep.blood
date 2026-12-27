@@ -29,3 +29,20 @@ pub fn Clock.advance(mut c: Clock, elapsed_ms: f64) -> Step {
     c.tick += updates.to_u64()
     Step { updates: updates, alpha: left / tick_ms }
 }
+
+/// Kagura の pace_updates。表示間隔の小さな揺れでは更新数を変えず、差を次に繰り越す。
+pub fn Clock.pace(mut c: Clock, elapsed_ms: f64) -> Step {
+    let interval = 1000.0 / (if c.tps == 0 { 60 } else { c.tps }).to_f64()
+    let limit = if c.max_updates == 0 { 1 } else { c.max_updates }
+    let elapsed = elapsed_ms.max(0.0)
+    let owed = c.accumulator_ms + elapsed
+    let usual = (elapsed / interval).round()
+    let left = owed - usual * interval
+    let due = if usual >= 1.0 && left >= -0.25 * interval && left < 1.25 * interval {
+        usual
+    } else { (owed / interval + 0.125).floor().max(0.0) }
+    let n = if due > limit.to_f64() { limit } else { due.to_u32() }
+    c.accumulator_ms = if due > limit.to_f64() { 0.0 } else { owed - due * interval }
+    c.tick += n.to_u64()
+    Step { updates: n, alpha: (c.accumulator_ms / interval).max(0.0).min(1.0) }
+}

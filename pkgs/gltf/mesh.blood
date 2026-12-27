@@ -1,0 +1,93 @@
+namespace gltf
+
+pub struct Part {
+    mesh: scene3d.mesh.Mesh
+    color: raster2d.Color
+    material: scene3d.Material
+    priv required_joints: u64
+}
+
+fn tint(f: File, id: Option<u64>) -> (raster2d.Color, scene3d.Material) fails { Error } {
+    let plain = (raster2d.WHITE, scene3d.Material.new(1.0, 1.0, 0.0))
+    let .Some(index) = id else { return plain }
+    if index >= f.materials.len() { fail .Bounds }
+    let .Some(p) = f.materials[index].pbr_metallic_roughness else { return plain }
+    if p.base_color_texture.is_some() { fail .Unsupported }
+    let rgba: [u32; 4] = [255; 4]
+    if !p.base_color_factor.is_empty() {
+        if p.base_color_factor.len() != 4 { fail .Geometry }
+        for k in 0..4u64 { rgba[k] = (p.base_color_factor[k].max(0.0).min(1.0) * 255.0).round().to_u32() }
+    }
+    let color = raster2d.Color.rgba(rgba[0], rgba[1], rgba[2], rgba[3]);
+    (color, scene3d.Material.new(p.metallic_factor, p.roughness_factor, 0.0))
+}
+
+fn attribute(f: File, p: Primitive, name: str, shape: str, lanes: u64, count: u64) -> Option<View> fails { Error } {
+    let .Some(index) = p.attributes.lookup(name) else { return .None }
+    let v = f.access(index, shape, lanes)?
+    if v.count != count { fail .Geometry }
+    .Some(v)
+}
+
+fn primitive(f: File, p: Primitive, b: [u8]) -> Part fails { Error } {
+    if p.mode != 4 { fail .Unsupported }
+    let .Some(id) = p.attributes.lookup("POSITION") else { fail .Geometry }
+    let pos = f.access(id, "VEC3", 3)?
+    let normals = attribute(f, p, "NORMAL", "VEC3", 3, pos.count)?
+    let uv = attribute(f, p, "TEXCOORD_0", "VEC2", 2, pos.count)?
+    let joints = attribute(f, p, "JOINTS_0", "VEC4", 4, pos.count)?
+    let weights = attribute(f, p, "WEIGHTS_0", "VEC4", 4, pos.count)?
+    if joints.is_some() != weights.is_some() { fail .Geometry }
+    let m = if joints.is_some() { scene3d.mesh.Mesh.skinned() } else { scene3d.mesh.Mesh.new() }
+    let required = 0u64
+    for i in 0..pos.count {
+        let n = if normals is .Some(v) { v.vec3(b, i)? } else { geom3d.Vec3.zero() }
+        let u = if uv is .Some(v) { v.number(b, i, 0)? } else { 0.0 }
+        let t = if uv is .Some(v) { v.number(b, i, 1)? } else { 0.0 }
+        let _ = m.vertex(pos.vec3(b, i)?, n, u, t)
+        if joints is .Some(j) && weights is .Some(w) {
+            let bones: [u32; 4] = [0; 4]
+            let values = w.four(b, i)?
+            let total = 0.0f64
+            for k in 0..4u64 {
+                bones[k] = j.index(b, i, k)?
+                if bones[k] >= 256 || values[k] < 0.0 { fail .Geometry }
+                if bones[k].to_u64() >= required { required = bones[k].to_u64() + 1 }
+                total += values[k]
+            }
+            if total <= 0.0 { fail .Geometry }
+            m.joints(bones, values)
+        }
+    }
+    if p.indices is .Some(idx) {
+        let view = f.access(idx, "SCALAR", 1)?
+        for i in 0..view.count {
+            let index = view.index(b, i, 0)?
+            if index.to_u64() >= pos.count { fail .Geometry }
+            m.indices.push(index)
+        }
+    } else { for i in 0..pos.count { m.indices.push(i.to_u32()) } }
+    if m.indices.len() % 3 != 0 { fail .Geometry }
+    if normals is .None {
+        let sums = Vec.filled(pos.count, geom3d.Vec3.zero())
+        for i in 0..m.indices.len() / 3 {
+            let a = pos.vec3(b, m.indices[i * 3].to_u64())?
+            let d = pos.vec3(b, m.indices[i * 3 + 1].to_u64())?.sub(a)
+            let e = pos.vec3(b, m.indices[i * 3 + 2].to_u64())?.sub(a)
+            let face = d.cross(e)
+            for k in 0..3u64 {
+                let j = m.indices[i * 3 + k]
+                sums[j] = sums[j].add(face)
+            }
+        }
+        for i in 0..pos.count {
+            let n = sums[i].normalize()
+            let offset = i * m.stride()
+            m.words[offset + 3] = n.x.to_f32().to_bits()
+            m.words[offset + 4] = n.y.to_f32().to_bits()
+            m.words[offset + 5] = n.z.to_f32().to_bits()
+        }
+    }
+    let (color, material) = tint(f, p.material)?
+    Part { mesh: move m, color: color, material: material, required_joints: required }
+}

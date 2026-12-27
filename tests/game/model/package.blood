@@ -1,0 +1,14 @@
+Package {
+    name: "model"
+    caps: [.Stdio, .Env, .Fs, .Scheduler]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "geom3d" }
+        Dep { name: "scene3d" }
+        Dep { name: "raster2d" }
+        Dep { name: "gltf" }
+        Dep { name: "wgpu", allow_ffi: true }
+        Dep { name: "wgpu_render", allow_ffi: true }
+        Dep { name: "png", caps: [.Scheduler] }
+    ]
+}

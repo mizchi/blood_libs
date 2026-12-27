@@ -26,3 +26,5 @@ blood pkg add github:mizchi/blood_libs@game_loop-v0.1.1 --path pkgs/game_loop
 In this workspace add `Dep { name: "game_loop" }` to your package's `deps`. Run `blood test pkgs/game_loop` from the repository root with Blood 0.0.25.
 
 Adapted from the [Blood experiment](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/kagura) for [Kagura](https://github.com/mizchi/kagura).
+
+`Clock.pace` follows Kagura's update scheduling and carries small timing deviations between frames. `PressLatch` retains quick taps between updates. `Bindings` maps keyboard, pointer and gamepad buttons to action IDs. Schedule parallel tweens with `Track.add`, append a segment after all channels with `append` and seek with `sample`.

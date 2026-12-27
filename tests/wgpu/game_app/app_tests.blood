@@ -1,0 +1,35 @@
+namespace game_app
+
+struct Probe { ticks: u64 = 0 }
+
+impl Game for Probe {
+    fn update(mut p: Probe, input: Input) -> bool {
+        p.ticks += 1
+        assert p.ticks == input.tick
+        if p.ticks == 1 {
+            assert input.actions.just_pressed(3)
+            assert input.wheel_y == 3.0
+        } else {
+            assert input.actions.just_released(3)
+            assert input.wheel_y == 0.0
+        }
+        p.ticks < 2
+    }
+
+    fn draw(p: Probe, mut canvas: raster2d.Canvas, alpha: f32) {
+        assert p.ticks == 1 && alpha >= 0.0 && alpha <= 1.0
+        canvas.rect(0.0, 0.0, 8.0, 8.0, raster2d.WHITE)
+    }
+}
+
+test "first update receives pending events and returning false exits before drawing" {
+    provide { wgpu.Setup, wgpu.Frame, wgpu_glfw.Glfw, wgpu_glfw.Inject } {
+        let app = App.open(c"game_app", 64, 48)?
+        defer app.close()
+        app.bindings.bind(3, .Key(wgpu_glfw.KEY_SPACE))
+        wgpu_glfw.Inject.tap(app.window.window)
+        let p = Probe {}
+        app.run(mut p)?
+        assert p.ticks == 2 && app.window.renderer.stats.draws == 1
+    }
+}

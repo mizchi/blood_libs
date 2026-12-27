@@ -1,0 +1,197 @@
+namespace lantern
+
+fn ink(rgb: u32) -> raster2d.Color { raster2d.Color.hex(rgb) }
+
+fn box(mut c: raster2d.Canvas, x: f32, y: f32, w: f32, h: f32, rgb: u32) {
+    c.rect(x.round(), y.round(), w, h, ink(rgb))
+}
+
+fn sky(mut c: raster2d.Canvas, scroll: f32) {
+    // Indigo to apricot, with two layers of mountain silhouettes.
+    for i in 0..140u32 {
+        let t = i.to_f32() / 139.0
+        c.rect(0.0, i.to_f32() * 2.0, 640.0, 2.0, raster2d.Color.rgba(
+            (27.0 + 226.0 * t * t).to_u32(), (24.0 + 91.0 * t).to_u32(), (70.0 + 64.0 * t).to_u32(), 255))
+    }
+    let rng = game_loop.Rng.new(824)
+    for i in 0..115u32 {
+        let x = rng.below(640).to_f32()
+        let y = rng.below(168).to_f32()
+        box(mut c, x, y, 1.0, 1.0, 0xffdeab)
+        if i % 10 == 0 {
+            box(mut c, x - 2.0, y, 5.0, 1.0, 0xffdeb7)
+            box(mut c, x, y - 2.0, 1.0, 5.0, 0xffdeb7)
+        }
+    }
+    let moon = 490.0 - scroll * 0.025
+    for i in 0..5u32 { c.circle(moon, 108.0, 89.0 - i.to_f32() * 10.0, ink(0xffbc83).fade(16)) }
+    c.circle(moon, 108.0, 46.0, ink(0xffdf9e))
+    c.circle(moon, 107.0, 43.0, ink(0xffebba))
+    for i in 0..10u32 {
+        let x = rng.below(640).to_f32()
+        let y = rng.range(95, 184).to_f32()
+        for j in 0..3u32 {
+            c.rect(x + j.to_f32() * 12.0, y - j.to_f32() * 4.0, rng.range(33, 112).to_f32(), 4.0, ink(0xffbdac).fade(72))
+        }
+    }
+    for layer in 0..2u32 {
+        for i in 0..160u32 {
+            let x = i.to_f32() * 4.0
+            let u = x + scroll * (0.07 + layer.to_f32() * 0.1)
+            let y = 175.0 + layer.to_f32() * 39.0 + 17.0 * (u * 0.025).sin() + 11.0 * (u * 0.055).cos() + rng.below(7).to_f32()
+            box(mut c, x, y, 4.0, 280.0 - y, if layer == 0 { 0x69467f } else { 0x47356c })
+        }
+    }
+    // Tiled roofs curve upwards at the tips.
+    for i in 0..13u32 {
+        let x = i.to_f32() * 96.0 - scroll * 0.23
+        let tiers = if i % 4 == 1 { 4u32 } else { 1 + rng.below(2) }
+        let y = 250.0 - tiers.to_f32() * 22.0
+        if x < -60.0 || x > 700.0 { continue }
+        box(mut c, x, y - 28.0, 2.0, 34.0, 0x302656)
+        for row in 0..tiers {
+            let at = y + row.to_f32() * 22.0
+            let w = 15.0 + row.to_f32() * 4.0
+            box(mut c, x - w, at, w * 2.0, 30.0, 0x332552)
+            for k in 0..6u32 { box(mut c, x - w + 3.0 + k.to_f32() * (w * 2.0 - 4.0) / 6.0, at + 6.0, 2.0, 5.0, 0xff986c) }
+            for j in 0..6u32 {
+                let wide = 4.0 + (w + 9.0) * j.to_f32() / 5.0
+                box(mut c, x - wide, at + j.to_f32() * 3.0 - 13.0, wide * 2.0, 3.0, 0x261e47)
+            }
+            for side in [-1.0f32, 1.0] { box(mut c, x + side * (w + 12.0) - 3.0, at - 1.0, 6.0, 3.0, 0x261e47) }
+        }
+    }
+    box(mut c, 0.0, 254.0, 640.0, 26.0, 0x231c42)
+}
+
+fn bridge(mut c: raster2d.Canvas, scroll: f32) {
+    box(mut c, 0.0, 278.0, 640.0, 82.0, 0x120f2b)
+    for i in 0..36u32 {
+        let x = i.to_f32() * 96.0 - scroll
+        if x < -98.0 || x > 640.0 { continue }
+        box(mut c, x - 4.0, 238.0, 8.0, 105.0, 0x442035)
+        box(mut c, x - 6.0, 236.0, 12.0, 5.0, 0xee705d)
+        box(mut c, x, 246.0, 96.0, 5.0, 0x76354a)
+        box(mut c, x, 246.0, 96.0, 1.0, 0xe36562)
+        box(mut c, x, 262.0, 96.0, 3.0, 0x76354a)
+        box(mut c, x, 299.0, 96.0, 4.0, 0x52243c)
+        for j in 0..4u32 {
+            let left = x + j.to_f32() * 24.0
+            box(mut c, left, 278.0, 23.0, 11.0, 0x9f4352)
+            box(mut c, left, 278.0, 23.0, 3.0, 0xffaf79)
+            box(mut c, left, 290.0, 22.0, 6.0, 0x612541)
+        }
+        if i % 4 != 0 { continue }
+        box(mut c, x - 3.0, 151.0, 6.0, 87.0, 0x281631)
+        box(mut c, x - 10.0, 151.0, 57.0, 5.0, 0x321936)
+        box(mut c, x + 30.0, 156.0, 2.0, 16.0, 0x271831)
+        for j in 0..4u32 { c.circle(x + 31.0, 184.0, 32.0 - j.to_f32() * 6.0, ink(0xff653d).fade(26)) }
+        box(mut c, x + 22.0, 173.0, 18.0, 22.0, 0xff5039)
+        box(mut c, x + 25.0, 173.0, 12.0, 22.0, 0xff9e4a)
+        box(mut c, x + 28.0, 173.0, 6.0, 22.0, 0xffe07c)
+        for y in [169.0f32, 195.0] { box(mut c, x + 24.0, y, 14.0, 4.0, 0x401c39) }
+        box(mut c, x + 30.0, 199.0, 2.0, 9.0, 0xfd6946)
+    }
+}
+
+fn fox(mut c: raster2d.Canvas, x: f32, y: f32, tick: u64) {
+    let step = ((tick / 5) % 2).to_f32() * 3.0
+    let body = 0xff873d
+    box(mut c, x - 27.0, y - 17.0 - step, 12.0, 9.0, body)
+    box(mut c, x - 31.0, y - 21.0 - step, 7.0, 9.0, 0xffeccd)
+    box(mut c, x - 21.0, y - 13.0, 14.0, 7.0, body)
+    box(mut c, x - 10.0, y - 18.0, 16.0, 15.0, body)
+    box(mut c, x - 9.0 + step, y - 5.0, 5.0, 5.0, 0x2c142d)
+    box(mut c, x + 5.0 - step, y - 5.0, 5.0, 5.0, 0x2c142d)
+    box(mut c, x - 10.0, y - 30.0, 23.0, 14.0, body)
+    for u in [-10.0f32, 6.0] {
+        box(mut c, x + u, y - 37.0, 6.0, 9.0, body)
+        box(mut c, x + u, y - 38.0, 6.0, 3.0, 0x2d1430)
+    }
+    box(mut c, x - 6.0, y - 22.0, 22.0, 6.0, 0xffeccd)
+    box(mut c, x + 14.0, y - 23.0, 4.0, 3.0, 0x2d1430)
+    box(mut c, x + 5.0, y - 26.0, 3.0, 4.0, 0x2d1430)
+    box(mut c, x - 12.0, y - 17.0, 22.0, 4.0, 0x4aeedc)
+    box(mut c, x - 24.0, y - 19.0, 14.0, 4.0, 0x4aeedc)
+    box(mut c, x - 35.0, y - 20.0 - step, 13.0, 4.0, 0x4aeedc)
+}
+
+fn center(mut c: raster2d.Canvas, y: f32, label: str, dot: f32, color: u32) {
+    c.text(((640.0 - raster2d.text_width(label, dot)) * 0.5).round(), y, label, dot, ink(color))
+}
+
+fn paint(g: Game, mut c: raster2d.Canvas, alpha: f32) {
+    let r = g.run
+    let state = g.screens.active.state
+    let tick = g.screens.active.ticks
+    let fraction = if state == .Run { alpha } else { 1.0 }
+    let x = r.previous_x + fraction * (r.x - r.previous_x)
+    let y = r.previous_y + fraction * (r.y - r.previous_y)
+    let camera = raster2d.Camera2d { width: 640.0, height: 360.0, world_width: GOAL + 160.0, world_height: 360.0 }
+    camera.follow(x + 180.0, y)
+    if r.invincible > 37 { camera.shake_x = (tick.to_f32() * 1.7).sin() * 3.0 }
+    let scroll = (camera.x - camera.shake_x).round()
+    sky(mut c, scroll)
+    bridge(mut c, scroll)
+    let gate = GOAL - scroll
+    for side in [-34.0f32, 34.0] { box(mut c, gate + side, 156.0, 10.0, 122.0, 0xec503b) }
+    box(mut c, gate - 57.0, 148.0, 124.0, 9.0, 0x241332)
+    box(mut c, gate - 50.0, 157.0, 110.0, 6.0, 0xff6045)
+    box(mut c, gate - 48.0, 178.0, 106.0, 6.0, 0xff6045)
+    for i in 0..10u32 {
+        let at = SPIKES[i].to_f32()
+        if !camera.visible(at - 18.0, 164.0, 36.0, 115.0) { continue }
+        let sx = at - scroll
+        for d in [-9.0f32, 0.0, 9.0] {
+            for j in 0..5u32 {
+                let h = j.to_f32()
+                box(mut c, sx + d - h, FLOOR - 20.0 + h * 4.0, h * 2.0 + 1.0, 4.0, if j < 2 { 0xff7186 } else { 0x270e32 })
+            }
+        }
+        if r.collected & (1u32 << i) != 0 { continue }
+        let sy = 191.0 + (x * 0.03 + i.to_f32()).sin() * 4.0
+        for size in [19.0f32, 13.0, 9.0] { c.circle(sx, sy, size, ink(0xffd647).fade(52)) }
+        for j in 0..6u32 {
+            let width = (6 - j).to_f32()
+            box(mut c, sx - width, sy - j.to_f32() * 2.0, width * 2.0, j.to_f32() * 4.0 + 1.0, 0xffed76)
+        }
+        box(mut c, sx - 1.0, sy - 5.0, 2.0, 10.0, 0xffffff)
+    }
+    r.particles.draw(mut c, camera)
+    if r.invincible == 0 || tick % 6 < 4 { fox(mut c, x - scroll, y, tick) }
+    if state != .Title {
+        for i in 0..3u32 {
+            let at = 19.0 + i.to_f32() * 19.0
+            let red = if i < r.hearts { 0xff6377 } else { 0x594565 }
+            box(mut c, at, 19.0, 5.0, 4.0, red)
+            box(mut c, at + 8.0, 19.0, 5.0, 4.0, red)
+            for j in 0..4u32 { box(mut c, at + j.to_f32() * 2.0, 23.0 + j.to_f32() * 2.0, 13.0 - j.to_f32() * 4.0, 2.0, red) }
+        }
+        box(mut c, 96.0, 23.0, 426.0, 4.0, 0x554468)
+        box(mut c, 96.0, 23.0, 426.0 * x.min(GOAL) / GOAL, 4.0, 0x5ee6d8)
+        c.text(543.0, 19.0, "LUX ${r.score}/10", 2.0, ink(0xffde87))
+    }
+    if state != .Run {
+        let title = match state { .Title => "LANTERN RUN", .Pause => "PAUSED", _ => if r.hearts > 0 { "SHRINE REACHED" } else { "TRY AGAIN" } }
+        let ease = game_loop.Tween { duration: 18.0, from_value: 8.0, to: 0.0, ease: .OutCubic }
+        let top = 104.0 + ease.value(tick.to_f32()).round()
+        c.rect(113.0, 84.0, 414.0, 164.0, ink(0x160e35).fade(220))
+        c.outline(113.0, 84.0, 414.0, 164.0, 2.0, ink(0xe9956d))
+        center(mut c, top + 4.0, title, 7.0, 0xa33e54)
+        center(mut c, top, title, 7.0, 0xffebb7)
+        let hint = match state {
+            .Title => "COLLECT 10 LIGHTS   REACH THE SHRINE"
+            .Pause => "PRESS P TO RESUME"
+            .Result => if r.score == 10 && r.hearts == 3 { "PERFECT   ALL 10 LIGHTS" } else { "${r.score} / 10 LIGHTS COLLECTED" }
+            .Run => ""
+        }
+        center(mut c, 164.0, hint, 2.0, 0xf2b48c)
+        let label = match state { .Title => "START", .Pause => "RESUME", _ => if r.hearts > 0 { "PLAY AGAIN" } else { "RETRY" } }
+        g.button.draw(mut c, label, 3.0, ink(0x6debd3), ink(0xffdf8b), ink(0x22163c))
+    }
+    if g.font is .Some(font) {
+        let _ = font.draw(mut c, "灯りを集めて神社へ スペースでジャンプ", 24.0, 335.0, ink(0xffddad))
+    } else { c.text(23.0, 325.0, "SPACE / CLICK   JUMP", 2.0, ink(0xffddad)) }
+    let controls = match state { .Run => "P PAUSE   ESC QUIT", .Pause => "P RESUME  ESC QUIT", _ => "          ESC QUIT" }
+    c.text(426.0, 325.0, controls, 2.0, ink(0xb7aedb))
+}

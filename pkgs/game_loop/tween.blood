@@ -1,0 +1,48 @@
+namespace game_loop
+
+@derive(Copy)
+pub enum Ease { Linear, Smooth, OutCubic }
+
+/// A track can append segments or schedule them at absolute times on parallel channels.
+@derive(Copy)
+pub struct Tween {
+    start: f32 = 0.0
+    duration: f32
+    from_value: f32
+    to: f32
+    ease: Ease = .Linear
+}
+
+pub fn Tween.value(t: Tween, time: f32) -> f32 {
+    if time < t.start { return t.from_value }
+    if t.duration <= 0.0 || time >= t.start + t.duration { return t.to }
+    let x = (time - t.start) / t.duration
+    let weight = match t.ease {
+        .Linear => x
+        .Smooth => x * x * (3.0 - 2.0 * x)
+        .OutCubic => 1.0 - (1.0 - x) * (1.0 - x) * (1.0 - x)
+    }
+    t.from_value + weight * (t.to - t.from_value)
+}
+
+pub struct Track { parts: Vec<(u32, Tween)> = [], duration: f32 = 0.0 }
+
+pub fn Track.add(mut track: Track, channel: u32, t: Tween) {
+    track.parts.push((channel, t))
+    track.duration = track.duration.max(t.start + t.duration.max(0.0))
+}
+
+pub fn Track.append(mut track: Track, channel: u32, t: Tween) {
+    track.add(channel, Tween { start: track.duration, ..t })
+}
+
+/// The most recently started segment wins, with insertion order breaking ties.
+pub fn Track.sample(track: Track, channel: u32, time: f32, initial: f32) -> f32 {
+    let best: Option<Tween> = .None
+    for (id, t) in track.parts {
+        if id != channel || t.start > time { continue }
+        if best is .Some(old) && old.start > t.start { continue }
+        best = .Some(t)
+    }
+    if best is .Some(t) { t.value(time) } else { initial }
+}

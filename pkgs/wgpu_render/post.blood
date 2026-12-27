@@ -1,0 +1,229 @@
+/// 画面の後処理（kagura の engine/render_pipeline3d と engine/postfx）。
+namespace wgpu_render
+
+@derive(Copy, Eq)
+pub enum ToneMap { Linear, Reinhard, ACES }
+
+/// カメラの深度（手前が0、奥が1）で霧の範囲を指定する。
+@derive(Copy)
+pub struct Fog { color: [f32; 3], start: f32, end: f32 }
+
+/// 半径は画素数。近くに手前の面があるほど暗くする。
+@derive(Copy)
+pub struct Ssao { radius: f32 = 0.5, bias: f32 = 0.025, intensity: f32 = 1.0 }
+
+/// Renderer.post_fx に設定する。出力は不透明。bloom_intensity が 0 以下なら光を広げない。
+@derive(Copy)
+pub struct PostFx {
+    tonemap: ToneMap = .ACES
+    exposure: f32 = 1.0
+    bloom_threshold: f32 = 0.8
+    bloom_intensity: f32 = 0.3
+    vignette: bool = true
+    hit_flash: f32 = 0.0
+    output_srgb: bool = false
+    fxaa: bool = false
+    /// 3D のときだけ、ブルームの前に処理する。
+    ssao: Option<Ssao> = .None
+    fog: Option<Fog> = .None
+}
+
+fn PostFx.uses_depth(fx: PostFx) -> bool {
+    if fx.fog is .Some(fog) && fog.end > fog.start { return true }
+    if fx.ssao is .Some(ao) { return ao.radius > 0.0 && ao.intensity > 0.0 }
+    false
+}
+
+@derive(Copy)
+struct PostProgram {
+    shader: wgpu.ShaderModule, groups: wgpu.BindGroupLayout, layout: wgpu.PipelineLayout, params: wgpu.Buffer
+}
+
+fn Post.program(mut post: Post, device: wgpu.Device, samples: u32) -> PostProgram needs { wgpu.Setup } fails { NoGpu } {
+    for (kind, program) in post.programs { if kind == samples { return program } }
+    let source = SCREEN_SHADER.clone()
+    if samples == 0 {
+        source.push(COLOR_SHADER)
+    } else {
+        source.push(if samples == 1 { SINGLE_DEPTH } else { MULTI_DEPTH })
+        source.push(DEPTH_SHADER)
+    }
+    let .Some(shader) = wgpu.Setup.shader(device, source) else { fail NoGpu { what: "post shader" } }
+    errdefer wgpu.Setup.release_shader(shader)
+    let .Some(groups) = wgpu.Setup.post_layout(device, samples) else { fail NoGpu { what: "post layout" } }
+    errdefer wgpu.Setup.release_bind_group_layout(groups)
+    let params = stream(device, wgpu.BUFFER_UNIFORM, 32)?.buffer
+    let program = PostProgram { shader: shader, groups: groups, params: params, layout: wgpu.Setup.pipeline_layout(device, groups) }
+    post.programs.push((samples, program))
+    program
+}
+
+fn PostProgram.update(p: PostProgram, queue: wgpu.Queue, fx: PostFx) needs { wgpu.Frame } {
+    let op: f32 = match fx.tonemap { .Linear => 0.0, .Reinhard => 1.0, .ACES => 2.0 }
+    let data: [f32; 8] = [
+        fx.bloom_threshold, fx.bloom_intensity, fx.exposure, fx.hit_flash,
+        op, if fx.vignette { 1.0 } else { 0.0 }, if fx.output_srgb { 1.0 } else { 0.0 }, 0.0
+    ]
+    wgpu.Frame.write_f32(queue, p.params, 0, data, std.ffi.CSize.from_u64(32))
+}
+
+fn PostProgram.update_depth(p: PostProgram, queue: wgpu.Queue, fx: PostFx) needs { wgpu.Frame } {
+    let fog = fx.fog ?? Fog { color: [0.0; 3], start: 0.0, end: 0.0 }
+    let ao = fx.ssao ?? Ssao { intensity: 0.0 }
+    let data = [fog.color[0], fog.color[1], fog.color[2], fog.start, fog.end, ao.radius, ao.bias, ao.intensity]
+    wgpu.Frame.write_f32(queue, p.params, 0, data, std.ffi.CSize.from_u64(32))
+}
+
+@derive(Copy, Eq)
+struct CameraDepth { view: wgpu.TextureView, samples: u32 }
+
+@derive(Copy, Eq)
+enum Filter { Depth(u32), Bright, Horizontal, Vertical, Composite, Fxaa }
+
+@derive(Copy, Eq)
+struct PostKey { width: u32, height: u32, format: u32, bloom: bool, fxaa: bool, depth: Option<CameraDepth> }
+
+@derive(Copy)
+struct PostPass { pipeline: wgpu.RenderPipeline, group: wgpu.BindGroup, to: Option<wgpu.TextureView> }
+
+/// 同じ大きさ・形式・パスの組なら、次のフレームは各設定の32バイトだけ送ればよい。
+struct Post {
+    programs: Vec<(u32, PostProgram)>
+    pipelines: Vec<(Filter, u32, wgpu.RenderPipeline)>
+    key: Option<PostKey> = .None
+    images: Vec<(wgpu.Texture, wgpu.TextureView)>
+    passes: Vec<PostPass>
+}
+
+fn Post.new() -> Post { Post { programs: [], pipelines: [], images: [], passes: [] } }
+
+fn Post.clear(mut post: Post) needs { wgpu.Setup } {
+    if post.key is .Some(k) {
+        if k.depth is .Some(depth) { wgpu.Setup.release_view(depth.view) }
+    }
+    post.key = .None
+    for pass in post.passes { wgpu.Setup.release_bind_group(pass.group) }
+    post.passes.clear()
+    for (texture, view) in post.images {
+        wgpu.Setup.release_view(view)
+        wgpu.Setup.release_texture(texture)
+    }
+    post.images.clear()
+}
+
+fn Post.close(move post: Post) needs { wgpu.Setup } {
+    post.clear()
+    for (_, _, pipeline) in post.pipelines { wgpu.Setup.release_pipeline(pipeline) }
+    for (_, p) in post.programs {
+        wgpu.Setup.release_buffer(p.params)
+        wgpu.Setup.release_pipeline_layout(p.layout)
+        wgpu.Setup.release_bind_group_layout(p.groups)
+        wgpu.Setup.release_shader(p.shader)
+    }
+}
+
+fn Post.image(mut post: Post, device: wgpu.Device, width: u32, height: u32, format: u32) -> wgpu.TextureView needs { wgpu.Setup } fails { NoGpu } {
+    let .Some(texture) = wgpu.Setup.create_texture(device, wgpu.TextureDescriptor {
+        next: std.ffi.Ptr.null(), label: wgpu.StringView.empty(), usage: wgpu.TEXTURE_BINDING | wgpu.TEXTURE_RENDER, dimension: 2
+        size: wgpu.Extent3D { width: width, height: height, layers: 1 }, format: format
+        mip_level_count: 1, sample_count: 1, view_format_count: 0, view_formats: std.ffi.Ptr.null()
+    }) else { fail NoGpu { what: "post texture" } }
+    errdefer wgpu.Setup.release_texture(texture)
+    let .Some(view) = wgpu.Setup.create_view(texture, .None) else { fail NoGpu { what: "post view" } }
+    post.images.push((texture, view))
+    view
+}
+
+fn Post.pipeline(mut post: Post, device: wgpu.Device, p: PostProgram, filter: Filter, format: u32) -> wgpu.RenderPipeline needs { wgpu.Setup } fails { NoGpu } {
+    for (kind, known, pipeline) in post.pipelines {
+        if kind == filter && known == format { return pipeline }
+    }
+    let entry = match filter {
+        .Depth(_) => c"atmosphere"
+        .Bright => c"threshold"
+        .Horizontal => c"horizontal"
+        .Vertical => c"vertical"
+        .Composite => c"composite"
+        .Fxaa => c"fxaa"
+    }
+    let .Some(handle) = wgpu.Setup.pipeline(device, p.layout, p.shader, wgpu.VERTICES_NONE, c"screen", entry, format, .None)
+        else { fail NoGpu { what: "post pipeline" } }
+    post.pipelines.push((filter, format, handle))
+    handle
+}
+
+fn Post.add(mut post: Post, device: wgpu.Device, p: PostProgram, sampler: wgpu.Sampler,
+    filter: Filter, src: wgpu.TextureView, aux: wgpu.TextureView, to: Option<wgpu.TextureView>, format: u32) needs { wgpu.Setup } fails { NoGpu } {
+    let pipeline = post.pipeline(device, p, filter, format)?
+    let .Some(group) = wgpu.Setup.post_group(device, p.groups, p.params, sampler, src, aux) else { fail NoGpu { what: "post group" } }
+    post.passes.push(PostPass { pipeline: pipeline, group: group, to: to })
+}
+
+fn Post.build(mut post: Post, device: wgpu.Device, p: PostProgram, sampler: wgpu.Sampler, k: PostKey) needs { wgpu.Setup } fails { NoGpu } {
+    post.clear()
+    errdefer post.clear()
+    let hdr = wgpu.FORMAT_RGBA16_FLOAT
+    let scene = post.image(device, k.width, k.height, hdr)?
+    if k.depth is .Some(depth) {
+        let shaded = post.image(device, k.width, k.height, hdr)?
+        let program = post.program(device, depth.samples)?
+        post.add(device, program, sampler, .Depth(depth.samples), scene, depth.view, .Some(shaded), hdr)?
+        scene = shaded
+    }
+    let glow = scene
+    if k.bloom {
+        let w = if k.width > 1 { k.width / 2 } else { 1 }
+        let h = if k.height > 1 { k.height / 2 } else { 1 }
+        let a = post.image(device, w, h, hdr)?
+        let b = post.image(device, w, h, hdr)?
+        post.add(device, p, sampler, .Bright, scene, scene, .Some(a), hdr)?
+        post.add(device, p, sampler, .Horizontal, a, a, .Some(b), hdr)?
+        post.add(device, p, sampler, .Vertical, b, b, .Some(a), hdr)?
+        glow = a
+    }
+    if k.fxaa {
+        let ldr = post.image(device, k.width, k.height, wgpu.FORMAT_RGBA8)?
+        post.add(device, p, sampler, .Composite, scene, glow, .Some(ldr), wgpu.FORMAT_RGBA8)?
+        post.add(device, p, sampler, .Fxaa, ldr, ldr, .None, k.format)?
+    } else {
+        post.add(device, p, sampler, .Composite, scene, glow, .None, k.format)?
+    }
+    // Scenery が閉じられた後も、キーが参照している間はビューの番地を再利用させない。
+    if k.depth is .Some(depth) { wgpu.Setup.retain_view(depth.view) }
+    post.key = .Some(k)
+}
+
+/// 最後の描画先は毎フレーム変わるので保存しない。最初の画像だけが元の画面の代わりになる。
+fn Renderer.post_target(mut r: Renderer, screen: Screen, depth: Option<CameraDepth>) -> Screen needs { wgpu.Setup, wgpu.Frame } fails { NoGpu } {
+    let .Some(fx) = r.post_fx else {
+        if r.post.key.is_some() { r.post.clear() }
+        return screen
+    }
+    if screen.device != r.device || !r.info.limits.fits(screen.width, screen.height) { fail NoGpu { what: "post screen" } }
+    let p = r.post.program(r.device, 0)?
+    let key = PostKey {
+        width: screen.width, height: screen.height, format: screen.format, bloom: fx.bloom_intensity > 0.0, fxaa: fx.fxaa, depth: depth
+    }
+    if r.post.key != .Some(key) { r.post.build(r.device, p, r.smooth_sampler, key)? }
+    p.update(r.queue, fx)
+    if depth is .Some(d) {
+        let program = r.post.program(r.device, d.samples)?
+        program.update_depth(r.queue, fx)
+    }
+    let (_, view) = r.post.images[0]
+    Screen { view: view, format: wgpu.FORMAT_RGBA16_FLOAT, ..screen }
+}
+
+fn Post.encode(post: Post, encoder: wgpu.CommandEncoder, screen: Screen) needs { wgpu.Frame } {
+    for step in post.passes {
+        let pass = wgpu.Frame.begin_pass(encoder, step.to ?? screen.view, 1, 0.0, 0.0, 0.0, 1.0)
+        wgpu.Frame.set_pipeline(pass, step.pipeline)
+        wgpu.Frame.set_bind_group(pass, 0, step.group, std.ffi.CSize.from_u64(0), .None)
+        wgpu.Frame.draw(pass, 3, 1, 0, 0)
+        wgpu.Frame.end_pass(pass)
+        wgpu.Frame.release_pass(pass)
+    }
+}
+
+/// 直近の描画で使った後処理のパス数。各パスは画面全体を1回描く。
+pub fn Renderer.post_passes(r: Renderer) -> u32 { r.post.passes.len().to_u32() }

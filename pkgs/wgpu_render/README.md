@@ -2,7 +2,7 @@
 
 Draw [raster2d](../raster2d) canvases and [scene3d](../scene3d) stages with [wgpu](../wgpu). Based on [Kagura's native renderer](https://github.com/mizchi/kagura/tree/main/platform_native/gfx_wgpu_native) and its [Blood port](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/native).
 
-Run `just wgpu-demo` for a [complete example](../../tests/wgpu/demo.blood) that saves a lighthouse with shadows and a text overlay to `dist/wgpu/beacon.png`. See the [example manifest](../../tests/wgpu/package.blood) for FFI permissions and the [wgpu setup guide](../wgpu) for native dependencies.
+Run `just wgpu-demo` to render the [lighthouse example](../../tests/wgpu/demo.blood) with and without post-processing. The two PNG files are `dist/wgpu/beacon-postfx.png` and `dist/wgpu/beacon.png`. See the [example manifest](../../tests/wgpu/package.blood) for FFI permissions and the [wgpu setup guide](../wgpu) for native dependencies.
 
 ```blood
 fn frame() -> raster2d.Image needs { wgpu.Setup, wgpu.Frame } fails { wgpu_render.NoGpu } {
@@ -27,6 +27,32 @@ Reuse the renderer, target and canvas between frames. Rendering submits commands
 - `r.stats` and `scenery.stats` report the draw counts. Vertex and index buffers grow on demand. Pipelines are cached across frames.
 
 Use [wgpu_glfw](../wgpu_glfw) to present the same drawing commands in an X11 window.
+
+## Post-processing
+
+Set `r.post_fx` before rendering. For a window use `app.renderer.post_fx`. The default is `.None`, which draws directly to the destination. The effects follow [Kagura's post-processing shaders](https://github.com/mizchi/kagura/tree/5c487c91/engine/postfx).
+
+```blood
+r.post_fx = .Some(wgpu_render.PostFx {
+    tonemap: .ACES, exposure: 1.1, bloom_threshold: 0.95, bloom_intensity: 0.65
+    ssao: .Some(wgpu_render.Ssao { radius: 6.0, bias: 0.008, intensity: 0.65 })
+    fog: .Some(wgpu_render.Fog { color: [0.06, 0.13, 0.25], start: 0.31, end: 0.65 })
+    fxaa: true
+})
+r.render_scene(mut scenery, stage, canvas, target.screen)?
+r.post_fx = .None
+```
+
+`render_scene` processes the 3D scene before drawing the canvas, keeping the HUD sharp. `render` processes the canvas itself and skips depth effects. Both produce opaque output when enabled. Draws into `Canvas.draw_to` textures are unchanged.
+
+1. The scene renders to a full-resolution RGBA16Float texture. With `ssao` or `fog`, one pass uses the camera depth already drawn by the scene. Four-sample MSAA uses the nearest depth per pixel. SSAO samples eight neighbors within a radius in pixels. Fog uses projected depth from 0 (near) to 1 (far), with `start < end`.
+2. Positive `bloom_intensity` enables brightness extraction and two nine-tap Gaussian passes at half width and height. Set it to zero to skip all three.
+3. One pass adds the bloom, applies exposure and tone mapping (`.ACES`, `.Reinhard` or `.Linear`), then applies the optional vignette, red hit flash and sRGB conversion. Use `output_srgb` for linear colors going to a non-sRGB display attachment. Set `hit_flash` between 0 and 1.
+4. Optional FXAA smooths edges at full resolution. It defaults to off.
+
+`r.post_passes()` reports the extra draws separately from the canvas and scene statistics. Each pass draws one full-screen triangle. All passes share the frame's command encoder and submission. The renderer reuses intermediate textures and bind groups across parameter changes, rebuilding them when dimensions, format, depth source or active passes change. Disabling the effects frees intermediate textures on the next render. Shader modules and pipelines stay cached until `r.close()`.
+
+Run `just wgpu-demo --bench` to compare the same 960 × 600 lighthouse with 4× MSAA and shadows, first without effects and then with all six passes. Each run warms up for five frames and reports medians over 100 frames in microseconds. Submit time covers `render_scene`, and total time includes the device wait after every frame. Stage construction, readback and PNG encoding are outside the timer.
 
 ## Automatic sprite batching
 

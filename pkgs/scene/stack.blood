@@ -1,0 +1,38 @@
+/// The current scene runs. Pushing suspends it, popping resumes it at the same local tick.
+namespace scene
+
+@derive(Copy)
+pub struct StackFrame<T> { state: T, ticks: u64 = 0 }
+
+pub struct Stack<T> {
+    active: StackFrame<T>
+    priv suspended: Vec<StackFrame<T>>
+}
+
+pub fn Stack.new<T>(move initial: T) -> Stack<T> {
+    Stack { active: StackFrame { state: initial }, suspended: [] }
+}
+
+pub fn Stack.depth<T>(s: Stack<T>) -> u64 { s.suspended.len() + 1 }
+
+pub fn Stack.advance<T>(mut s: Stack<T>) { s.active.ticks += 1 }
+
+pub fn Stack.replace<T>(mut s: Stack<T>, move next: T) {
+    s.active = StackFrame { state: next }
+}
+
+pub fn Stack.push<T: Storable>(mut s: Stack<T>, move next: T) {
+    let previous = std.mem.replace(mut s.active, StackFrame { state: next })
+    s.suspended.push(move previous)
+}
+
+pub fn Stack.pop<T>(mut s: Stack<T>) -> bool {
+    if s.suspended.is_empty() { return false }
+    s.active = s.suspended.pop() ?? return false
+    true
+}
+
+pub fn Stack.reset<T>(mut s: Stack<T>, move next: T) {
+    s.suspended.clear()
+    s.replace(move next)
+}

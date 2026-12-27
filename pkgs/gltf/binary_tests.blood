@@ -1,0 +1,52 @@
+namespace gltf
+
+test "truncated GLB and out-of-range accessors fail before reading" {
+    assert (try chunks([0u8])) is .Err(.Header)
+    let f = document(r#"{"asset":{"version":"2.0"},"buffers":[{"byteLength":4}],"bufferViews":[{"buffer":0,"byteLength":4}],"accessors":[{"bufferView":0,"componentType":5126,"type":"VEC3","count":4294967295}],"meshes":[],"scenes":[{"nodes":[]}],"nodes":[]}"#, [0u8; 4])?
+    assert (try f.access(0, "VEC3", 3)) is .Err(.Bounds)
+}
+
+test "skin outside the default scene animates without instantiating the other scene" {
+    let json = r#"{
+        "asset":{"version":"2.0"},"buffers":[{"byteLength":128}],
+        "bufferViews":[{"buffer":0,"byteLength":128}],
+        "accessors":[
+            {"bufferView":0,"componentType":5126,"type":"VEC3","count":3},
+            {"bufferView":0,"byteOffset":36,"componentType":5121,"type":"VEC4","count":3},
+            {"bufferView":0,"byteOffset":48,"componentType":5126,"type":"VEC4","count":3},
+            {"bufferView":0,"byteOffset":96,"componentType":5126,"type":"SCALAR","count":2},
+            {"bufferView":0,"byteOffset":104,"componentType":5126,"type":"VEC3","count":2}
+        ],
+        "meshes":[{"primitives":[{"attributes":{"POSITION":0,"JOINTS_0":1,"WEIGHTS_0":2}}]}],
+        "scenes":[{"nodes":[0]},{"nodes":[3]}],
+        "nodes":[{"mesh":0,"skin":0},{"children":[2],"translation":[1,0,0]},{},{"mesh":0,"skin":0}],
+        "skins":[{"joints":[2]}],
+        "animations":[{"channels":[{"sampler":0,"target":{"node":2,"path":"translation"}}],
+                       "samplers":[{"input":3,"output":4}]}]
+    }"#
+    let b: Vec<u8> = []
+    for x in [0.0f32,0.0,0.0, 1.0,0.0,0.0, 0.0,1.0,0.0] { b.push_u32_le(x.to_bits()) }
+    for _ in 0..3 { b.push_u32_le(0) }
+    for _ in 0..3 { for x in [1.0f32,0.0,0.0,0.0] { b.push_u32_le(x.to_bits()) } }
+    for x in [0.0f32,2.0, 0.0,0.0,0.0, 4.0,0.0,0.0] { b.push_u32_le(x.to_bits()) }
+    let m = read(json, b[..])?
+    assert m.parts.len() == 1 && m.clips[0].duration == 2.0
+    let stage = scene3d.Stage.new()
+    let id = stage.add(m.parts[0].mesh)
+    m.sample(.Some(0), 1.0)?
+    m.place(mut stage, [id], geom3d.Mat4.identity())?
+    assert stage.counts() == (1, 0) && stage.joints.len() == 1
+    assert stage.joints[0][3] == 3.0
+    m.sample(.Some(0), 5.0)?
+    assert m.world[2].rows()[3] == 5.0
+    m.sample(.None, 0.0)?
+    assert m.world[2].rows()[3] == 1.0
+    assert (try m.sample(.Some(1), 0.0)) is .Err(.Animation)
+    b[36] = 1
+    assert (try read(json, b[..])) is .Err(.Geometry)
+}
+
+test "a cyclic node tree cannot be traversed" {
+    let json = r#"{"asset":{"version":"2.0"},"buffers":[{"byteLength":0}],"bufferViews":[],"accessors":[],"meshes":[],"scenes":[{"nodes":[]}],"nodes":[{"children":[1]},{"children":[0]}]}"#
+    assert (try read(json, [])) is .Err(.Hierarchy)
+}

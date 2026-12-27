@@ -1,0 +1,16 @@
+/// miniaudio（音の出力）のバインディング。装置を開いて音を流す所だけを使う。
+Package {
+    name: "audio_native"
+    version: "0.1.0"
+    deps: [Dep { name: "game_audio" }]
+    caps: []
+    ffi: Ffi {
+        symbols: ["ka_*"]
+        linux: Link {
+            c_sources: ["shim.c"]
+            include_dirs: ["vendor"]
+            c_flags: ["-O2", "-std=c11"]
+            libs: ["m", "dl", "pthread"]
+        }
+    }
+}

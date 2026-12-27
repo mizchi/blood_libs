@@ -1,0 +1,158 @@
+namespace wgpu_render
+
+test "tone mapping updates the same pipeline and never retains the previous screen" {
+    provide { wgpu.Setup, wgpu.Frame } {
+        let r = Renderer.offscreen()?
+        defer r.close()
+        let a = r.make_offscreen(33, 25)?
+        defer a.close()
+        let b = r.make_offscreen(33, 25)?
+        defer b.close()
+        let c = raster2d.Canvas.new()
+        c.begin(33, 25, raster2d.WHITE)
+        r.render(c, a.screen)?
+        assert r.post_passes() == 0 && r.post.programs.is_empty()
+        let fx = PostFx { bloom_intensity: 0.0, tonemap: .Reinhard, vignette: false }
+        r.post_fx = .Some(fx)
+        r.render(c, a.screen)?
+        assert r.post_passes() == 1 && r.post.images.len() == 1
+        let original = r.post.images[0]
+        r.post_fx = .Some(PostFx { exposure: 2.0, ..fx })
+        r.render(c, b.screen)?
+        assert near_to(pixel(a.read(r)?, 16, 12), 0.5)
+        assert near_to(pixel(b.read(r)?, 16, 12), 2.0 / 3.0)
+        r.post_fx = .Some(PostFx { tonemap: .ACES, vignette: true, ..fx })
+        r.render(c, a.screen)?
+        let aces = a.read(r)?
+        assert near_to(pixel(aces, 16, 12), 2.54 / 3.16)
+        assert pixel(aces, 0, 0).r() < 20
+        r.post_fx = .Some(PostFx { output_srgb: true, ..fx })
+        r.render(c, a.screen)?
+        assert near_to(pixel(a.read(r)?, 16, 12), 0.735357)
+        r.post_fx = .Some(PostFx { hit_flash: 1.0, ..fx })
+        r.render(c, a.screen)?
+        let flash = pixel(a.read(r)?, 16, 12)
+        assert near_to(flash, 0.525) && flash.r() > flash.g()
+        assert r.post.pipelines.len() == 1 && r.post.images[0] == original
+        r.post_fx = .None
+        r.render(c, a.screen)?
+        assert r.post_passes() == 0 && r.post.images.is_empty()
+        assert pixel(a.read(r)?, 0, 0) == raster2d.WHITE
+        assert wgpu.Setup.error_count() == 0
+    }
+}
+
+test "bloom uses both blur axes and excludes colors below the threshold" {
+    provide { wgpu.Setup, wgpu.Frame } {
+        let r = Renderer.offscreen()?
+        defer r.close()
+        let o = r.make_offscreen(64, 48)?
+        defer o.close()
+        let c = raster2d.Canvas.new()
+        c.begin(64, 48, raster2d.BLACK)
+        c.rect(16.0, 12.0, 8.0, 8.0, raster2d.WHITE)
+        c.rect(40.0, 12.0, 8.0, 8.0, raster2d.Color.hex(0xff0000))
+        let fx = PostFx { tonemap: .Linear, vignette: false, bloom_intensity: 1.0 }
+        r.post_fx = .Some(fx)
+        r.render(c, o.screen)?
+        assert r.post_passes() == 4 && r.post.images.len() == 3
+        let lit = o.read(r)?
+        assert pixel(lit, 19, 15) == raster2d.WHITE
+        assert pixel(lit, 14, 15).r() > 20 && pixel(lit, 19, 10).r() > 20
+        assert pixel(lit, 19, 21).r() == pixel(lit, 14, 15).r()
+        assert pixel(lit, 38, 15) == raster2d.BLACK
+        assert pixel(lit, 6, 15) == raster2d.BLACK
+        r.post_fx = .Some(PostFx { bloom_threshold: 1.0, ..fx })
+        r.render(c, o.screen)?
+        let dark = o.read(r)?
+        assert pixel(dark, 14, 15) == raster2d.BLACK
+        assert pixel(dark, 19, 10) == raster2d.BLACK
+        assert wgpu.Setup.error_count() == 0
+    }
+}
+
+test "FXAA smooths a high-contrast edge and survives resizing to one pixel" {
+    provide { wgpu.Setup, wgpu.Frame } {
+        let r = Renderer.offscreen()?
+        defer r.close()
+        let o = r.make_offscreen(65, 31)?
+        defer o.close()
+        let tiny = r.make_offscreen(1, 1)?
+        defer tiny.close()
+        let c = raster2d.Canvas.new()
+        c.begin(65, 31, raster2d.BLACK)
+        c.rect(0.0, 0.0, 32.0, 31.0, raster2d.WHITE)
+        let fx = PostFx { tonemap: .Linear, vignette: false, bloom_intensity: 0.0, fxaa: true }
+        r.post_fx = .Some(fx)
+        r.render(c, o.screen)?
+        assert r.post_passes() == 2
+        let image = o.read(r)?
+        assert pixel(image, 10, 10) == raster2d.WHITE && pixel(image, 50, 10) == raster2d.BLACK
+        let edge = pixel(image, 31, 10).r()
+        assert edge > 128 && edge < 255
+        r.post_fx = .Some(PostFx { bloom_intensity: 0.5, ..fx })
+        c.begin(1, 1, raster2d.WHITE)
+        r.render(c, tiny.screen)?
+        assert r.post_passes() == 5 && pixel(tiny.read(r)?, 0, 0) == raster2d.WHITE
+        c.begin(65, 31, raster2d.BLACK)
+        r.render(c, o.screen)?
+        assert pixel(o.read(r)?, 31, 10) == raster2d.BLACK
+        assert wgpu.Setup.error_count() == 0
+    }
+}
+
+test "MSAA resolves HDR before tone mapping and draws the HUD last" {
+    provide { wgpu.Setup, wgpu.Frame } {
+        let t = Scene.new(4)?
+        defer t.close()
+        let cube = t.s.add(t.r, mut t.stage, scene3d.mesh.cube(1.0), 0)?
+        t.stage.sun = scene3d.Sun { intensity: 3.0, ambient_intensity: 0.0, ..scene3d.Sun.new() }
+        t.stage.begin(from_above(4.0))
+        t.stage.put(cube, geom3d.Mat4.identity(), raster2d.WHITE, scene3d.MATTE)
+        t.c.rect(0.0, 0.0, 5.0, 5.0, raster2d.WHITE)
+        t.r.post_fx = .Some(PostFx { tonemap: .Reinhard, bloom_intensity: 0.0, fxaa: true })
+        let result = t.draw()?
+        assert near_to(pixel(result, 32, 32), 0.75)
+        assert pixel(result, 0, 0) == raster2d.WHITE
+        assert t.r.post_passes() == 2 && t.r.stats.draws == 1
+        t.r.post_fx = .None
+        assert pixel(t.draw()?, 32, 32) == raster2d.WHITE
+        assert wgpu.Setup.error_count() == 0
+    }
+}
+
+test "fog and SSAO use the camera depth with one or four samples" {
+    provide { wgpu.Setup, wgpu.Frame } {
+        for samples in [1u32, 4] {
+            let t = Scene.new(samples)?
+            defer t.close()
+            let cube = t.s.add(t.r, mut t.stage, scene3d.mesh.cube(1.0), 0)?
+            t.stage.sun = scene3d.Sun { intensity: 0.0, ambient_intensity: 1.0, ..scene3d.Sun.new() }
+            t.stage.clear = raster2d.WHITE
+            t.stage.begin(from_above(4.0))
+            t.stage.put(cube, geom3d.Mat4.identity(), raster2d.WHITE, scene3d.MATTE)
+            let fx = PostFx { tonemap: .Linear, bloom_intensity: 0.0, vignette: false }
+            t.r.post_fx = .Some(PostFx {
+                fog: .Some(Fog { color: [0.0, 0.0, 1.0], start: 0.5, end: 0.9 }), ..fx
+            })
+            let foggy = t.draw()?
+            assert t.r.post_passes() == 2
+            assert pixel(foggy, 32, 32) == raster2d.WHITE
+            assert pixel(foggy, 4, 4) == raster2d.Color.hex(0x0000ff)
+            t.r.post_fx = .Some(PostFx { ssao: .Some(Ssao { radius: 5.0 }), ..fx })
+            let shadow = t.draw()?
+            assert pixel(shadow, 32, 32) == raster2d.WHITE
+            assert pixel(shadow, 4, 4) == raster2d.WHITE
+            assert pixel(shadow, 23, 32).r() < 255
+            t.r.post_fx = .Some(PostFx { ssao: .Some(Ssao { bias: 1.0 }), ..fx })
+            assert pixel(t.draw()?, 23, 32) == raster2d.WHITE
+            assert t.s.stats.passes == 1
+            t.r.post_fx = .Some(PostFx { ssao: .Some(Ssao { intensity: 0.0 }), ..fx })
+            assert pixel(t.draw()?, 23, 32) == raster2d.WHITE && t.r.post_passes() == 1
+            t.r.post_fx = .Some(PostFx { ssao: .Some(Ssao {}), ..fx })
+            t.r.render(t.c, t.o.screen)?
+            assert t.r.post_passes() == 1
+            assert wgpu.Setup.error_count() == 0
+        }
+    }
+}

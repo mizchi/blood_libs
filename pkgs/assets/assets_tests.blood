@@ -1,0 +1,24 @@
+namespace assets
+
+test "reload is atomic and stale handles do not follow reused slots" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let c = Cache.new()
+        let path = "/tile.png"
+        let img = png.Image { width: 1, height: 1, rgba: [12, 34, 56, 255] }
+        std.sys.Fs.write(path, png.encode(img, .Scalar)?)?
+        let a = c.load(path)?
+        std.sys.Fs.write(path, [0u8])?
+        let failed: Option<bool> = try c.reload(a)
+        assert c.load(path)? == a && failed is .None
+        let .Some(.Image(old)) = c.get(a) else { assert false; return }
+        assert old.pixels[0] == 0xff38220c && c.revision(a) == 1
+        img.rgba[0] = 255
+        std.sys.Fs.write(path, png.encode(img, .Scalar)?)?
+        assert c.reload(a)? && c.revision(a) == 2
+        let .Some(.Image(new)) = c.get(a) else { assert false; return }
+        assert new.pixels[0] == 0xff3822ff
+        assert c.release(a) && !c.release(a)
+        let b = c.load(path)?
+        assert a != b && c.get(a) is .None && c.get(b).is_some()
+    }
+}

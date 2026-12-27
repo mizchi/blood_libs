@@ -68,3 +68,86 @@ test "a timeline wraps backwards and stops at a non-looping end" {
     t.advance(1.0, 1.0, true)
     assert t.time == 0.0 && !t.playing
 }
+
+test "pace keeps Kagura timing under display jitter" {
+    for hz in [30.0f64, 50.0, 59.94, 60.0, 75.0, 90.0, 120.0, 144.0, 165.0, 240.0] {
+        let clock = Clock { max_updates: 6 }
+        let last = 0.0f64
+        for i in 0..(hz * 20.0).round().to_u32() {
+            let error = if hz == 240.0 { 0.8 } else if hz <= 60.0 { 2.5 } else { 1.0 }
+            let now = (i + 1).to_f64() * 1000.0 / hz + error * ((i * 7919 % 201).to_f64() / 100.0 - 1.0)
+            let s = clock.pace(now - last)
+            last = now
+            if hz == 60.0 { assert s.updates == 1 }
+            if hz == 30.0 { assert s.updates == 2 }
+            if hz == 120.0 { assert s.updates == i % 2 }
+            if hz == 240.0 { assert s.updates == (i + 1) / 4 - i / 4 }
+            assert s.alpha >= 0.0 && s.alpha <= 1.0
+        }
+        assert clock.tick >= 1199 && clock.tick <= 1201
+    }
+    let clock = Clock {}
+    assert clock.pace(-1.0).updates == 0
+    assert clock.pace(60000.0).updates == 5
+    assert clock.pace(16.7).updates == 1
+}
+
+test "presses survive skipped updates, repeated taps and a held key" {
+    let l = PressLatch {}
+    let b = Buttons.new()
+    l.set(32, true)
+    l.set(32, false)
+    l.set(348, true)
+    l.set(512, true)
+    l.take(mut b)
+    assert b.just_pressed(32) && b.just_pressed(348)
+    l.set(32, true)
+    l.set(32, false)
+    l.take(mut b)
+    assert b.just_released(32) && b.duration(348) == 2
+    l.take(mut b)
+    assert b.just_pressed(32)
+    l.take(mut b)
+    assert b.just_released(32)
+    l.set(348, false)
+    l.set(348, true)
+    l.take(mut b)
+    assert b.just_released(348)
+    l.take(mut b)
+    assert b.just_pressed(348) && b.duration(348) == 1
+}
+
+test "bindings merge devices and support rebinding" {
+    let keys = Buttons.new()
+    let mouse = Buttons.new()
+    let pad = Buttons.new()
+    let actions = Buttons.new()
+    let b = Bindings {}
+    b.bind(1, .Key(32))
+    b.bind(1, .Mouse(0))
+    b.bind(2, .Pad(0))
+    keys.update([32])
+    b.update(mut actions, keys, mouse, pad)
+    assert actions.just_pressed(1)
+    keys.update([])
+    mouse.update([0])
+    pad.update([0])
+    b.update(mut actions, keys, mouse, pad)
+    assert actions.duration(1) == 2 && actions.just_pressed(2)
+    b.clear(1)
+    b.update(mut actions, keys, mouse, pad)
+    assert actions.just_released(1) && actions.duration(2) == 2
+}
+
+test "serial and parallel tweens support seeking and instant changes" {
+    let track = Track {}
+    let t = Tween { from_value: 0.0, to: 10.0, duration: 2.0, ease: .Smooth }
+    track.append(0, t)
+    track.add(1, Tween { start: 1.0, duration: 0.0, ..t })
+    track.append(0, Tween { from_value: 10.0, to: 0.0, duration: 2.0 })
+    assert track.duration == 4.0
+    assert track.sample(0, 3.0, -1.0) == 5.0
+    assert track.sample(0, 1.0, -1.0) == 5.0
+    assert track.sample(1, 1.0, -1.0) == 10.0
+    assert track.sample(1, 0.9, -1.0) == -1.0
+}

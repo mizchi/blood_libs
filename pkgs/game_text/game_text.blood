@@ -1,0 +1,70 @@
+/// Cached antialiased glyphs. Layout uses Unicode scalar values and the font's pair kerning.
+namespace game_text
+
+pub struct AtlasFull {}
+
+@derive(Copy)
+struct Glyph { source: Option<raster2d.Source>, x: f32, y: f32, w: f32, h: f32, advance: f32 }
+
+pub struct Glyphs {
+    atlas: raster2d.Atlas
+    priv font: ttf.Font
+    priv scale: f32
+    priv cached: Map<u64, Glyph>
+}
+
+pub fn Glyphs.new(move font: ttf.Font, pixels: u32, image_id: u32, side: u32) -> Glyphs
+    requires pixels > 0 && pixels <= 512 && side > 0 && side <= 4096 {
+    let scale = pixels.to_f32() / font.units_per_em.to_f32()
+    Glyphs { atlas: raster2d.Atlas.new(image_id, side, side), font: move font, scale: scale, cached: Map.new() }
+}
+
+pub fn Glyphs.prepare(mut g: Glyphs, text: str) fails { ttf.Error, AtlasFull } {
+    for ch in text.chars() {
+        if ch == 10 { continue }
+        let id = g.font.glyph(ch) ?? 0
+        if g.cached.contains(id) { continue }
+        let advance = g.font.advance(id)?.to_f32() * g.scale
+        let path = g.font.outline(id)?
+        let glyph = Glyph { source: .None, x: 0.0, y: 0.0, w: 0.0, h: 0.0, advance: advance }
+        if outline.bounds(path[..]) is .Some(b) {
+            glyph.x = (b.left * g.scale).floor()
+            glyph.y = (-b.top * g.scale).floor()
+            glyph.w = (b.right * g.scale).ceil() - glyph.x
+            glyph.h = (-b.bottom * g.scale).ceil() - glyph.y
+            if glyph.w >= g.atlas.page.width.to_f32() || glyph.h >= g.atlas.page.height.to_f32() { fail AtlasFull {} }
+            if glyph.w > 0.0 && glyph.h > 0.0 {
+                let image = mask(path[..], g.scale, glyph.x, glyph.y, glyph.w.to_u32(), glyph.h.to_u32())
+                let .Some(src) = g.atlas.add(image) else { fail AtlasFull {} }
+                glyph.source = .Some(src)
+            }
+        }
+        g.cached.insert(id, glyph)
+    }
+}
+
+/// Draw prepared glyphs at a baseline. Returns the widest line in pixels.
+pub fn Glyphs.draw(g: Glyphs, mut c: raster2d.Canvas, text: str, left: f32, baseline: f32, color: raster2d.Color) -> f32 {
+    let x = left
+    let y = baseline
+    let width = 0.0f32
+    let previous: Option<u64> = .None
+    for ch in text.chars() {
+        if ch == 10 {
+            x = left
+            y += (g.font.ascender - g.font.descender + g.font.line_gap).to_f32() * g.scale
+            previous = .None
+            continue
+        }
+        let id = g.font.glyph(ch) ?? 0
+        let .Some(glyph) = g.cached.lookup(id) else { previous = .None; continue }
+        if previous is .Some(last) { x += g.font.kerning(last, id).to_f32() * g.scale }
+        if glyph.source is .Some(source) {
+            c.sprite(source, x.round() + glyph.x, y.round() + glyph.y, glyph.w, glyph.h, color)
+        }
+        x += glyph.advance
+        width = width.max(x - left)
+        previous = .Some(id)
+    }
+    width
+}

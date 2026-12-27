@@ -1,0 +1,93 @@
+/// Kagura の run_session と同じく、表示と更新を分け、最初の表示の前に1回更新する。
+namespace game_app
+
+pub struct Input {
+    tick: u64 = 0
+    actions: game_loop.Buttons
+    x: f32 = 0.0
+    y: f32 = 0.0
+    wheel_x: f64 = 0.0
+    wheel_y: f64 = 0.0
+    axes: [f32; 6] = [0.0; 6]
+}
+
+pub fn Input.new() -> Input { Input { actions: game_loop.Buttons.new() } }
+
+/// テストとリプレイでは、機器の代わりに操作番号を渡す。
+pub fn Input.advance(mut input: Input, down: [u32]) {
+    input.tick += 1
+    input.actions.update(down)
+    input.wheel_x = 0.0
+    input.wheel_y = 0.0
+}
+
+pub struct App {
+    window: wgpu_glfw.App
+    bindings: game_loop.Bindings
+    input: Input
+    canvas: raster2d.Canvas
+    clock: game_loop.Clock
+    width: u32
+    height: u32
+    alpha: f32 = 0.0
+    priv previous: Option<u64> = .None
+    priv remaining: u32 = 0
+}
+
+pub fn App.open(title: std.ffi.CStr, width: u32, height: u32) -> App needs { wgpu.Setup, wgpu.Frame, wgpu_glfw.Glfw } fails { wgpu_render.NoGpu } {
+    let window = wgpu_glfw.App.open(title, width, height, true)?
+    App {
+        window: move window, width: width, height: height, input: Input.new(), canvas: raster2d.Canvas.new()
+        bindings: game_loop.Bindings.new(), clock: game_loop.Clock {}
+    }
+}
+
+pub fn App.close(move a: App) needs { wgpu.Setup, wgpu_glfw.Glfw } { a.window.close() }
+
+/// 呼び出し側で負荷の高い読み込みを済ませてからループを始める。
+pub fn App.frame(mut a: App) -> bool needs { wgpu_glfw.Glfw } {
+    if !a.window.poll_events() { return false }
+    let now = std.perf.now_ns()
+    let elapsed = if a.previous is .Some(last) { (now - last).to_f64() / 1000000.0 }
+        else { 1000.0 / (if a.clock.tps == 0 { 60 } else { a.clock.tps }).to_f64() }
+    a.previous = .Some(now)
+    let step = a.clock.pace(elapsed)
+    a.remaining = step.updates
+    a.alpha = step.alpha.to_f32()
+    true
+}
+
+/// その表示で必要な回数だけ true を返す。入力も同じ回数だけ進める。
+pub fn App.next(mut a: App) -> bool needs { wgpu_glfw.Glfw } {
+    if a.remaining == 0 { return false }
+    a.remaining -= 1
+    a.window.capture()
+    a.bindings.update(mut a.input.actions, a.window.keys, a.window.mouse, a.window.pad)
+    a.input.tick += 1
+    a.input.axes = a.window.axes
+    a.input.wheel_x = a.window.wheel_x
+    a.input.wheel_y = a.window.wheel_y
+    let w = 0i32
+    let h = 0i32
+    wgpu_glfw.Glfw.framebuffer_size(a.window.window, mut w, mut h)
+    if w > 0 && h > 0 {
+        a.input.x = a.window.mouse_x * a.width.to_f32() / w.to_f32()
+        a.input.y = a.window.mouse_y * a.height.to_f32() / h.to_f32()
+    }
+    true
+}
+
+pub trait Game {
+    fn update(mut g: Self, input: Input) -> bool
+    fn draw(g: Self, mut canvas: raster2d.Canvas, alpha: f32)
+}
+
+/// update が false を返すか、窓が閉じられたら終了する。
+pub fn App.run<G: Game>(mut a: App, mut g: G) needs { wgpu.Setup, wgpu.Frame, wgpu_glfw.Glfw } fails { wgpu_render.NoGpu } {
+    while a.frame() {
+        while a.next() { if !g.update(a.input) { return } }
+        a.canvas.begin(a.width, a.height, raster2d.BLACK)
+        g.draw(mut a.canvas, a.alpha)
+        let _ = a.window.present(a.canvas)?
+    }
+}

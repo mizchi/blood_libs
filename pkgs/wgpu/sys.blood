@@ -107,6 +107,7 @@ pub const TEXTURE_BINDING: u64 = 0x4
 pub const TEXTURE_RENDER: u64 = 0x10
 pub const FORMAT_RGBA8: u32 = 0x16
 pub const FORMAT_BGRA8: u32 = 0x1B
+pub const FORMAT_RGBA16_FLOAT: u32 = 0x28
 pub const BUFFER_UNIFORM: u64 = 0x40
 pub const BUFFER_STORAGE: u64 = 0x80
 pub const INDEX_U32: u32 = 2
@@ -137,6 +138,8 @@ pub extern service Setup {
     fn texture_layout(device: Device) -> BindGroupLayout = "kw_texture_layout"
     fn pipeline_layout(device: Device, group: BindGroupLayout) -> PipelineLayout = "kw_pipeline_layout"
     fn texture_group(device: Device, layout: BindGroupLayout, sampler: Sampler, view: TextureView) -> BindGroup = "kw_texture_group"
+    fn post_layout(device: Device, depth_samples: u32) -> Option<BindGroupLayout> = "kw_post_layout"
+    fn post_group(device: Device, layout: BindGroupLayout, params: Buffer, sampler: Sampler, image: TextureView, aux: TextureView) -> Option<BindGroup> = "kw_post_group"
     fn pipeline(device: Device, layout: PipelineLayout, shader: ShaderModule, vertices: u32, vs: std.ffi.CStr, fs: std.ffi.CStr, format: u32, blend: Option<BlendState>) -> Option<RenderPipeline> = "kw_pipeline"
     fn create_buffer(device: Device, desc: BufferDescriptor) -> Option<Buffer> = "wgpuDeviceCreateBuffer"
     fn create_texture(device: Device, desc: TextureDescriptor) -> Option<Texture> = "wgpuDeviceCreateTexture"
@@ -156,6 +159,7 @@ pub extern service Setup {
     fn release_surface(h: Surface) = "wgpuSurfaceRelease"
     fn release_buffer(h: Buffer) = "wgpuBufferRelease"
     fn release_texture(h: Texture) = "wgpuTextureRelease"
+    fn retain_view(h: TextureView) = "wgpuTextureViewAddRef"
     fn release_view(h: TextureView) = "wgpuTextureViewRelease"
     fn release_sampler(h: Sampler) = "wgpuSamplerRelease"
     fn release_shader(h: ShaderModule) = "wgpuShaderModuleRelease"
@@ -177,6 +181,7 @@ pub extern service Frame {
     fn encoder(device: Device, desc: Option<std.ffi.Ptr<u8>>) -> CommandEncoder = "wgpuDeviceCreateCommandEncoder"
     fn begin_pass(encoder: CommandEncoder, view: TextureView, clear: u32, r: f32, g: f32, b: f32, a: f32) -> RenderPass = "kw_begin_pass"
     fn begin_scene(encoder: CommandEncoder, color: Option<TextureView>, resolve: Option<TextureView>, depth: TextureView, r: f32, g: f32, b: f32) -> RenderPass = "kw_begin_scene"
+    fn begin_scene_with_depth(encoder: CommandEncoder, color: Option<TextureView>, resolve: Option<TextureView>, depth: TextureView, r: f32, g: f32, b: f32, keep_depth: u32) -> RenderPass = "kw_begin_scene_with_depth"
     fn set_pipeline(pass: RenderPass, pipeline: RenderPipeline) = "wgpuRenderPassEncoderSetPipeline"
     fn set_bind_group(pass: RenderPass, index: u32, group: BindGroup, count: std.ffi.CSize, offsets: Option<std.ffi.Ptr<u32>>) = "wgpuRenderPassEncoderSetBindGroup"
     fn set_vertex_buffer(pass: RenderPass, slot: u32, buffer: Buffer, offset: u64, size: u64) = "wgpuRenderPassEncoderSetVertexBuffer"

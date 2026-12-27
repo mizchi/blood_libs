@@ -23,3 +23,5 @@ blood pkg add github:mizchi/blood_libs@raster2d-v0.1.1 --path pkgs/raster2d
 In this workspace add `Dep { name: "raster2d" }` to your package's `deps`. Run `blood test pkgs/raster2d` from the repository root with Blood 0.0.25.
 
 Adapted from the [Blood experiment](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/kagura) for [Kagura](https://github.com/mizchi/kagura).
+
+`Camera2d` follows a target with bounds, zoom and shake. Use `screen` and `world` for coordinate conversion and `visible` for culling. `Particles.new(limit)` bounds the number of live particles. `Button.update` tracks pointer interaction and accepts keyboard activation. See [Lantern Run](../../tests/game/lantern).

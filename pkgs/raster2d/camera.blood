@@ -1,0 +1,30 @@
+/// Kagura's core/geom/camera2d, with zoom and a screen-space shake offset.
+namespace raster2d
+
+@derive(Copy)
+pub struct Camera2d {
+    width: f32, height: f32, world_width: f32, world_height: f32
+    x: f32 = 0.0, y: f32 = 0.0, zoom: f32 = 1.0
+    shake_x: f32 = 0.0, shake_y: f32 = 0.0
+}
+
+pub fn Camera2d.follow(mut c: Camera2d, x: f32, y: f32) {
+    if c.zoom <= 0.0 { c.zoom = 1.0 }
+    let w = c.width / c.zoom
+    let h = c.height / c.zoom
+    c.x = (x - w * 0.5).min(c.world_width - w).max(0.0)
+    c.y = (y - h * 0.5).min(c.world_height - h).max(0.0)
+}
+
+pub fn Camera2d.screen(c: Camera2d, x: f32, y: f32) -> (f32, f32) {
+    ((x - c.x) * c.zoom + c.shake_x, (y - c.y) * c.zoom + c.shake_y)
+}
+
+pub fn Camera2d.world(c: Camera2d, x: f32, y: f32) -> (f32, f32) requires c.zoom > 0.0 {
+    ((x - c.shake_x) / c.zoom + c.x, (y - c.shake_y) / c.zoom + c.y)
+}
+
+pub fn Camera2d.visible(c: Camera2d, x: f32, y: f32, w: f32, h: f32) -> bool {
+    let (sx, sy) = c.screen(x, y)
+    w > 0.0 && h > 0.0 && sx < c.width && sy < c.height && sx + w * c.zoom > 0.0 && sy + h * c.zoom > 0.0
+}

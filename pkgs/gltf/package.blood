@@ -1,0 +1,8 @@
+Package {
+    name: "gltf", version: "0.1.0", caps: []
+    deps: [
+        Dep { name: "scene3d" }
+        Dep { name: "raster2d" }
+        Dep { name: "geom3d" }
+    ]
+}

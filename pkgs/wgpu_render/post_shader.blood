@@ -1,0 +1,159 @@
+/// kagura の engine/postfx/{bloom,tonemap,fxaa,ssao,fog}。画面を覆う三角形を頂点番号から作る。
+namespace wgpu_render
+
+const SCREEN_SHADER: str = """
+@group(0) @binding(1) var smp: sampler;
+@group(0) @binding(2) var src: texture_2d<f32>;
+
+struct Out {
+  @builtin(position) position: vec4f,
+  @location(0) uv: vec2f,
+}
+@vertex fn screen(@builtin(vertex_index) i: u32) -> Out {
+  let uv = vec2f(f32(i & 1u), f32(i >> 1u)) * 2.0;
+  return Out(vec4f(uv * vec2f(2.0, -2.0) + vec2f(-1.0, 1.0), 0.0, 1.0), uv);
+}
+fn rgb(uv: vec2f) -> vec3f {
+  return textureSampleLevel(src, smp, uv, 0.0).rgb;
+}
+
+"""
+
+const COLOR_SHADER: str = """
+struct Params {
+  threshold: f32, intensity: f32, exposure: f32, flash: f32,
+  operator_id: f32, vignette: f32, srgb: f32, padding: f32,
+}
+@group(0) @binding(0) var<uniform> p: Params;
+@group(0) @binding(3) var glow: texture_2d<f32>;
+
+@fragment fn threshold(in: Out) -> @location(0) vec4f {
+  let c = rgb(in.uv);
+  let bright = dot(c, vec3f(0.2126, 0.7152, 0.0722)) > p.threshold;
+  return vec4f(select(vec3f(0.0), c, bright), 1.0);
+}
+fn blur(uv: vec2f, step_uv: vec2f) -> vec4f {
+  var c = rgb(uv) * 0.2270270270;
+  c += (rgb(uv + step_uv) + rgb(uv - step_uv)) * 0.1945945946;
+  c += (rgb(uv + 2.0 * step_uv) + rgb(uv - 2.0 * step_uv)) * 0.1216216216;
+  c += (rgb(uv + 3.0 * step_uv) + rgb(uv - 3.0 * step_uv)) * 0.0540540541;
+  c += (rgb(uv + 4.0 * step_uv) + rgb(uv - 4.0 * step_uv)) * 0.0162162162;
+  return vec4f(c, 1.0);
+}
+@fragment fn horizontal(in: Out) -> @location(0) vec4f {
+  return blur(in.uv, vec2f(1.0 / f32(textureDimensions(src).x), 0.0));
+}
+@fragment fn vertical(in: Out) -> @location(0) vec4f {
+  return blur(in.uv, vec2f(0.0, 1.0 / f32(textureDimensions(src).y)));
+}
+
+// 合成した値をそのままトーンマッピングに渡す。
+@fragment fn composite(in: Out) -> @location(0) vec4f {
+  var c = rgb(in.uv);
+  if p.intensity > 0.0 {
+    c += textureSampleLevel(glow, smp, in.uv, 0.0).rgb * p.intensity;
+  }
+  c *= p.exposure;
+  if p.operator_id == 1.0 {
+    c = c / (c + 1.0);
+  } else if p.operator_id == 2.0 {
+    c = clamp((c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14), vec3f(0.0), vec3f(1.0));
+  }
+  let offset = in.uv * 2.0 - 1.0;
+  let d = dot(offset, offset);
+  if p.vignette > 0.0 {
+    c *= 1.0 - smoothstep(0.7, 2.0, d);
+  }
+  if p.flash > 0.0 {
+    c = mix(c, vec3f(0.6, 0.05, 0.05), p.flash * 0.25 * (1.0 + smoothstep(0.3, 1.2, d)));
+  }
+  if p.srgb > 0.0 {
+    c = select(1.055 * pow(max(c, vec3f(0.0)), vec3f(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3f(0.0031308));
+  }
+  return vec4f(c, 1.0);
+}
+
+fn luma(c: vec3f) -> f32 {
+  return dot(c, vec3f(0.299, 0.587, 0.114));
+}
+@fragment fn fxaa(in: Out) -> @location(0) vec4f {
+  let texel = 1.0 / vec2f(textureDimensions(src));
+  let uv = in.uv;
+  let c = rgb(uv);
+  let n = luma(rgb(uv - vec2f(0.0, texel.y)));
+  let s = luma(rgb(uv + vec2f(0.0, texel.y)));
+  let e = luma(rgb(uv + vec2f(texel.x, 0.0)));
+  let w = luma(rgb(uv - vec2f(texel.x, 0.0)));
+  let low = min(luma(c), min(min(n, s), min(e, w)));
+  let high = max(luma(c), max(max(n, s), max(e, w)));
+  if high - low < max(0.0312, high * 0.125) {
+    return vec4f(c, 1.0);
+  }
+  let delta = vec2f((e + w) - (n + s), (n + e) - (s + w));
+  let reduce = max((n + s + e + w) / 16.0, 1.0 / 128.0);
+  let scale = 1.0 / (min(abs(delta.x), abs(delta.y)) + reduce);
+  let dir = clamp(delta * scale, vec2f(-8.0), vec2f(8.0)) * texel;
+  let a = 0.5 * (rgb(uv - dir / 6.0) + rgb(uv + dir / 6.0));
+  let b = a * 0.5 + 0.25 * (rgb(uv - dir * 0.5) + rgb(uv + dir * 0.5));
+  return vec4f(select(b, a, luma(b) < low || luma(b) > high), 1.0);
+}
+"""
+
+// すでに描いたカメラの深度を使う。MSAA では一番近い面を選ぶ。
+const SINGLE_DEPTH: str = """
+@group(0) @binding(3) var camera: texture_depth_2d;
+fn z(at: vec2i) -> f32 {
+  return textureLoad(camera, at, 0);
+}
+"""
+
+const MULTI_DEPTH: str = """
+@group(0) @binding(3) var camera: texture_depth_multisampled_2d;
+fn z(at: vec2i) -> f32 {
+  return min(min(textureLoad(camera, at, 0), textureLoad(camera, at, 1)),
+             min(textureLoad(camera, at, 2), textureLoad(camera, at, 3)));
+}
+"""
+
+const DEPTH_SHADER: str = """
+struct DepthParams {
+  fog: vec3f, start: f32, end: f32, radius: f32, bias: f32, intensity: f32,
+}
+@group(0) @binding(0) var<uniform> p: DepthParams;
+
+// 半径が1画素より小さい場合も周囲の深度が反映されるように補間する。
+fn sample_z(pos: vec2f) -> f32 {
+  let xy = clamp(pos, vec2f(0.0), vec2f(textureDimensions(src)) - 1.0);
+  let lo = vec2i(xy);
+  let hi = min(lo + 1, vec2i(textureDimensions(src)) - 1);
+  let d = fract(xy);
+  return mix(mix(z(lo), z(vec2i(hi.x, lo.y)), d.x),
+             mix(z(vec2i(lo.x, hi.y)), z(hi), d.x), d.y);
+}
+@fragment fn atmosphere(in: Out) -> @location(0) vec4f {
+  let xy = vec2i(in.position.xy);
+  let depth = z(xy);
+  // 霧で完全に隠れた画素は周りの深度を読む必要がない。
+  if p.end > p.start && depth >= p.end {
+    return vec4f(p.fog, 1.0);
+  }
+  var c = rgb(in.uv);
+  if p.intensity > 0.0 && p.radius > 0.0 {
+    var occlusion = 0.0;
+    for (var i = 0; i < 8; i++) {
+      let fi = f32(i);
+      let h = dot(in.uv * 1000.0 + fi, vec2f(127.1, 311.7));
+      let angle = fi * 2.39996 + fract(sin(h) * 43758.5453);
+      let offset = vec2f(cos(angle), sin(angle)) * (p.radius * (fi + 1.0) / 8.0);
+      let nearby = sample_z(vec2f(xy) + offset);
+      let weight = smoothstep(0.0, 1.0, p.radius / (abs(depth - nearby) + 0.001));
+      occlusion += select(0.0, weight, nearby < depth - p.bias);
+    }
+    c *= 1.0 - (occlusion / 8.0) * p.intensity;
+  }
+  if p.end > p.start {
+    c = mix(c, p.fog, smoothstep(p.start, p.end, depth));
+  }
+  return vec4f(c, 1.0);
+}
+"""

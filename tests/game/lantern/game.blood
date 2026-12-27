@@ -1,0 +1,136 @@
+/// Lantern Run. Distances are world pixels, velocity is in pixels per tick at 60 Hz.
+namespace lantern
+
+const W: u32 = 640
+const H: u32 = 360
+const FLOOR: f32 = 278.0
+const GOAL: f32 = 2770.0
+const JUMP: u32 = 0
+const PAUSE: u32 = 1
+const EXIT: u32 = 2
+const CLICK: u32 = 3
+const SPIKES: [u32; 10] = [430, 680, 910, 1230, 1420, 1640, 1940, 2150, 2360, 2600]
+
+@derive(Copy, Eq)
+enum Screen { Title, Run, Pause, Result }
+
+struct Run {
+    x: f32 = 96.0, y: f32 = FLOOR, previous_y: f32 = FLOOR, previous_x: f32 = 96.0
+    speed_y: f32 = 0.0, buffered: u32 = 0
+    score: u32 = 0, hearts: u32 = 3, invincible: u32 = 0
+    collected: u32 = 0
+    particles: raster2d.Particles, random: game_loop.Rng
+}
+
+fn Run.new() -> Run { Run { particles: raster2d.Particles.new(128), random: game_loop.Rng.new(52) } }
+
+struct Game {
+    screens: scene.Stack<Screen>
+    run: Run
+    button: raster2d.Button
+    font: Option<game_text.Glyphs> = .None
+    sound: Option<u32> = .None
+}
+
+fn Game.new() -> Game {
+    Game {
+        screens: scene.Stack.new(Screen.Title), run: Run.new()
+        button: raster2d.Button { x: 230.0, y: 196.0, width: 180.0, height: 34.0 }
+    }
+}
+
+fn bind(mut b: game_loop.Bindings) {
+    for code in [32u32, 265, 87, 257] { b.bind(JUMP, .Key(code)) }
+    b.bind(JUMP, .Pad(0))
+    b.bind(CLICK, .Mouse(0))
+    b.bind(PAUSE, .Key(80))
+    b.bind(PAUSE, .Pad(7))
+    b.bind(EXIT, .Key(256))
+}
+
+fn Run.burst(mut r: Run, color: raster2d.Color, count: u32) {
+    for _ in 0..count {
+        let _ = r.particles.emit(raster2d.Particle {
+            x: r.x, y: r.y - 12.0, color: color, size: r.random.range(3, 7).to_f32()
+            vx: r.random.range(-60, 165).to_f32(), vy: r.random.range(-185, 15).to_f32(), life: 0.5
+        })
+    }
+}
+
+fn Run.step(mut r: Run, jump: bool) -> Option<u32> {
+    let sound: Option<u32> = .None
+    r.previous_x = r.x
+    r.previous_y = r.y
+    r.particles.update(1.0 / 60.0, 410.0)
+    if r.invincible > 0 { r.invincible -= 1 }
+    if jump { r.buffered = 6 }
+    if r.buffered > 0 {
+        if r.y >= FLOOR {
+            r.speed_y = -9.4
+            r.buffered = 0
+            r.burst(raster2d.Color.hex(0xffb477), 6)
+            sound = .Some(0)
+        } else { r.buffered -= 1 }
+    }
+    r.x += 3.0
+    r.speed_y += 0.49
+    r.y = (r.y + r.speed_y).min(FLOOR)
+    if r.y == FLOOR { r.speed_y = 0.0 }
+    for i in 0..10u32 {
+        let obstacle = SPIKES[i].to_f32()
+        if (r.x - obstacle).abs() < 17.0 && r.y > FLOOR - 17.0 && r.invincible == 0 {
+            r.hearts -= 1
+            r.invincible = 46
+            r.burst(raster2d.Color.hex(0xff514e), 24)
+            sound = .Some(2)
+        }
+        if (r.collected & (1u32 << i)) == 0 && (r.x - obstacle).abs() < 18.0 && r.y < FLOOR - 58.0 {
+            r.collected |= 1u32 << i
+            r.score += 1
+            r.burst(raster2d.Color.hex(0xffec84), 16)
+            sound = .Some(1)
+        }
+    }
+    sound
+}
+
+impl game_app.Game for Game {
+    fn update(mut g: Game, input: game_app.Input) -> bool {
+        let a = input.actions
+        if a.just_pressed(EXIT) { return false }
+        g.screens.advance()
+        let current = g.screens.active.state
+        let pressed = a.just_pressed(JUMP)
+        g.sound = .None
+        if current == .Run {
+            if a.just_pressed(PAUSE) {
+                g.screens.push(Screen.Pause)
+            } else {
+                g.sound = g.run.step(pressed || a.just_pressed(CLICK))
+                if g.run.hearts == 0 || g.run.x >= GOAL { g.screens.replace(Screen.Result) }
+            }
+        } else if g.button.update(input.x, input.y, a, CLICK, pressed || (current == .Pause && a.just_pressed(PAUSE))) {
+            if current == .Pause { let _ = g.screens.pop() }
+            else { g.run = Run.new(); g.screens.reset(Screen.Run) }
+        }
+        true
+    }
+
+    fn draw(g: Game, mut c: raster2d.Canvas, alpha: f32) { paint(g, mut c, alpha) }
+}
+
+/// Deterministic play-through used by screenshots and tests.
+fn play_to(mut g: Game, ticks: u32) {
+    let input = game_app.Input.new()
+    input.advance([JUMP])
+    let _ = game_app.Game.update(mut g, input)
+    for _ in 0..ticks {
+        let jump = false
+        for obstacle in SPIKES {
+            let dx = obstacle.to_f32() - g.run.x
+            if dx >= 54.0 && dx < 57.0 { jump = true }
+        }
+        if jump { input.advance([JUMP]) } else { input.advance([]) }
+        let _ = game_app.Game.update(mut g, input)
+    }
+}

@@ -1,0 +1,10 @@
+Package {
+    name: "game_text"
+    version: "0.1.0"
+    caps: []
+    deps: [
+        Dep { name: "ttf" }
+        Dep { name: "outline" }
+        Dep { name: "raster2d" }
+    ]
+}

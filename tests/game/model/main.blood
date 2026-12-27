@@ -1,0 +1,56 @@
+namespace model
+
+fn render(m: gltf.Model) -> raster2d.Image needs { wgpu.Setup, wgpu.Frame } fails { wgpu_render.NoGpu, gltf.Error } {
+    let r = wgpu_render.Renderer.offscreen()?
+    defer r.close()
+    let out = r.make_offscreen(640, 360)?
+    defer out.close()
+    let gpu = wgpu_render.Scenery.new(r, 256, 4)?
+    defer gpu.close()
+    let stage = scene3d.Stage.new()
+    let ids: Vec<u32> = []
+    for part in m.parts { ids.push(gpu.add(r, mut stage, part.mesh, 0)?) }
+    stage.sun = scene3d.Sun {
+        direction: geom3d.Vec3.new(0.35, -0.8, -0.45).normalize(), ambient_intensity: 0.45
+        ..scene3d.Sun.new()
+    }
+    stage.clear = raster2d.Color.hex(0x152239)
+    stage.begin(geom3d.Camera3d {
+        at: geom3d.Vec3.new(3.0, 3.0, 8.0), target: geom3d.Vec3.new(0.0, 0.5, 0.0)
+        up: geom3d.Vec3.unit_y(), lens: .Orthographic { left: -4.0, right: 4.0, bottom: -2.25, top: 2.25 }, near: 0.1, far: 50.0
+    })
+    m.place(mut stage, ids[..], geom3d.Mat4.identity())?
+    let c = raster2d.Canvas.new()
+    c.begin(640, 360, raster2d.CLEAR)
+    r.render_scene(mut gpu, stage, c, out.screen)?
+    out.read(r)?
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    let args = std.os.args()
+    if args.is_empty() { std.sys.Stdio.eprintln("Expected a GLB path"); return 1 }
+    try {
+        provide { wgpu.Setup, wgpu.Frame, std.tasks.PoolTasks } {
+            let data = std.sys.Fs.read(args[0])?
+            let m = gltf.read_glb(data[..])?
+            std.sys.Stdio.eprintln("${m.parts.len()} parts, ${m.clips.len()} clips")
+            if args.len() > 1 { m.sample(.Some(0), std.num.parse_f64(args[1])?)? }
+            let image = render(m)?
+            let rgba: Vec<u8> = Vec.with_capacity(image.pixels.len() * 4)
+            for p in image.pixels { rgba.push_u32_le(p) }
+            let bytes = png.encode(png.Image { width: image.width.to_u64(), height: image.height.to_u64(), rgba: move rgba }, .Parallel)?
+            std.sys.Stdio.write_out(bytes.view_of())?
+            0
+        }
+    } catch {
+        wgpu_render.NoGpu { what } => { std.sys.Stdio.eprintln("Renderer failed at $what"); 1 }
+        gltf.Error.Header => { std.sys.Stdio.eprintln("Invalid GLB header"); 1 }
+        gltf.Error.Hierarchy => { std.sys.Stdio.eprintln("Invalid glTF node hierarchy"); 1 }
+        gltf.Error.Geometry => { std.sys.Stdio.eprintln("Invalid glTF geometry"); 1 }
+        gltf.Error.Bounds => { std.sys.Stdio.eprintln("Invalid glTF index or byte range"); 1 }
+        gltf.Error.Animation => { std.sys.Stdio.eprintln("Invalid animation or time"); 1 }
+        gltf.Error.Json => { std.sys.Stdio.eprintln("Failed to parse GLB JSON"); 1 }
+        gltf.Error.Unsupported => { std.sys.Stdio.eprintln("Unsupported glTF feature"); 1 }
+        _ => { std.sys.Stdio.eprintln("Expected a readable GLB path and optional time in seconds"); 1 }
+    }
+}

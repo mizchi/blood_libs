@@ -4,7 +4,7 @@ My personal collection of libraries for [Blood](https://blood-lang.org/) 0.0.25.
 
 | | [My picks](#my-picks) | [Ports of the top crates](#ports-of-the-top-crates) |
 |---|---|---|
-| What is in it | 26 packages | 182 crates from crates.io, as 157 packages |
+| What is in it | 32 packages | 182 crates from crates.io, as 157 packages |
 | How they were chosen | By hand: libraries I keep reaching for, and that seemed to suit Blood | By rank: from the most downloaded crates, those that Blood does not already cover |
 | How they were made | Ported from my MoonBit libraries, or written here | Ported mechanically, going down the ranking |
 
@@ -48,18 +48,24 @@ The libraries I reach for out of habit, as far as they seemed to suit Blood.
 | [`flatbuffers`](pkgs/flatbuffers) | Reads and writes FlatBuffers, with the schema generated from Blood structs | Written here |
 | [`snapshot`](pkgs/snapshot) | Saves the contents of `kv_store` as FlatBuffers, and looks keys up in them | Written here |
 | [`plan`](pkgs/plan) | Finish times and the critical path of tasks that depend on each other | Written here |
-| [`game_loop`](pkgs/game_loop) | Fixed time steps, button transitions, animation time and seeded random numbers | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/kagura) |
+| [`game_loop`](pkgs/game_loop) | Frame pacing, input bindings, tweens, animation time and seeded random numbers | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/kagura) |
 | [`pathfinding`](pkgs/pathfinding) | A* paths, weighted reachability and line traversal on rectangular grids | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/kagura) |
 | [`maxrects`](pkgs/maxrects) | Packs rectangles into a fixed area with the MaxRects best short side fit rule | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/kagura) |
 | [`polygon`](pkgs/polygon) | 2D vectors, signed polygon area, containment, segment intersection and triangulation | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/kagura) |
 | [`ecs`](pkgs/ecs) | Entities, component storage, queries, tags and movement systems | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/kagura) |
-| [`raster2d`](pkgs/raster2d) | CPU rasterizer, sprite batches, texture atlases, tile maps and flipbooks | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/kagura) |
+| [`raster2d`](pkgs/raster2d) | CPU rasterizer, sprites, atlases, tile maps, cameras, particles and buttons | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/kagura) |
 | [`geom3d`](pkgs/geom3d) | 3D vectors, quaternions, matrices, transforms, cameras and frustum tests | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/kagura) |
 | [`scene3d`](pkgs/scene3d) | Procedural meshes, skeletal animation, inverse kinematics, particles and scene culling | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/kagura) |
 | [`game_audio`](pkgs/game_audio) | WAV decoding, stereo mixing, resampling, effects, crossfades and spatial audio | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/kagura) |
 | [`wgpu`](pkgs/wgpu) | Native WebGPU bindings, adapter selection and device limits | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/wgpu) |
-| [`wgpu_render`](pkgs/wgpu_render) | Automatic sprite atlases, 3D scenes, shadows, skinning, MSAA and image readback | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/native) |
+| [`wgpu_render`](pkgs/wgpu_render) | Automatic sprite atlases, 3D scenes, shadows, skinning, MSAA, HDR post-processing and image readback | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/native) |
 | [`wgpu_glfw`](pkgs/wgpu_glfw) | X11 window, input and presentation for the GPU renderer | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/native) |
+| [`game_app`](pkgs/game_app) | Fixed updates, interpolated drawing and action mapping in a native window | [Kagura](https://github.com/mizchi/kagura) |
+| [`scene`](pkgs/scene) | A scene stack with a local clock for each screen | Written here |
+| [`assets`](pkgs/assets) | Path cache and explicit reload for PNG, WAV and fonts | Written here |
+| [`audio_native`](pkgs/audio_native) | Stereo output for the mixer through miniaudio | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/native) |
+| [`game_text`](pkgs/game_text) | Antialiased glyph atlas and horizontal text layout | Written here |
+| [`gltf`](pkgs/gltf) | Single-buffer glTF 2.0 meshes, materials, scene trees, skins and animation | Written here |
 
 ### Kagura
 
@@ -70,9 +76,23 @@ The native renderer reuses `raster2d.Canvas` and `scene3d.Stage`. Native tests r
 ```sh
 just wgpu-test          # offscreen Vulkan tests, including comparison with CPU rendering
 just wgpu-window-test   # GLFW and X11, with Xvfb when DISPLAY is unset
-just wgpu-demo          # write dist/wgpu/beacon.png without opening a window
+just wgpu-demo          # write the lighthouse with and without post-processing to dist/wgpu/
+just wgpu-demo --bench  # measure both versions over 100 frames each
 just wgpu-bench         # compare 10,000 alternating sprites with automatic batching off and on
 just wgpu-compare ../kagura  # render the same scenes in MoonBit and Blood and check the pixels
+```
+
+[Lantern Run](tests/game/lantern) is a playable example. Jump over the spikes and catch ten lights on the way to the shrine. Space, Up, W, Enter or gamepad A start a run or jump. The left mouse button works on the menu and jumps during play. P or gamepad Start pauses and resumes. Escape exits.
+
+Follow the [GLFW setup guide](pkgs/wgpu_glfw). The game script also prepares [miniaudio](pkgs/audio_native). Set `LANTERN_FONT` to a Japanese font file to show the Japanese hint. The default uses the built-in pixel font. Screenshots use the same update and draw functions as live play.
+
+```sh
+just game
+just game-test        # package tests, null audio device and two input replays
+just game-shot        # dist/wgpu/lantern.png at tick 273
+just game-shot 0      # title screen, use 900 for the winning screen
+just gltf-demo        # dist/wgpu/model.png from test_scene.glb in ../kagura
+just gltf-demo ../kagura/examples/assets/model_assets/assets/skinned_test.glb 1.0
 ```
 
 See the [Kagura comparison](tests/wgpu/kagura) for the workloads, results and native build requirements.

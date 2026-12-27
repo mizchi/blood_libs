@@ -1,0 +1,19 @@
+Package {
+    name: "lantern"
+    caps: [.Stdio, .Env, .Fs, .Scheduler]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "game_app", allow_ffi: true }
+        Dep { name: "game_loop" }
+        Dep { name: "scene" }
+        Dep { name: "raster2d" }
+        Dep { name: "game_text" }
+        Dep { name: "game_audio" }
+        Dep { name: "assets", caps: [.Fs, .Scheduler] }
+        Dep { name: "audio_native", allow_ffi: true }
+        Dep { name: "wgpu", allow_ffi: true }
+        Dep { name: "wgpu_render", allow_ffi: true }
+        Dep { name: "wgpu_glfw", allow_ffi: true }
+        Dep { name: "png", caps: [.Scheduler] }
+    ]
+}

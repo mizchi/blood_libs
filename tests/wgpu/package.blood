@@ -1,6 +1,6 @@
 Package {
     name: "wgpu_demo"
-    caps: [.Stdio, .Scheduler]
+    caps: [.Stdio, .Scheduler, .Env]
     ffi: Ffi {}
     deps: [
         Dep { name: "wgpu", allow_ffi: true }

@@ -1,0 +1,12 @@
+/// `shim.c` の関数。装置のスレッドは C の側だけで動き、Blood のコードは呼ばれない。
+namespace audio_native
+
+@derive(Copy, Eq) @repr(transparent) pub struct Output { priv raw: u64 }
+
+pub extern service Device {
+    fn open(rate: u32, capacity: u32, silent: u32) -> Option<Output> = "ka_open"
+    fn close(o: Output) = "ka_close"
+    fn waiting(o: Output) -> u32 = "ka_waiting"
+    fn starved(o: Output) -> u32 = "ka_starved"
+    fn write(o: Output, samples: [f32]) -> u32 = "ka_write"
+}

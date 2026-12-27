@@ -49,3 +49,4 @@ __pycache__/
 /pkgs/wgpu/vendor/
 /pkgs/wgpu_glfw/vendor/
 /dist/wgpu/
+/pkgs/audio_native/vendor/

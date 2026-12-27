@@ -1,0 +1,40 @@
+/// 混ぜた音を装置に流す。
+namespace audio_native
+
+/// 1度に混ぜるフレーム数。曲の音量は、この単位で変わる。
+const BLOCK: u32 = 256
+
+pub struct Speaker { priv output: Output, priv ahead: u32, priv block: Vec<f32> }
+
+/// `ahead` は先に用意しておくフレーム数。小さいほど操作から音までが短く、大きいほど途切れにくい。
+/// 60fps なら、1フレームの長さ（44100Hz で 735）の2倍くらい。装置がなければ `None`。
+pub fn Speaker.open(rate: u32, ahead: u32) -> Option<Speaker> needs { Device } { open_speaker(rate, ahead, 0) }
+
+/// 音を出さず、時間だけが進む装置。
+pub fn Speaker.silent(rate: u32, ahead: u32) -> Option<Speaker> needs { Device } { open_speaker(rate, ahead, 1) }
+
+fn open_speaker(rate: u32, ahead: u32, silent: u32) -> Option<Speaker> needs { Device } {
+    if rate == 0 || ahead == 0 || ahead > 1048576 { return .None }
+    let capacity = BLOCK
+    while capacity < ahead + BLOCK { capacity *= 2 }
+    let .Some(output) = Device.open(rate, capacity, silent) else { return .None };
+    .Some(Speaker { output: output, ahead: ahead, block: Vec.filled(BLOCK.to_u64() * 2, 0.0f32) })
+}
+
+/// 減った分を混ぜて足す。1フレームに1回呼ぶ。混ぜたフレーム数を返す。
+pub fn Speaker.feed(mut s: Speaker, mut m: game_audio.Mixer, mut music: game_audio.Music) -> u32 needs { Device } {
+    let total: u32 = 0
+    let pending = Device.waiting(s.output)
+    while pending + total < s.ahead {
+        music.update(mut m, BLOCK.to_u64())
+        m.mix(mut s.block.slice_mut(0, BLOCK.to_u64() * 2))
+        let wrote = Device.write(s.output, s.block[..])
+        assert wrote == BLOCK
+        total += wrote
+    }
+    total
+}
+
+/// 間に合わずに無音になったフレーム数。
+pub fn Speaker.starved(s: Speaker) -> u32 needs { Device } { Device.starved(s.output) }
+pub fn Speaker.close(move s: Speaker) needs { Device } { Device.close(s.output) }

@@ -1,0 +1,11 @@
+Package {
+    name: "assets"
+    version: "0.1.0"
+    caps: [.Fs, .Scheduler]
+    deps: [
+        Dep { name: "png", caps: [.Scheduler] }
+        Dep { name: "game_audio" }
+        Dep { name: "ttf" }
+        Dep { name: "raster2d" }
+    ]
+}

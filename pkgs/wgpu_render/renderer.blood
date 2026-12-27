@@ -84,6 +84,9 @@ pub struct Renderer {
     /// 四角形の索引。0 1 2 2 3 0、4 5 6 6 7 4、... と続く。
     quads: Stream
     stats: Stats
+    /// 有効なときだけ、画面への描画に後処理をかける。3D の上の Canvas は対象外。
+    post_fx: Option<PostFx> = .None
+    priv post: Post
 }
 
 /// 窓を使わずに作る。窓に出すときは `App.open` が作る。
@@ -128,7 +131,7 @@ pub fn Renderer.new(instance: wgpu.Instance, adapter: wgpu.Adapter) -> Renderer 
     let r = Renderer {
         info: move info, instance: instance, adapter: adapter, device: device, queue: queue, shader: shader, groups: groups
         layout: layout, sampler: sampler, smooth_sampler: smooth, images: [white], blank: blank, pipelines: [], atlas: AutoAtlas.new()
-        vertices: vertices, indices: indices, quads: Stream { size: 0, ..quads }, stats: Stats {}
+        vertices: vertices, indices: indices, quads: Stream { size: 0, ..quads }, stats: Stats {}, post: Post.new()
     }
     upload(queue, white, [0xffffffffu32], raster2d.Dirty { x0: 0, y0: 0, x1: 1, y1: 1 })
     upload(queue, blank, [0u32], raster2d.Dirty { x0: 0, y0: 0, x1: 1, y1: 1 })
@@ -137,6 +140,7 @@ pub fn Renderer.new(instance: wgpu.Instance, adapter: wgpu.Adapter) -> Renderer 
 
 pub fn Renderer.close(move r: Renderer) needs { wgpu.Setup } {
     for i in r.images { release(i) }
+    r.post.close()
     r.atlas.close()
     release(r.blank)
     r.images.clear()
@@ -313,7 +317,9 @@ pub struct Screen { device: wgpu.Device, view: wgpu.TextureView, format: u32, wi
 pub fn Renderer.render(mut r: Renderer, c: raster2d.Canvas, screen: Screen) needs { wgpu.Setup, wgpu.Frame } fails { NoGpu } {
     let encoder = wgpu.Frame.encoder(r.device, .None)
     errdefer wgpu.Frame.release_encoder(encoder)
-    r.encode(encoder, c, screen, false)?
+    let to = r.post_target(screen, .None)?
+    r.encode(encoder, c, to, false)?
+    r.post.encode(encoder, screen)
     r.submit(encoder)
 }
 
