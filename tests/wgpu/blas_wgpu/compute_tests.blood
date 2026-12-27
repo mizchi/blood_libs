@@ -45,3 +45,43 @@ test "SGEMM validates views before writing and skips unused operands" {
         assert c == Vec.filled(4, 6.0f32)
     }
 }
+
+test "SGEMM ignores values left in reused buffers by a larger product" {
+    provide { wgpu.Setup, wgpu.Frame } {
+        let g = Compute.open(wgpu.AdapterOptions {})?
+        defer g.close()
+        let big = blas.Layout.row_major(40, 40)
+        let nan = Vec.filled(1600, std.f32.NAN)
+        let sink = Vec.filled(1600, 0.0f32)
+        g.sgemm(1.0, big.bind(nan[..]), big.bind(nan[..]), 0.0, mut sink.view_of_mut(), big)?
+        for n in [1u64, 2, 3, 5, 33] {
+            let s = blas.Layout.row_major(n, n)
+            let a = Vec.filled(n * n, 2.0f32)
+            let c = Vec.filled(n * n, 0.0f32)
+            g.sgemm(1.0, s.bind(a[..]), s.bind(a[..]), 0.0, mut c.view_of_mut(), s)?
+            assert c == Vec.filled(n * n, 4.0f32 * n.to_f32())
+        }
+    }
+}
+
+test "SGEMM leaves the gaps of a strided output untouched" {
+    provide { wgpu.Setup, wgpu.Frame } {
+        let g = Compute.open(wgpu.AdapterOptions {})?
+        defer g.close()
+        let (m, n, k) = (35u64, 18u64, 7u64)
+        let l = blas.Layout { rows: m, cols: k, rs: k + 2, cs: 1, offset: 1 }
+        let r = blas.Layout.col_major(k, n)
+        let out = blas.Layout { rows: m, cols: n, rs: 2 * n + 1, cs: 2, offset: 1 }
+        let a = Vec.filled(m * (k + 2) + 1, 0.0f32)
+        let b = Vec.filled(k * n, 0.0f32)
+        for i in 0..a.len() { a[i] = (i % 13).to_f32() - 6.0 }
+        for i in 0..b.len() { b[i] = (i % 7).to_f32() - 3.0 }
+        let c = Vec.filled(m * (2 * n + 1) + 1, -31.0f32)
+        for beta in [0.0f32, -2.0] {
+            let ref = c.clone()
+            blas.sgemm(0.5, l.bind(a[..]), r.bind(b[..]), beta, mut ref.view_of_mut(), out)?
+            g.sgemm(0.5, l.bind(a[..]), r.bind(b[..]), beta, mut c.view_of_mut(), out)?
+            assert c == ref
+        }
+    }
+}

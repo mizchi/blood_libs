@@ -96,16 +96,27 @@ fn Compute.reserve(mut g: Compute, na: u64, nb: u64, nc: u64) -> Buffers needs {
     buf
 }
 
+fn padded(n: u64) -> u64 { (n + 3) / 4 * 4 }
+
 fn Compute.upload(mut g: Compute, dst: wgpu.Buffer, src: blas.Matrix<f32>) needs { wgpu.Frame } {
     let s = src.layout
-    let size = std.ffi.CSize.from_u64(s.rows * s.cols * 4)
-    if s.cs == 1 && s.rs == s.cols {
+    let (rows, cols) = (padded(s.rows), padded(s.cols))
+    let size = std.ffi.CSize.from_u64(rows * cols * 4)
+    if s.cs == 1 && s.rs == cols && s.rows == rows && s.cols == cols {
         wgpu.Frame.write_f32(g.queue, dst, 0, src.data[s.offset..], size)
     } else {
-        if g.scratch.len() < s.rows * s.cols { g.scratch = Vec.filled(s.rows * s.cols, 0.0f32) }
+        if g.scratch.len() < rows * cols { g.scratch = Vec.filled(rows * cols, 0.0f32) }
         for i in 0..s.rows {
-            for j in 0..s.cols { g.scratch[i * s.cols + j] = src.at(i, j) }
+            let at = i * cols
+            if s.cs == 1 {
+                let from = s.index(i, 0)
+                let _ = std.slice.copy_from(mut g.scratch[at..at + s.cols], src.data[from..from + s.cols])
+            } else {
+                for j in 0..s.cols { g.scratch[at + j] = src.at(i, j) }
+            }
+            for j in s.cols..cols { g.scratch[i * cols + j] = 0.0 }
         }
+        for i in s.rows * cols..rows * cols { g.scratch[i] = 0.0 }
         wgpu.Frame.write_f32(g.queue, dst, 0, g.scratch[..], size)
     }
 }
@@ -114,6 +125,10 @@ fn Compute.upload(mut g: Compute, dst: wgpu.Buffer, src: blas.Matrix<f32>) needs
 pub fn Compute.sgemm(mut g: Compute, alpha: f32, a: blas.Matrix<f32>, b: blas.Matrix<f32>,
                      beta: f32, mut c: [f32], out: blas.Layout)
     needs { wgpu.Setup, wgpu.Frame } fails { blas.Error, Error } {
+    if out.rs == 1 && out.cs != 1 {
+        g.sgemm(alpha, b.transpose(), a.transpose(), beta, mut c, out.transpose())?
+        return
+    }
     let (m, n, k) = (out.rows, out.cols, a.layout.cols)
     if alpha == 0.0 || m == 0 || n == 0 || k == 0 {
         blas.sgemm(alpha, a, b, beta, mut c, out)?
@@ -127,28 +142,36 @@ pub fn Compute.sgemm(mut g: Compute, alpha: f32, a: blas.Matrix<f32>, b: blas.Ma
     let cap = std.num.min(limits.max_buffer_size, limits.max_storage_binding_size) / 4
     // The layouts have already been checked for bounds and overlap. Bound
     // workgroup counts and keep WGSL element indices and loop increments in u32.
-    if m > 65535 * 16 || n > 65535 * 16 || std.num.max(m * n, std.num.max(m * k, k * n)) > std.num.min(cap, 0xfffffff0) {
+    if m > 65535 * 32 || n > 65535 * 16 || k > 0xfffffff0 { fail Error.Limit }
+    let (pm, pn, pk) = (padded(m), padded(n), padded(k))
+    if std.num.max(pm * pn, std.num.max(pm * pk, pk * pn)) > std.num.min(cap, 0xfffffff0) {
         fail Error.Limit
     }
-    let buf = g.reserve(m * k, k * n, m * n)?
+    let buf = g.reserve(pm * pk, pk * pn, pm * pn)?
     let errors = wgpu.Setup.error_count()
     g.upload(buf.a, a)
     g.upload(buf.b, b)
     if beta != 0.0 { g.upload(buf.c, out.bind(c)) }
-    let params = [m.to_u32(), n.to_u32(), k.to_u32(), 0, alpha.to_bits(), beta.to_bits(), 0, 0]
+    let params = [(pm / 4).to_u32(), (pn / 4).to_u32(), (pk / 4).to_u32(), 0, alpha.to_bits(), beta.to_bits(), 0, 0]
     wgpu.Frame.write_u32(g.queue, buf.params, 0, params, std.ffi.CSize.from_u64(32))
     let encoder = wgpu.Frame.encoder(g.device, .None)
     defer wgpu.Frame.release_encoder(encoder)
-    wgpu.Frame.dispatch(encoder, g.pipeline, buf.group, ((n + 15) / 16).to_u32(), ((m + 15) / 16).to_u32(), 1)
-    wgpu.Frame.copy_buffer(encoder, buf.c, 0, buf.staging, 0, m * n * 4)
+    wgpu.Frame.dispatch(encoder, g.pipeline, buf.group, ((n + 15) / 16).to_u32(), ((m + 31) / 32).to_u32(), 1)
+    wgpu.Frame.copy_buffer(encoder, buf.c, 0, buf.staging, 0, pm * pn * 4)
     let commands = wgpu.Frame.finish(encoder, .None)
     defer wgpu.Frame.release_commands(commands)
     wgpu.Frame.submit(g.queue, std.ffi.CSize.from_u64(1), [commands])
     if wgpu.Setup.error_count() != errors { fail Error.Dispatch }
-    if g.scratch.len() < m * n { g.scratch = Vec.filled(m * n, 0.0f32) }
-    if wgpu.Setup.read_f32(g.device, buf.staging, mut g.scratch[0..m * n]) == 0 { fail Error.Readback }
+    if g.scratch.len() < pm * pn { g.scratch = Vec.filled(pm * pn, 0.0f32) }
+    if wgpu.Setup.read_f32(g.device, buf.staging, mut g.scratch[0..pm * pn]) == 0 { fail Error.Readback }
     if wgpu.Setup.error_count() != errors { fail Error.Dispatch }
     for i in 0..m {
-        for j in 0..n { c[out.index(i, j)] = g.scratch[i * n + j] }
+        let row = g.scratch[i * pn..i * pn + n]
+        if out.cs == 1 {
+            let at = out.index(i, 0)
+            let _ = std.slice.copy_from(mut c[at..at + n], row)
+        } else {
+            for j in 0..n { c[out.index(i, j)] = row[j] }
+        }
     }
 }

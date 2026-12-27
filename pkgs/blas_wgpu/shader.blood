@@ -1,41 +1,54 @@
 namespace blas_wgpu
 
-// All 256 invocations participate in both barriers, including partial tiles.
+// Rows, columns and depth are padded to multiples of four. Each invocation
+// computes a 4x4 block of C. Do not fold the four rows into an indexed array:
+// that doubles the run time on Apple GPUs.
 const SHADER: str = """
 struct Params {
     shape: vec4u,
     factors: vec4f,
 }
-@group(0) @binding(0) var<storage, read> a: array<f32>;
-@group(0) @binding(1) var<storage, read> b: array<f32>;
-@group(0) @binding(2) var<storage, read_write> c: array<f32>;
+@group(0) @binding(0) var<storage, read> a: array<vec4f>;
+@group(0) @binding(1) var<storage, read> b: array<vec4f>;
+@group(0) @binding(2) var<storage, read_write> c: array<vec4f>;
 @group(0) @binding(3) var<uniform> params: Params;
-var<workgroup> lhs: array<f32, 256>;
-var<workgroup> rhs: array<f32, 256>;
 
-@compute @workgroup_size(16, 16)
-fn main(@builtin(local_invocation_id) l: vec3u, @builtin(global_invocation_id) g: vec3u) {
-    let m = params.shape.x;
-    let n = params.shape.y;
-    let k = params.shape.z;
-    let i = l.y * 16u + l.x;
-    var sum = 0.0;
-    for (var base = 0u; base < k; base += 16u) {
-        lhs[i] = 0.0;
-        rhs[i] = 0.0;
-        if (g.y < m && base + l.x < k) { lhs[i] = a[g.y * k + base + l.x]; }
-        if (base + l.y < k && g.x < n) { rhs[i] = b[(base + l.y) * n + g.x]; }
-        workgroupBarrier();
-        for (var j = 0u; j < 16u; j++) {
-            sum = fma(lhs[l.y * 16u + j], rhs[j * 16u + l.x], sum);
-        }
-        workgroupBarrier();
+fn store(p: u32, sum: vec4f) {
+    var value = params.factors.x * sum;
+    if (params.factors.y != 0.0) { value += params.factors.y * c[p]; }
+    c[p] = value;
+}
+
+@compute @workgroup_size(4, 8)
+fn main(@builtin(global_invocation_id) g: vec3u) {
+    let rows = params.shape.x;
+    let width = params.shape.y;
+    let depth = params.shape.z;
+    if (g.x >= width || g.y >= rows) { return; }
+    let top = g.y * 4u * depth;
+    var s0 = vec4f();
+    var s1 = vec4f();
+    var s2 = vec4f();
+    var s3 = vec4f();
+    for (var p = 0u; p < depth; p++) {
+        let q = p * 4u * width + g.x;
+        let b0 = b[q];
+        let b1 = b[q + width];
+        let b2 = b[q + 2u * width];
+        let b3 = b[q + 3u * width];
+        let a0 = a[top + 0u * depth + p];
+        let a1 = a[top + 1u * depth + p];
+        let a2 = a[top + 2u * depth + p];
+        let a3 = a[top + 3u * depth + p];
+        s0 = fma(b3, a0.wwww, fma(b2, a0.zzzz, fma(b1, a0.yyyy, fma(b0, a0.xxxx, s0))));
+        s1 = fma(b3, a1.wwww, fma(b2, a1.zzzz, fma(b1, a1.yyyy, fma(b0, a1.xxxx, s1))));
+        s2 = fma(b3, a2.wwww, fma(b2, a2.zzzz, fma(b1, a2.yyyy, fma(b0, a2.xxxx, s2))));
+        s3 = fma(b3, a3.wwww, fma(b2, a3.zzzz, fma(b1, a3.yyyy, fma(b0, a3.xxxx, s3))));
     }
-    if (g.y < m && g.x < n) {
-        let p = g.y * n + g.x;
-        var value = params.factors.x * sum;
-        if (params.factors.y != 0.0) { value += params.factors.y * c[p]; }
-        c[p] = value;
-    }
+    let o = g.y * 4u * width + g.x;
+    store(o + 0u * width, s0);
+    store(o + 1u * width, s1);
+    store(o + 2u * width, s2);
+    store(o + 3u * width, s3);
 }
 """

@@ -11,5 +11,13 @@ Package {
             c_flags: ["-O2", "-std=c11"]
             libs: ["wgpu_native", "m", "dl", "pthread"]
         }
+        macos: Link {
+            c_sources: ["shim.c"]
+            include_dirs: ["vendor/include"]
+            lib_dirs: ["vendor/lib"]
+            c_flags: ["-O2", "-std=c11"]
+            libs: ["wgpu_native"]
+            frameworks: ["Metal", "QuartzCore", "Foundation", "CoreFoundation", "CoreGraphics"]
+        }
     }
 }

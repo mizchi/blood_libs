@@ -1,6 +1,6 @@
 # wgpu
 
-Blood services for [wgpu-native v29.0.1.1](https://github.com/gfx-rs/wgpu-native/releases/tag/v29.0.1.1), based on [Kagura's Blood port](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/wgpu). The current link configuration targets Linux x86_64. Headless rendering works with Mesa's software Vulkan driver.
+Blood services for [wgpu-native v29.0.1.1](https://github.com/gfx-rs/wgpu-native/releases/tag/v29.0.1.1), based on [Kagura's Blood port](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/wgpu). The link configuration targets Linux x86_64 and macOS arm64 (Metal). On macOS the compute tests pass. `just wgpu-test` stops there at a test that requires a Vulkan adapter. Headless rendering works with Mesa's software Vulkan driver.
 
 ## Setup
 
@@ -29,7 +29,7 @@ fn probe() -> Option<wgpu.AdapterInfo> needs { wgpu.Setup } {
 }
 ```
 
-Choose `.Auto`, `.Vulkan` or `.GL` when creating the instance. The power preference is `.High` by default and also accepts `.Default` and `.Low`. Set `force_fallback: true` to require a fallback adapter. Pass `.Some(surface)` to request an adapter compatible with a window. The returned name, backend, kind, vendor and device IDs and resource limits remain usable after releasing the adapter.
+On macOS use `.Auto`, which selects Metal. Elsewhere choose `.Auto`, `.Vulkan` or `.GL` when creating the instance. The power preference is `.High` by default and also accepts `.Default` and `.Low`. Set `force_fallback: true` to require a fallback adapter. Pass `.Some(surface)` to request an adapter compatible with a window. The returned name, backend, kind, vendor and device IDs and resource limits remain usable after releasing the adapter.
 
 `Setup` owns the creation and release functions. `Frame` records and submits GPU work. Copying a raw handle does not increment its reference count. Release each acquired reference once. For automatic setup and a single close operation, see [wgpu_render](../wgpu_render). The [raw tests](../../tests/wgpu/wgpu/sys_tests.blood) check descriptor layouts and draw a triangle.
 
