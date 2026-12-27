@@ -4,7 +4,7 @@ My personal collection of libraries for [Blood](https://blood-lang.org/) 0.0.25.
 
 | | [My picks](#my-picks) | [Ports of the top crates](#ports-of-the-top-crates) |
 |---|---|---|
-| What is in it | 36 packages | 182 crates from crates.io, as 157 packages |
+| What is in it | 42 packages | 182 crates from crates.io, as 157 packages |
 | How they were chosen | By hand: libraries I keep reaching for, and that seemed to suit Blood | By rank: from the most downloaded crates, those that Blood does not already cover |
 | How they were made | Ported from my MoonBit libraries, or written here | Ported mechanically, going down the ranking |
 
@@ -69,7 +69,24 @@ The libraries I reach for out of habit, as far as they seemed to suit Blood.
 | [`assets`](pkgs/assets) | Path cache and explicit reload for PNG, WAV and fonts | Written here |
 | [`audio_native`](pkgs/audio_native) | Stereo output for the mixer through miniaudio | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/native) |
 | [`game_text`](pkgs/game_text) | Antialiased glyph atlas and horizontal text layout | Written here |
-| [`gltf`](pkgs/gltf) | Single-buffer glTF 2.0 meshes, materials, scene trees, skins and animation | Written here |
+| [`gltf`](pkgs/gltf) | Single-buffer glTF 2.0 with embedded images, scene metadata, skins and named clips | Written here |
+| [`gltf_render`](pkgs/gltf_render) | Upload GLB parts and embedded PNGs to wgpu | Written here |
+| [`gltf_prefab`](pkgs/gltf_prefab) | Import node hierarchies, custom properties and mesh bounds | Written here |
+| [`prefab`](pkgs/prefab) | Serializable scene instances and property overrides | Written here |
+| [`collision3d`](pkgs/collision3d) | Ray and box casts against oriented boxes with layer masks | Written here |
+| [`character3d`](pkgs/character3d) | Fixed-step walking, jumping, slopes, steps and moving platforms | Written here |
+| [`trigger`](pkgs/trigger) | Enter and exit events for 3D regions | Written here |
+
+### Play a 3D level
+
+[Tidegate](engine) loads a Blender or Godot level, spawns a courier and opens a gate when all sunstones have been collected. See the [authoring guide](engine#author-a-level) for the GLB metadata and export tools.
+
+```sh
+just engine
+just engine-shot 95
+just engine-test
+just engine-smoke
+```
 
 ### Dense linear algebra
 

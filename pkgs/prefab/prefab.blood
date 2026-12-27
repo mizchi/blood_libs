@@ -1,0 +1,76 @@
+namespace prefab
+
+@derive(Copy, Eq, Show)
+pub enum Error { Json, Hierarchy, Transform, Version }
+
+/// Parent indices precede children. Local transforms are column-major.
+@derive(std.Json)
+pub struct Node {
+    name: str
+    parent: Option<u64> = .None
+    local: Vec<f64>
+    properties: Map<str, std.json.Value>
+}
+
+@derive(std.Json)
+pub struct Packed {
+    version: u32 = 1
+    nodes: Vec<Node>
+}
+
+pub struct Override {
+    node: u64
+    key: str
+    value: std.json.Value
+}
+
+pub struct Instance {
+    nodes: Vec<Node>
+    world: Vec<geom3d.Mat4>
+}
+
+fn Packed.validate(p: Packed) fails { Error } {
+    if p.version != 1 { fail .Version }
+    for i in 0..p.nodes.len() {
+        let n = p.nodes[i]
+        if n.parent is .Some(id) && id >= i { fail .Hierarchy }
+        if n.local.len() != 16 { fail .Transform }
+        for x in n.local { if !x.is_finite() { fail .Transform } }
+    }
+}
+
+pub fn Packed.save(p: Packed) -> str fails { Error } {
+    p.validate()?
+    std.json.encode(p)
+}
+
+pub fn Packed.load(text: str) -> Packed fails { Error } {
+    let p = std.json.decode<Packed>(text) ?? fail .Json
+    p.validate()?
+    p
+}
+
+pub fn Packed.instantiate(p: Packed, root: geom3d.Mat4, overrides: [Override]) -> Instance fails { Error } {
+    p.validate()?
+    let nodes: Vec<Node> = []
+    let world: Vec<geom3d.Mat4> = []
+    for n in p.nodes {
+        let parent = if n.parent is .Some(i) { world[i] } else { root }
+        let data = [0.0f64; 16]
+        for i in 0..16u64 { data[i] = n.local[i] }
+        world.push(parent.multiply(geom3d.Mat4.from_array(data)))
+        nodes.push(Node { name: n.name.clone(), parent: n.parent, local: n.local.clone(), properties: n.properties.clone() })
+    }
+    for patch in overrides {
+        if patch.node >= nodes.len() { fail .Hierarchy }
+        nodes[patch.node].properties.insert(patch.key.clone(), patch.value.clone())
+    }
+    Instance { nodes: move nodes, world: move world }
+}
+
+
+pub fn Node.new(move name: str, parent: Option<u64>, local: geom3d.Mat4) -> Node {
+    let data: Vec<f64> = []
+    for x in local.to_array() { data.push(x) }
+    Node { name: move name, parent: parent, local: move data, properties: Map.new() }
+}

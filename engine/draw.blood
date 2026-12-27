@@ -1,0 +1,85 @@
+namespace engine
+
+const WIDTH: u32 = 960
+const HEIGHT: u32 = 540
+
+fn Game.upload(mut g: Game, mut r: wgpu_render.Renderer, mut gpu: wgpu_render.Scenery, mut stage: scene3d.Stage)
+    needs { wgpu.Setup, wgpu.Frame } fails { wgpu_render.NoGpu, gltf.Error } {
+    g.ids = gltf_render.upload(g.model, mut r, mut gpu, mut stage)?
+    g.cube = gpu.add(r, mut stage, scene3d.mesh.cube(1.0), 0)?
+    g.ball = gpu.add(r, mut stage, scene3d.mesh.sphere(0.5, 12, 8), 0)?
+    stage.clear = raster2d.Color.hex(0x79c8d5)
+    stage.sun = scene3d.Sun {
+        direction: v(0.54, -0.94, -0.46).normalize(), ambient_intensity: 0.53
+        color: v(1.0, 0.91, 0.74), ambient: v(0.83, 0.92, 1.0), intensity: 2.0
+    }
+    stage.sky = .Some(scene3d.Sky { horizon: v(1.0, 0.81, 0.55), zenith: v(0.13, 0.52, 0.82) })
+    stage.shade = .Some(scene3d.Shade { center: g.level.spawn.sub(v(0.0, 0.0, 5.0)), half_extent: 14.0,
+        distance: 24.0, near: 0.1, far: 55.0, bias: 0.001 })
+}
+
+fn part(mut stage: scene3d.Stage, id: u32, root: geom3d.Mat4, p: geom3d.Vec3, size: geom3d.Vec3, color: u32) {
+    let m = root.multiply(geom3d.Mat4.translation(p.x, p.y, p.z)).multiply(geom3d.Mat4.scaling(size.x, size.y, size.z))
+    stage.put(id, m, raster2d.Color.hex(color), scene3d.Material.new(0.05, 0.73, 0.03))
+}
+
+// A hooded courier assembled from two shared meshes. Swing follows distance travelled.
+fn Game.courier(g: Game, mut stage: scene3d.Stage, at: geom3d.Vec3) {
+    let m = geom3d.Mat4.translation(at.x, at.y - config().half.y, at.z).multiply(geom3d.Mat4.rotation_y(g.facing))
+    let swing = if g.player.floor.is_some() { g.phase.sin() } else { 0.68 }
+    for side in [-1.0f64, 1.0] {
+        let step = swing * side
+        part(mut stage, g.cube, m, v(side * 0.135, 0.18 + step.max(0.0) * 0.11, step * 0.18), v(0.19, 0.36, 0.26), 0x192439)
+        part(mut stage, g.ball, m, v(side * 0.30, 0.68, step * -0.16), v(0.21, 0.46, 0.23), 0x174858)
+    }
+    part(mut stage, g.ball, m, v(0.0, 0.63, 0.0), v(0.67, 0.83, 0.54), 0x167a80)
+    part(mut stage, g.ball, m, v(0.0, 1.18, 0.0), v(0.72, 0.71, 0.66), 0xffad32)
+    part(mut stage, g.ball, m, v(0.0, 1.16, -0.23), v(0.58, 0.44, 0.31), 0x162b43)
+    for side in [-1.0f64, 1.0] {
+        part(mut stage, g.ball, m, v(side * 0.11, 1.18, -0.37), v(0.07, 0.13, 0.05), 0xffee94)
+    }
+    part(mut stage, g.ball, m, v(0.0, 0.94, 0.0), v(0.74, 0.23, 0.7), 0xe63e27)
+    part(mut stage, g.cube, m, v(-0.18, 0.69, 0.31), v(0.15, 0.47, 0.07), 0xe63e27)
+    part(mut stage, g.cube, m, v(0.05, 0.64, 0.28), v(0.28, 0.32, 0.16), 0x643941)
+    part(mut stage, g.cube, m, v(0.05, 0.67, 0.37), v(0.09, 0.09, 0.04), 0xffad32)
+}
+
+fn Game.overlay(g: Game, mut hud: raster2d.Canvas) {
+    let ink = raster2d.Color.rgba(11, 32, 48, 230)
+    let sun = raster2d.Color.hex(0xffca58)
+    hud.rect(22.0, 20.0, 208.0, 46.0, ink)
+    hud.rect(22.0, 20.0, 4.0, 46.0, sun)
+    hud.text(40.0, 35.0, "TIDEGATE", 3.0, raster2d.WHITE)
+    let count = "${g.collected}/${g.level.total}"
+    hud.text(164.0, 35.0, count, 3.0, sun)
+    let goal = if g.won { "CROSSING COMPLETE" } else if g.collected == g.level.total { "REACH THE EXIT" } else { "GATHER THE SUNSTONES" }
+    let w = raster2d.text_width(goal, 2.0)
+    hud.rect(922.0 - w, 20.0, w + 32.0, 36.0, ink)
+    hud.text(938.0 - w, 33.0, goal, 2.0, sun)
+    if g.won {
+        hud.rect(292.0, 214.0, 376.0, 112.0, ink)
+        hud.text(344.0, 237.0, "GATE CROSSED", 6.0, sun)
+        hud.text(390.0, 295.0, "R TO RESTART", 4.0, raster2d.WHITE)
+    } else {
+        hud.rect(22.0, 486.0, 288.0, 32.0, ink)
+        hud.text(34.0, 497.0, "WASD MOVE   SPACE JUMP   R RESET", 2.0, raster2d.WHITE)
+    }
+}
+
+impl game_app.Game3d for Game {
+    fn update(mut g: Game, input: game_app.Input) -> bool { g.step(input) }
+
+    fn draw(g: Game, mut stage: scene3d.Stage, mut hud: raster2d.Canvas, alpha: f32) fails { wgpu_render.NoGpu } {
+        let p = g.last.lerp(g.player.center, alpha.to_f64())
+        let pivot = p.add(v(0.0, 0.48, 0.0))
+        let target = p.add(v(0.0, 0.73, -1.8))
+        let boom = v(0.0, 3.18, 5.2)
+        if g.level.world.sweep(pivot, v(0.14, 0.14, 0.14), boom, SOLID, .None) is .Some(hit) {
+            boom = boom.scale((hit.fraction - 0.02).max(0.0))
+        }
+        stage.begin(geom3d.Camera3d.perspective(pivot.add(boom), target, 0.97, WIDTH.to_f64() / HEIGHT.to_f64(), 0.05, 100.0))
+        g.model.place(mut stage, g.ids[..], geom3d.Mat4.identity()) ?? fail wgpu_render.NoGpu { what: "scene mesh handles" }
+        g.courier(mut stage, p)
+        g.overlay(mut hud)
+    }
+}

@@ -6,6 +6,7 @@ Package {
     deps: [
         Dep { name: "game_loop" }
         Dep { name: "raster2d" }
+        Dep { name: "scene3d" }
         Dep { name: "wgpu", allow_ffi: true }
         Dep { name: "wgpu_glfw", allow_ffi: true }
         Dep { name: "wgpu_render", allow_ffi: true }

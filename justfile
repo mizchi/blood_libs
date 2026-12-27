@@ -74,6 +74,19 @@ wgpu-compare *args:
 wgpu-demo *args:
     bash tests/wgpu/run.sh demo "$@"
 
+engine *args:
+    bash engine/run.sh play "$@"
+
+engine-shot *args:
+    bash engine/run.sh shot "$@"
+
+engine-test:
+    BLOOD_NO_VERDICT_CACHE=1 blood test --frozen pkgs/collision3d pkgs/character3d pkgs/trigger pkgs/prefab pkgs/gltf pkgs/gltf_prefab --engine native
+    bash engine/run.sh test
+
+engine-smoke:
+    bash engine/run.sh smoke
+
 game *args:
     bash tests/game/run.sh play "$@"
 

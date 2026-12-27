@@ -1,0 +1,16 @@
+namespace trigger
+
+test "enter once, stay silent and exit on a layer change" {
+    let zero = geom3d.Vec3.zero()
+    let area = collision3d.Box.aligned(zero, geom3d.Vec3.one(), 2)
+    let w = collision3d.World.new([area, collision3d.Box { layer: 1, ..area }])
+    let t = Tracker.new()
+    t.update(w, zero, zero, 2)
+    assert t.events.len() == 1 && t.events[0] == .Enter(0)
+    t.update(w, zero, zero, 2)
+    assert t.events.is_empty()
+    t.update(w, zero, zero, 1)
+    assert t.events.len() == 2 && t.events[0] == .Exit(0) && t.events[1] == .Enter(1)
+    t.update(w, geom3d.Vec3.one().scale(3.0), zero, 1)
+    assert t.events.len() == 1 && t.events[0] == .Exit(1)
+}

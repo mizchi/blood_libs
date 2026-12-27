@@ -8,8 +8,7 @@ fn render(m: gltf.Model) -> raster2d.Image needs { wgpu.Setup, wgpu.Frame } fail
     let gpu = wgpu_render.Scenery.new(r, 256, 4)?
     defer gpu.close()
     let stage = scene3d.Stage.new()
-    let ids: Vec<u32> = []
-    for part in m.parts { ids.push(gpu.add(r, mut stage, part.mesh, 0)?) }
+    let ids = gltf_render.upload(m, mut r, mut gpu, mut stage)?
     stage.sun = scene3d.Sun {
         direction: geom3d.Vec3.new(0.35, -0.8, -0.45).normalize(), ambient_intensity: 0.45
         ..scene3d.Sun.new()

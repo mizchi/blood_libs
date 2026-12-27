@@ -1,0 +1,98 @@
+namespace character3d
+
+@derive(Copy)
+pub struct Config {
+    half: geom3d.Vec3
+    mask: u32 = 1
+    speed: f64 = 5.0
+    gravity: f64 = 22.0
+    jump_speed: f64 = 8.0
+    min_floor_y: f64 = 0.707106781
+    snap: f64 = 0.12
+    step_height: f64 = 0.3
+}
+
+@derive(Copy)
+pub struct Motor {
+    center: geom3d.Vec3
+    velocity: geom3d.Vec3
+    floor: Option<u64> = .None
+    priv support: geom3d.Vec3
+}
+
+pub fn Motor.new(center: geom3d.Vec3) -> Motor {
+    Motor { center: center, velocity: geom3d.Vec3.zero(), support: geom3d.Vec3.zero() }
+}
+
+fn vertical(y: f64) -> geom3d.Vec3 { geom3d.Vec3.new(0.0, y, 0.0) }
+
+// Climb only if there is headroom, a clear way forward and a walkable landing.
+fn step_up(world: collision3d.World, cfg: Config, p: geom3d.Vec3, delta: geom3d.Vec3) -> Option<geom3d.Vec3> {
+    let up = vertical(cfg.step_height)
+    let across = geom3d.Vec3.new(delta.x, 0.0, delta.z)
+    if cfg.step_height <= 0.0 || across.length_squared() < 1e-12 { return .None }
+    if world.sweep(p, cfg.half, up, cfg.mask, .None).is_some() ||
+       world.sweep(p.add(up), cfg.half, across, cfg.mask, .None).is_some() { return .None }
+    let top = p.add(up).add(across)
+    let down = vertical(-cfg.step_height - cfg.snap)
+    let .Some(hit) = world.sweep(top, cfg.half, down, cfg.mask, .None) else { return .None }
+    if hit.normal.y < cfg.min_floor_y { return .None }
+    .Some(top.add(down.scale(hit.fraction)))
+}
+
+/// Move an upright box by a displacement, keeping the unblocked part after each hit.
+pub fn Motor.move_and_slide(mut m: Motor, world: collision3d.World, cfg: Config, displacement: geom3d.Vec3, grounded: bool) {
+    let remaining = displacement
+    for _ in 0..6 {
+        if remaining.length_squared() < 1e-20 { break }
+        let .Some(hit) = world.sweep(m.center, cfg.half, remaining, cfg.mask, .None) else {
+            m.center = m.center.add(remaining)
+            break
+        }
+        if hit.depth > 0.0 {
+            m.center = m.center.add(hit.normal.scale(hit.depth + 1e-8))
+            continue
+        }
+        m.center = m.center.add(remaining.scale(hit.fraction))
+        remaining = remaining.scale(1.0 - hit.fraction)
+        let n = hit.normal
+        if grounded && n.y.abs() < 1e-6 && step_up(world, cfg, m.center, remaining) is .Some(landing) {
+            m.center = landing
+            break
+        }
+        if n.y > 0.0 && n.y < cfg.min_floor_y { n = geom3d.Vec3.new(n.x, 0.0, n.z).normalize() }
+        remaining = remaining.sub(n.scale(n.dot(remaining).min(0.0)))
+        if n.y < -0.01 && m.velocity.y > 0.0 { m.velocity.y = 0.0 }
+    }
+}
+
+/// Supply a horizontal direction, a jump edge and a fixed timestep. Move platforms before ticking.
+pub fn Motor.tick(mut m: Motor, world: collision3d.World, cfg: Config, direction: geom3d.Vec3, jump: bool, dt: f64) {
+    if dt <= 0.0 { return }
+    if m.floor is .Some(id) && world.get(id) is .Some(box) && (box.layer & cfg.mask) != 0 {
+        let carry = box.center.sub(m.support)
+        if world.sweep(m.center, cfg.half, carry, cfg.mask, .Some(id)) is .Some(hit) { carry = carry.scale(hit.fraction) }
+        m.center = m.center.add(carry)
+    } else { m.floor = .None }
+    let grounded = m.floor.is_some()
+    let v = geom3d.Vec3.new(direction.x, 0.0, direction.z)
+    v = v.scale(cfg.speed / v.length().max(1.0))
+    v.y = if grounded && jump { cfg.jump_speed } else if grounded { 0.0 } else { m.velocity.y - cfg.gravity * dt }
+    m.velocity = v
+    let before = m.center
+    m.move_and_slide(world, cfg, v.scale(dt), grounded && !jump)
+    // Horizontal velocity follows actual motion relative to the supporting platform.
+    m.velocity.x = (m.center.x - before.x) / dt
+    m.velocity.z = (m.center.z - before.z) / dt
+    m.floor = .None
+    if m.velocity.y <= 0.0 {
+        let down = vertical(if grounded { -cfg.snap.max(1e-6) } else { -1e-6 })
+        if world.sweep(m.center, cfg.half, down, cfg.mask, .None) is .Some(hit) &&
+           hit.normal.y >= cfg.min_floor_y && world.get(hit.id) is .Some(box) {
+            m.center = m.center.add(down.scale(hit.fraction))
+            m.floor = .Some(hit.id)
+            m.support = box.center
+            m.velocity.y = 0.0
+        }
+    }
+}

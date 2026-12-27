@@ -1,0 +1,19 @@
+namespace collision3d
+
+test "ray and swept box stop on thin walls and respect layers, ignored IDs and refits" {
+    let zero = geom3d.Vec3.zero()
+    let half = geom3d.Vec3.new(0.01, 2.0, 2.0)
+    let wall = Box.aligned(geom3d.Vec3.new(3.01, 0.0, 0.0), half, 1)
+    let other = Box.aligned(geom3d.Vec3.new(1.01, 0.0, 0.0), half, 2)
+    let w = World.new([wall, other, wall])
+    let delta = geom3d.Vec3.new(100.0, 0.0, 0.0)
+    let .Some(ray) = w.ray(zero, delta, 3) else { assert false; return }
+    assert ray.id == 1 && (ray.fraction - 0.01).abs() < 1e-10
+    let .Some(hit) = w.sweep(zero, geom3d.Vec3.one(), delta, 1, .Some(0)) else { assert false; return }
+    assert hit.id == 2 && (hit.fraction - 0.02).abs() < 1e-10 && hit.normal.x == -1.0
+    assert w.set(1, Box { center: delta.negate(), ..other })
+    assert w.ray(zero, delta, 2).is_none()
+    assert w.ray(zero, delta.negate(), 2).is_some()
+    assert World.new([]).ray(zero, delta, 1).is_none()
+    assert Box.transformed(geom3d.Mat4.scaling(0.0, 2.0, 1.0), 1).is_none()
+}

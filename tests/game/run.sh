@@ -8,7 +8,7 @@ case "$mode" in
     audio) packages=(geom3d game_audio audio_native) ;;
     model)
         bash tools/setup-wgpu.sh
-        packages=(geom3d game_loop maxrects raster2d scene3d wgpu wgpu_render png gltf)
+        packages=(geom3d game_loop maxrects raster2d scene3d wgpu wgpu_render png gltf gltf_render)
         if [[ $# == 0 ]]; then set -- ../kagura/examples/assets/model_assets/assets/test_scene.glb; fi
         ;;
     play|shot|test)

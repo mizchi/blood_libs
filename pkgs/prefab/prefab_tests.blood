@@ -1,0 +1,15 @@
+namespace prefab
+
+test "prefab round trip and isolated overrides with nested transforms" {
+    let p = Packed { nodes: [
+        Node.new("room", .None, geom3d.Mat4.translation(2.0, 0.0, 0.0)),
+        Node.new("spawn", .Some(0), geom3d.Mat4.translation(1.0, 0.0, 0.0))
+    ] }
+    let back = Packed.load(p.save()?)?
+    let a = back.instantiate(geom3d.Mat4.translation(3.0, 0.0, 0.0), [Override { node: 1, key: "hp", value: std.json.Value.parse("12")? }])?
+    let b = back.instantiate(geom3d.Mat4.identity(), [])?
+    assert a.world[1].to_array()[12] == 6.0 && b.world[1].to_array()[12] == 3.0
+    assert a.nodes[1].properties.contains("hp") && !b.nodes[1].properties.contains("hp")
+    p.nodes[0].parent = .Some(1)
+    assert (try p.save()) is .Err(.Hierarchy)
+}

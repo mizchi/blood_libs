@@ -30,9 +30,20 @@ struct Mesh { primitives: Vec<Primitive> }
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
+struct ImageSource { buffer_view: Option<u64> = .None, mime_type: str = "" }
+
+@derive(std.Json)
+struct Texture { source: Option<u64> = .None }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct TextureInfo { index: u64, tex_coord: u32 = 0 }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
 struct Pbr {
     base_color_factor: Vec<f64> = [], metallic_factor: f64 = 1.0, roughness_factor: f64 = 1.0
-    base_color_texture: Option<std.json.Value> = .None
+    base_color_texture: Option<TextureInfo> = .None
 }
 
 @derive(std.Json)
@@ -41,6 +52,7 @@ struct Material { pbr_metallic_roughness: Option<Pbr> = .None }
 
 @derive(std.Json)
 struct Node {
+    name: str = "", extras: Option<std.json.Value> = .None
     mesh: Option<u64> = .None, skin: Option<u64> = .None, children: Vec<u64> = []
     matrix: Vec<f64> = [], rotation: Vec<f64> = [], translation: Vec<f64> = [], scale: Vec<f64> = []
 }
@@ -62,7 +74,7 @@ struct Target { node: u64, path: str }
 struct Channel { sampler: u64, target: Target }
 
 @derive(std.Json)
-struct Animation { channels: Vec<Channel>, samplers: Vec<Sampler> }
+struct Animation { name: str = "", channels: Vec<Channel>, samplers: Vec<Sampler> }
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
@@ -70,6 +82,7 @@ struct File {
     asset: Version, buffers: Vec<Buffer>, buffer_views: Vec<BufferView>, accessors: Vec<Accessor>
     meshes: Vec<Mesh>, nodes: Vec<Node>, scenes: Vec<Scene>, scene: u64 = 0
     materials: Vec<Material> = [], skins: Vec<Skin> = [], animations: Vec<Animation> = []
+    images: Vec<ImageSource> = [], textures: Vec<Texture> = []
     extensions_required: Vec<str> = []
 }
 

@@ -1,0 +1,23 @@
+Package {
+    name: "engine"
+    caps: [.Fs, .Env, .Stdio, .Scheduler]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "character3d" }
+        Dep { name: "collision3d" }
+        Dep { name: "trigger" }
+        Dep { name: "prefab" }
+        Dep { name: "gltf" }
+        Dep { name: "gltf_prefab" }
+        Dep { name: "gltf_render", allow_ffi: true, caps: [.Scheduler] }
+        Dep { name: "game_loop" }
+        Dep { name: "game_app", allow_ffi: true }
+        Dep { name: "geom3d" }
+        Dep { name: "scene3d" }
+        Dep { name: "raster2d" }
+        Dep { name: "png", caps: [.Scheduler] }
+        Dep { name: "wgpu", allow_ffi: true }
+        Dep { name: "wgpu_render", allow_ffi: true }
+        Dep { name: "wgpu_glfw", allow_ffi: true }
+    ]
+}
