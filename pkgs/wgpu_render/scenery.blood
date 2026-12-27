@@ -205,6 +205,8 @@ pub struct Scenery {
     sparks: Stream
     backing: Option<Backing>
     spans: Vec<Span>
+    /// 物の一覧を1回で送るために並べる場所。
+    packed: Vec<[u32; 16]>
     stats: Stats
 }
 
@@ -251,7 +253,7 @@ pub fn Scenery.new(r: Renderer, shadow_size: u32, samples: u32) -> Scenery needs
         shadow_size: shadow_size, shadow_map: shadow_map, shadow_view: shadow_view, shadow_sampler: sampler
         shadow_mesh: shadow_mesh, shadow_skinned: shadow_skinned, looks: [], samples: samples, models: []
         frame: frame, joints: joints, things: things, sparks: sparks
-        backing: .None, spans: [], stats: Stats {}
+        backing: .None, spans: [], packed: [], stats: Stats {}
     }
 }
 
@@ -400,31 +402,28 @@ fn Scenery.upload(mut s: Scenery, queue: wgpu.Queue, limits: wgpu.Limits, stage:
     for b in stage.buckets { total += b.len() }
     s.things.reserve(s.device, wgpu.BUFFER_VERTEX, total * 64, limits.max_buffer_size)?
     s.spans.clear()
-    let at: u64 = 0
+    s.packed.clear()
     for k in 0..stage.buckets.len() {
         if stage.buckets[k].len() == 0 { continue }
-        let start = at
-        at = s.write_things(queue, stage.buckets[k].seen, at)
-        let both = at
-        at = s.write_things(queue, stage.buckets[k].both, at)
-        let both_end = at
-        at = s.write_things(queue, stage.buckets[k].cast, at)
+        let start = s.packed.len()
+        s.packed.append_copy(stage.buckets[k].seen)
+        let both = s.packed.len()
+        s.packed.append_copy(stage.buckets[k].both)
+        let both_end = s.packed.len()
+        s.packed.append_copy(stage.buckets[k].cast)
+        let at = s.packed.len()
         s.spans.push(Span {
             model: k.to_u32(), seen: start.to_u32(), seen_count: (both_end - start).to_u32(), cast: both.to_u32(), cast_count: (at - both).to_u32()
         })
     }
+
+    if total > 0 { wgpu.Frame.write_things(queue, s.things.buffer, 0, s.packed[..], std.ffi.CSize.from_u64(total * 64)) }
 
     let adding = stage.adding.len() * 20
     let covering = stage.covering.len() * 20
     s.sparks.reserve(s.device, wgpu.BUFFER_VERTEX, adding + covering, limits.max_buffer_size)?
     if adding > 0 { wgpu.Frame.write_sparks(queue, s.sparks.buffer, 0, stage.adding[..], std.ffi.CSize.from_u64(adding)) }
     if covering > 0 { wgpu.Frame.write_sparks(queue, s.sparks.buffer, adding, stage.covering[..], std.ffi.CSize.from_u64(covering)) }
-}
-
-/// `at` 番目から書いて、次の番号を返す。
-fn Scenery.write_things(s: Scenery, queue: wgpu.Queue, things: Vec<[u32; 16]>, at: u64) -> u64 needs { wgpu.Frame } {
-    if things.len() > 0 { wgpu.Frame.write_things(queue, s.things.buffer, at * 64, things[..], std.ffi.CSize.from_u64(things.len() * 64)) }
-    at + things.len()
 }
 
 fn Scenery.encode(mut s: Scenery, r: Renderer, encoder: wgpu.CommandEncoder, stage: scene3d.Stage, to: Screen, backing: Backing, keep_depth: bool) needs { wgpu.Setup, wgpu.Frame } fails { NoGpu } {

@@ -23,15 +23,18 @@ pub fn main() needs { std.sys.Stdio } fails { blas_wgpu.Error, blas.Error, std.s
                 let start = std.perf.now_ns()
                 blas.sgemm(1.0, s.bind(a[..]), s.bind(b[..]), 0.0, mut expected.view_of_mut(), s)?
                 let serial = std.perf.now_ns()
+                for i in 0..c.len() { c[i] = std.f32.NAN }
+                let ready = std.perf.now_ns()
                 blas.sgemm_parallel(1.0, s.bind(a[..]), s.bind(b[..]), 0.0, mut c.view_of_mut(), s, 0)?
                 let middle = std.perf.now_ns()
                 assert c == expected
+                for i in 0..c.len() { c[i] = std.f32.NAN }
                 let begin = std.perf.now_ns()
                 g.sgemm(1.0, s.bind(a[..]), s.bind(b[..]), 0.0, mut c.view_of_mut(), s)?
                 let end = std.perf.now_ns()
                 if round > 0 {
                     cpu.push(serial - start)
-                    par.push(middle - serial)
+                    par.push(middle - ready)
                     gpu.push(end - begin)
                 }
                 assert c == expected
