@@ -189,15 +189,58 @@ priv fn speed(text: [u64]) needs { std.sys.Stdio } fails { std.sys.IoError } {
     }
 }
 
+/// 3 種類のモデルを 1 つずつ学習し、最初の重み、使った文字、毎回の損失と時間を書き出す。
+/// bench/autograd/compare.py が、同じ学習をほかの実装にさせて比べる。
+priv fn write_trace(path: str, text: [u64], window: u64, steps: u64, seed: u64) needs { std.sys.Fs } fails { std.sys.IoError, safetensors.Error } {
+    let w = safetensors.Writer.new()
+    let r = rng.Pcg64.seeded(seed + 1000)
+    let batches: Vec<(Vec<u64>, Vec<u64>)> = []
+    let ids: Vec<u8> = []
+    let next: Vec<u8> = []
+    for _ in 0..steps {
+        let b = draw(mut r, text, window)
+        for id in b.0 { ids.push_u64_le(id) }
+        for id in b.1 { next.push_u64_le(id) }
+        batches.push(b)
+    }
+    w.push("ids", .I64, [steps, PER_UPDATE / window, window], ids)?
+    w.push("next", .I64, [steps, PER_UPDATE / window, window], next)?
+    for (name, kinds) in plans() {
+        let m = Model.new(seed, kinds)
+        for p in m.params {
+            let shape: Vec<u64> = if p.value.rows == 1 { [p.value.cols] } else if p.name.ends_with("conv1d.weight") { [p.value.rows, 1, p.value.cols] } else { [p.value.rows, p.value.cols] }
+            w.push_f32("$name/${p.name}", shape, p.value.data)?
+        }
+        let trainer = blood_libs.ml.Trainer.new(.Muon)
+        let t = autograd.Tape.new()
+        let losses: Vec<f32> = []
+        let ms: Vec<f32> = []
+        for b in batches {
+            let start = std.perf.now_ns()
+            t.clear()
+            let (p, s) = m.scores(mut t, b.0, window)
+            let loss = t.cross_entropy(s, b.1)
+            t.backward(loss)
+            trainer.step(mut m.params, t, p)
+            losses.push(t.value(loss).data[0])
+            ms.push(((std.perf.now_ns() - start) / 1000).to_f32() / 1000.0)
+        }
+        w.push_f32("$name/losses", [steps], losses)?
+        w.push_f32("$name/ms", [steps], ms)?
+    }
+    std.sys.Fs.write(path, w.finish())?
+}
+
 priv fn hundredths(x: f64) -> str {
     let n = (x * 100.0 + 0.5).to_u64()
     "${n / 100}.${n / 10 % 10}${n % 10}"
 }
 
-priv fn run(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+priv fn run(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, std.Overflow, safetensors.Error } {
     let steps = 400u64
     let window = 64u64
     let measure = false
+    let trace: Option<str> = .None
     let seed = 1u64
     let files: Vec<str> = []
     let i = 0u64
@@ -205,6 +248,9 @@ priv fn run(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.tasks.Task
         if args[i] == "--speed" {
             measure = true
             i += 1
+        } else if args[i] == "--trace" && i + 1 < args.len() {
+            trace = .Some(args[i + 1].clone())
+            i += 2
         } else if (args[i] == "--steps" || args[i] == "--seed" || args[i] == "--window") && i + 1 < args.len() {
             let n = std.num.parse_u64(args[i + 1])?
             match args[i] {
@@ -214,7 +260,7 @@ priv fn run(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.tasks.Task
             }
             i += 2
         } else if args[i].starts_with("--") {
-            std.sys.Stdio.eprintln("just charlm [--steps 400] [--seed 1] [--window 64] [FILE...]\njust charlm --speed")
+            std.sys.Stdio.eprintln("just charlm [--steps 400] [--seed 1] [--window 64] [FILE...]\njust charlm --speed\njust charlm --trace FILE.safetensors [--steps 400] [--window 64]")
             return 2
         } else {
             files.push(args[i].clone())
@@ -241,6 +287,10 @@ priv fn run(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.tasks.Task
         speed(text)?
         return 0
     }
+    if trace is .Some(path) {
+        write_trace(path, text, window, steps, seed)?
+        return 0
+    }
     let plans = plans()
     let start = std.perf.now_ns()
     let models = std.tasks.par_map(plans) { plan =>
@@ -263,6 +313,6 @@ priv fn run(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.tasks.Task
     0
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow, safetensors.Error } {
     provide { std.tasks.PoolTasks } { run(std.os.args())? }
 }

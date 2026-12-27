@@ -90,6 +90,23 @@ The models are weak: counting which character follows the last two gives 2.89 bi
 
 Training takes 1 to 4 minutes, depending on the window and on what else the machine does. `just charlm --window 512 FILE...` learns from other files.
 
+## Speed
+
+Time for one update of 1,024 characters, which includes the forward pass, the backward pass and both optimizers. The weights and characters are the same in each column, and PyTorch 2.16.0 runs the layers of transformers 5.27.1. Medians of 29 updates on an Apple M3 Pro, in milliseconds. Each Blood model runs on one thread.
+
+| Layers | Window | Blood | PyTorch, 1 thread | PyTorch, 6 threads | PyTorch, GPU (mps) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 3 linear + 1 softmax | 64 | 117 | 29 | 33 | 18 |
+| 4 linear | 64 | 124 | 34 | 34 | 18 |
+| 4 softmax | 64 | 95 | 14 | 18 | 15 |
+| 3 linear + 1 softmax | 512 | 133 | 39 | 44 | 28 |
+| 4 linear | 512 | 124 | 41 | 47 | 32 |
+| 4 softmax | 512 | 162 | 31 | 24 | 15 |
+
+Blood is 3 to 7 times slower than PyTorch on one thread. Six tenths of its time go to matrix products in [`blas`](../blas), which PyTorch leaves to Apple's Accelerate. With `cblas_sgemm` of Accelerate in place of `blas.sgemm`, an experiment that is not in this repository, Blood took 35 to 66 ms, and 101 ms for softmax with windows of 512. What is left is the backward pass element by element, `exp`, and attention, which Blood computes one key at a time.
+
+The losses of Blood and PyTorch are the same to within 1e-5 at first. Rounding differences then grow, to 2e-2 after 30 updates for the stack of linear layers with windows of 64, and stay below 1e-5 for the others. `just charlm-bench` repeats the measurement.
+
 ## Compared with PyTorch
 
 - The outputs of both kinds of layer and all of their gradients match `Qwen3_5DecoderLayer` of transformers 5.27.1 to within 1e-5 of the largest number in each. So do the outputs one step at a time.

@@ -63,6 +63,16 @@ recall-check:
 charlm *args:
     blood run --release blood_libs.charlm.main -- "$@"
 
+# charlm と同じ学習を PyTorch にもさせ、損失が同じことを確かめてから 1 回の更新の時間を比べる（tests/autograd/requirements.txt の Python が要る）
+charlm-bench:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p dist
+    for window in 64 512; do
+        just charlm --trace dist/charlm-$window.safetensors --steps 30 --window $window
+        for how in "--threads 1" "" "--device mps"; do python3 bench/autograd/compare.py dist/charlm-$window.safetensors $how; done
+    done
+
 autograd-test:
     blood test pkgs/autograd pkgs/safetensors --engine native
 
