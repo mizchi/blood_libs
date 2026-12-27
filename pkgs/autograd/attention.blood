@@ -1,0 +1,153 @@
+namespace autograd
+
+/// Softmax attention of each step over itself and the steps before it, scaled by 1/√(width of a head).
+/// `k` and `v` may have fewer heads than `q`. Each of theirs then serves several neighbouring heads of `q`.
+pub fn Tape.attention(mut t: Tape, q: Var, k: Var, v: Var, heads: u64, kv_heads: u64, steps: u64) -> Var
+    requires kv_heads > 0 && heads > 0 && heads % kv_heads == 0 && steps > 0 && t.values[q.id].rows % steps == 0
+        && t.values[q.id].cols * kv_heads == t.values[k.id].cols * heads {
+    let rows = t.values[q.id].rows
+    let dk = t.values[q.id].cols / heads
+    let dv = t.values[v.id].cols / kv_heads
+    let out = Tensor.filled(rows, dv * heads, 0.0)
+    let weights = Vec.filled(rows * heads * steps, 0.0f32)
+    let by = 1.0 / std.f32.sqrt(dk.to_f32())
+    for i in 0..rows {
+        let first = i - i % steps
+        for h in 0..heads {
+            let g = h * kv_heads / heads
+            let row = weights.items.slice_mut((i * heads + h) * steps, (i * heads + h) * steps + i - first + 1)
+            let query = part(t.values[q.id], i, h, dk)
+            for j in 0..row.len() { row[j] = by * dot(query, part(t.values[k.id], first + j, g, dk)) }
+            softmax(mut row)
+            let y = out.data.items.slice_mut((i * heads + h) * dv, (i * heads + h + 1) * dv)
+            for j in 0..row.len() { axpy(row[j], part(t.values[v.id], first + j, g, dv), mut y) }
+        }
+    }
+    record(mut t, .Attention { q: q.id, k: k.id, v: v.id, heads, kv_heads, steps, weights }, out)
+}
+
+/// Run `h` of `width` columns in row `i`.
+@inline
+priv fn part(x: Tensor, i: u64, h: u64, width: u64) -> [f32] from { x } { x.data[i * x.cols + h * width..i * x.cols + (h + 1) * width] }
+
+/// Turns scores into shares of 1, and returns the logarithm of the sum of their exponentials.
+priv fn softmax(mut row: [f32]) -> f32 requires row.len() > 0 {
+    let top = row[0]
+    for x in row { top = std.num.max(top, x) }
+    let total = 0.0f32
+    for x in mut row {
+        x = std.f32.exp(x - top)
+        total += x
+    }
+    for x in mut row { x /= total }
+    std.f32.ln(total) + top
+}
+
+priv struct AttentionGrads { q: Vec<f32>, k: Vec<f32>, v: Vec<f32> }
+
+priv fn attention_backward(q: Tensor, k: Tensor, v: Tensor, heads: u64, kv_heads: u64, steps: u64, weights: [f32], gy: [f32]) -> AttentionGrads {
+    let dk = q.cols / heads
+    let dv = v.cols / kv_heads
+    let out = AttentionGrads { q: Vec.filled(q.data.len(), 0.0f32), k: Vec.filled(k.data.len(), 0.0f32), v: Vec.filled(v.data.len(), 0.0f32) }
+    let by = 1.0 / std.f32.sqrt(dk.to_f32())
+    let pulls = Vec.filled(steps, 0.0f32)
+    for i in 0..q.rows {
+        let first = i - i % steps
+        let n = i - first + 1
+        for h in 0..heads {
+            let g = h * kv_heads / heads
+            let cell = i * heads + h
+            let row = weights[cell * steps..cell * steps + n]
+            let pull = gy[cell * dv..(cell + 1) * dv]
+            for j in 0..n {
+                pulls[j] = dot(pull, part(v, first + j, g, dv))
+                let at = (first + j) * v.cols + g * dv
+                axpy(row[j], pull, mut out.v.items.slice_mut(at, at + dv))
+            }
+            let mean = dot(row, pulls[0..n])
+            for j in 0..n {
+                let score = by * row[j] * (pulls[j] - mean)
+                axpy(score, part(k, first + j, g, dk), mut out.q.items.slice_mut(cell * dk, (cell + 1) * dk))
+                let at = (first + j) * k.cols + g * dk
+                axpy(score, part(q, i, h, dk), mut out.k.items.slice_mut(at, at + dk))
+            }
+        }
+    }
+    out
+}
+
+/// Rotary position embedding: turns the first `rotary` columns of each run of `width` by angles that grow with the step.
+/// Column `j` pairs with column `j + rotary / 2`, as in the models of Hugging Face.
+pub fn Tape.rope(mut t: Tape, x: Var, width: u64, rotary: u64, theta: f32, steps: u64) -> Var
+    requires rotary % 2 == 0 && rotary <= width && width > 0 && t.values[x.id].cols % width == 0 && steps > 0 {
+    let out = t.values[x.id].clone()
+    rotate(mut out.data, out.cols, width, rotary, theta, steps, false)
+    record(mut t, .Rope { x: x.id, width, rotary, theta, steps }, out)
+}
+
+priv fn rotate(mut data: [f32], cols: u64, width: u64, rotary: u64, theta: f32, steps: u64, back: bool) {
+    let half = rotary / 2
+    for j in 0..half {
+        let speed = std.f32.exp(-std.f32.ln(theta) * (2 * j).to_f32() / rotary.to_f32())
+        for i in 0..data.len() / cols {
+            let angle = (i % steps).to_f32() * speed
+            let c = std.f32.cos(angle)
+            let s = if back { -std.f32.sin(angle) } else { std.f32.sin(angle) }
+            for h in 0..cols / width {
+                let at = i * cols + h * width + j
+                let a = data[at]
+                let b = data[at + half]
+                data[at] = a * c - b * s
+                data[at + half] = b * c + a * s
+            }
+        }
+    }
+}
+
+/// The attention of a layer. `heads × head_dim` does not have to equal the columns of the model.
+@derive(Copy, Eq, Show)
+pub struct AttentionSize { heads: u64, kv_heads: u64, head_dim: u64, rotary: u64, theta: f32 = 10000000.0 }
+
+/// The parameters of `Tape.attention_layer`, with the names of the checkpoints.
+pub fn attention_params(s: LayerSize, a: AttentionSize) -> Vec<(str, u64, u64)> {
+    [
+        ("input_layernorm.weight", 1, s.hidden)
+        ("mlp.down_proj.weight", s.hidden, s.mlp)
+        ("mlp.gate_proj.weight", s.mlp, s.hidden)
+        ("mlp.up_proj.weight", s.mlp, s.hidden)
+        ("post_attention_layernorm.weight", 1, s.hidden)
+        ("self_attn.k_norm.weight", 1, a.head_dim)
+        ("self_attn.k_proj.weight", a.kv_heads * a.head_dim, s.hidden)
+        ("self_attn.o_proj.weight", s.hidden, a.heads * a.head_dim)
+        ("self_attn.q_norm.weight", 1, a.head_dim)
+        // 前半が q、後半がゲート。ヘッドごとに並ぶ。
+        ("self_attn.q_proj.weight", a.heads * a.head_dim * 2, s.hidden)
+        ("self_attn.v_proj.weight", a.kv_heads * a.head_dim, s.hidden)
+    ]
+}
+
+/// A decoder layer of Qwen3.5 with gated softmax attention. `p` is in the order of `attention_params`.
+pub fn Tape.attention_layer(mut t: Tape, s: LayerSize, a: AttentionSize, p: [Var], x: Var, steps: u64) -> Var requires p.len() == 11 {
+    let h = t.norm(s, x, p[0])
+    let both = t.linear(h, p[9])
+    let q = t.columns(both, 0, a.head_dim, every: a.head_dim * 2)
+    let gate = t.columns(both, a.head_dim, a.head_dim * 2, every: a.head_dim * 2)
+    let q = t.head_norm(s, a, q, p[8])
+    let q = t.rope(q, a.head_dim, a.rotary, a.theta, steps)
+    let k = t.linear(h, p[6])
+    let k = t.head_norm(s, a, k, p[5])
+    let k = t.rope(k, a.head_dim, a.rotary, a.theta, steps)
+    let v = t.linear(h, p[10])
+    let y = t.attention(q, k, v, a.heads, a.kv_heads, steps)
+    let open = t.sigmoid(gate)
+    let y = t.mul(y, open)
+    let y = t.linear(y, p[7])
+    let mid = t.add(x, y)
+    t.feed_forward(s, mid, p[4], p[1], p[2], p[3])
+}
+
+priv fn Tape.head_norm(mut t: Tape, s: LayerSize, a: AttentionSize, x: Var, w: Var) -> Var {
+    let y = t.rms_norm(x, a.head_dim, s.eps)
+    let more = t.mul(y, w)
+    t.add(y, more)
+}

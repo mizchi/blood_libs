@@ -1,0 +1,180 @@
+namespace blood_libs.charlm
+
+// 表示できる ASCII 95 文字と改行。ほかのバイトは ? とみなす。
+priv const CHARS: u64 = 96
+priv const STEPS: u64 = 64
+priv const BATCH: u64 = 16
+priv const SIZE: autograd.LayerSize = autograd.LayerSize { hidden: 64, heads: 4, mlp: 128 }
+priv const ATTENTION: autograd.AttentionSize = autograd.AttentionSize { heads: 4, kv_heads: 2, head_dim: 16, rotary: 16, theta: 10000.0 }
+
+priv fn char_id(b: u8) -> u64 { if b == 10 { 95u64 } else if b >= 32 && b < 127 { (b - 32).to_u64() } else { 31 } }
+
+priv fn char_of(id: u64) -> u8 { if id == 95 { 10u8 } else { (id + 32).to_u8() } }
+
+@derive(Copy, Eq, Show)
+priv enum Kind { DeltaNet, Softmax }
+
+priv struct Model { params: Vec<blood_libs.ml.Param>, kinds: Vec<Kind> }
+
+priv fn Kind.params(k: Kind) -> Vec<(str, u64, u64)> {
+    if k == .DeltaNet { autograd.layer_params(SIZE) } else { autograd.attention_params(SIZE, ATTENTION) }
+}
+
+priv fn Model.new(seed: u64, kinds: [Kind]) -> Model {
+    let r = rng.Pcg64.seeded(seed)
+    let params: Vec<blood_libs.ml.Param> = []
+    params.push(blood_libs.ml.random(mut r, "chars.weight", CHARS, SIZE.hidden, 1.0))
+    for i in 0..kinds.len() { blood_libs.ml.add_layer(mut params, mut r, "layers.$i.", kinds[i].params()) }
+    params.push(blood_libs.ml.random(mut r, "norm.weight", 1, SIZE.hidden, 0.0))
+    params.push(blood_libs.ml.random(mut r, "head.weight", CHARS, SIZE.hidden, 1.0 / SIZE.hidden.to_f64().sqrt()))
+    Model { params, kinds: kinds.to_vec() }
+}
+
+priv fn Model.scores(m: Model, mut t: autograd.Tape, ids: [u64], steps: u64) -> (Vec<autograd.Var>, autograd.Var) {
+    let p: Vec<autograd.Var> = []
+    for x in m.params { p.push(t.leaf(x.value)) }
+    let x = t.rows(p[0], ids)
+    let at = 1u64
+    for k in m.kinds {
+        let n = k.params().len()
+        x = if k == .DeltaNet { t.layer(SIZE, p[at..at + n], x, steps) } else { t.attention_layer(SIZE, ATTENTION, p[at..at + n], x, steps) }
+        at += n
+    }
+    let y = t.norm(SIZE, x, p[at])
+    let s = t.linear(y, p[at + 1])
+    (p, s)
+}
+
+/// 長さ STEPS の切れ端を BATCH 本。答えは 1 文字先。
+priv fn draw(mut r: rng.Pcg64, text: [u64]) -> (Vec<u64>, Vec<u64>) {
+    let ids: Vec<u64> = []
+    let next: Vec<u64> = []
+    for _ in 0..BATCH {
+        let from = rng.below(mut r, text.len() - STEPS)
+        for i in from..from + STEPS {
+            ids.push(text[i])
+            next.push(text[i + 1])
+        }
+    }
+    (ids, next)
+}
+
+priv fn Model.train(mut m: Model, text: [u64], steps: u64, seed: u64) {
+    let r = rng.Pcg64.seeded(seed + 1000)
+    let trainer = blood_libs.ml.Trainer.new(.Muon)
+    let t = autograd.Tape.new()
+    for _ in 0..steps {
+        let (ids, next) = draw(mut r, text)
+        t.clear()
+        let (p, s) = m.scores(mut t, ids, STEPS)
+        let loss = t.cross_entropy(s, next)
+        t.backward(loss)
+        trainer.step(mut m.params, t, p)
+    }
+}
+
+/// 学習に使わなかった文章での、1 文字あたりのビット数。
+priv fn Model.bits(m: Model, text: [u64]) -> f64 {
+    let r = rng.Pcg64.seeded(999999)
+    let t = autograd.Tape.new()
+    let sum = 0.0
+    for _ in 0..20u64 {
+        let (ids, next) = draw(mut r, text)
+        t.clear()
+        let (_, s) = m.scores(mut t, ids, STEPS)
+        let loss = t.cross_entropy(s, next)
+        sum += t.value(loss).data[0].to_f64()
+    }
+    sum / 20.0 / 0.6931471805599453
+}
+
+/// `start` に続く `count` 文字を、温度 0.6 でくじ引きして書く。
+priv fn Model.write(m: Model, start: str, count: u64, seed: u64) -> str {
+    let r = rng.Pcg64.seeded(seed)
+    let ids: Vec<u64> = []
+    for b in std.bytes.of_str(start) { ids.push(char_id(b)) }
+    let t = autograd.Tape.new()
+    for _ in 0..count {
+        let from = ids.len() - std.num.min(ids.len(), STEPS)
+        let seen = ids[from..]
+        t.clear()
+        let (_, s) = m.scores(mut t, seen, seen.len())
+        let row = t.value(s).data[(seen.len() - 1) * CHARS..seen.len() * CHARS]
+        let top = row[0]
+        for x in row { top = std.num.max(top, x) }
+        let total = 0.0
+        for x in row { total += ((x - top) / 0.6).to_f64().exp() }
+        let left = rng.unit(mut r) * total
+        let pick = 0u64
+        for j in 0..CHARS {
+            left -= ((row[j] - top) / 0.6).to_f64().exp()
+            if left < 0.0 { pick = j; break }
+        }
+        ids.push(pick)
+    }
+    let out = std.bytes.Bytes.new()
+    for id in ids { out.push_byte(char_of(id)) }
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn hundredths(x: f64) -> str {
+    let n = (x * 100.0 + 0.5).to_u64()
+    "${n / 100}.${n / 10 % 10}${n % 10}"
+}
+
+priv fn run(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let steps = 400u64
+    let seed = 1u64
+    let files: Vec<str> = []
+    let i = 0u64
+    while i < args.len() {
+        if (args[i] == "--steps" || args[i] == "--seed") && i + 1 < args.len() {
+            let n = std.num.parse_u64(args[i + 1])?
+            if args[i] == "--steps" { steps = n } else { seed = n }
+            i += 2
+        } else if args[i].starts_with("--") {
+            std.sys.Stdio.eprintln("just charlm [--steps 400] [--seed 1] [FILE...]")
+            return 2
+        } else {
+            files.push(args[i].clone())
+            i += 1
+        }
+    }
+    if files.is_empty() { files = ["docs/using-blood.md", "PERFORMANCE.md", "docs/blood-wasm-perf.md"] }
+    let text: Vec<u64> = []
+    let held: Vec<u64> = []
+    for path in files {
+        let bytes = std.sys.Fs.read(path)?
+        // どのファイルも、最後の 1 割を採点に残す。
+        for j in 0..bytes.len() { if j < bytes.len() / 10 * 9 { text.push(char_id(bytes[j])) } else { held.push(char_id(bytes[j])) } }
+    }
+    if held.len() <= STEPS {
+        std.sys.Stdio.eprintln("文章が短すぎます。合わせて ${STEPS * 10 + 10} バイトより多く必要です")
+        return 2
+    }
+    let plans: Vec<(str, Vec<Kind>)> = [
+        ("3 linear + 1 softmax", [.DeltaNet, .DeltaNet, .DeltaNet, .Softmax]),
+        ("4 linear", [.DeltaNet, .DeltaNet, .DeltaNet, .DeltaNet]),
+        ("4 softmax", [.Softmax, .Softmax, .Softmax, .Softmax]),
+    ]
+    let start = std.perf.now_ns()
+    let models = std.tasks.par_map(plans) { plan =>
+        let m = Model.new(seed, plan.1)
+        m.train(text, steps, seed)
+        (m.bits(held), m)
+    }
+    let ms = (std.perf.now_ns() - start) / 1000000
+    std.sys.Stdio.write_out("Predicts the next character, after ${text.len()} characters of text. $steps steps, seed $seed, three models at once in $ms ms\n\n")?
+    std.sys.Stdio.write_out("| Layers | Parameters | Bits per unseen character |\n| --- | ---: | ---: |\n")?
+    for i in 0..models.len() {
+        let size = 0u64
+        for p in models[i].1.params { size += p.value.data.len() }
+        std.sys.Stdio.write_out("| ${plans[i].0} | $size | ${hundredths(models[i].0)} |\n")?
+    }
+    std.sys.Stdio.write_out("\nWritten by the first model:\n\n${models[0].1.write("The ", 300, seed)}\n")?
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    provide { std.tasks.PoolTasks } { run(std.os.args())? }
+}

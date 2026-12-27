@@ -1,6 +1,6 @@
 # autograd
 
-Trains small models on the CPU: reverse-mode differentiation of FP32 matrices, a Gated DeltaNet layer, and the Muon and AdamW optimizers.
+Trains small models on the CPU: reverse-mode differentiation of FP32 matrices, the two kinds of layer of Qwen3.5 (Gated DeltaNet and softmax attention), and the Muon and AdamW optimizers.
 
 Written here, for [Blood](https://blood-lang.org/) 0.0.25. The products come from [`blas`](../blas).
 
@@ -35,7 +35,8 @@ assert (w.data[0] - 2.0).abs() < 0.01
 | --- | --- |
 | Operations | Products, sums, element products with repetition, SiLU, sigmoid, softplus, exp, RMS normalization, picking rows and columns, causal convolution, cross entropy |
 | `Tape.delta_rule` | Linear attention through a memory that forgets at a learned rate and replaces the value under a key |
-| `Tape.layer` | The Gated DeltaNet decoder layer of [Qwen3.5](https://huggingface.co/Qwen/Qwen3.5-0.8B), with the names of its checkpoints |
+| `Tape.attention`, `Tape.rope` | Softmax attention over the past, with shared key and value heads, and rotary positions |
+| `Tape.layer`, `Tape.attention_layer` | The Gated DeltaNet and the softmax decoder layers of [Qwen3.5](https://huggingface.co/Qwen/Qwen3.5-0.8B), with the names of its checkpoints |
 | Optimizers | [Muon](https://kellerjordan.github.io/posts/muon/) for the matrices inside a network, AdamW for the rest |
 
 ## Why the delta rule
@@ -53,9 +54,25 @@ Linear attention keeps a memory of fixed size instead of all past tokens. The pl
 
 Guessing gives 6.3%. The task is too short to need the decay, and too small to tell the optimizers apart. Training all four at once took 10 to 40 seconds on an Apple M3 Pro that was also doing other work.
 
+## Mixing both kinds of attention
+
+Qwen3.5 puts one softmax layer after every three Gated DeltaNet layers. `just charlm` trains such a stack of four layers to predict the next character of the documents of this repository (about 51,000 characters), next to stacks of only one kind. The table is for text that was not in the training, after 400 steps with Muon, as the mean of three seeds. Lower is better.
+
+| Layers | Parameters | Bits per character |
+| --- | ---: | ---: |
+| 3 linear + 1 softmax | 192,936 | 2.59 |
+| 4 linear | 198,304 | 2.61 |
+| 4 softmax | 176,832 | 2.55 |
+
+The three are about equally good here. Windows of 64 characters are too short to show what linear attention is for, a memory that does not grow with the text. The models are also still weak: counting which character follows the last two gives 2.89 bits, and the last three 2.42. The first model writes text like this:
+
+> The callers a stray all it the calls of the move the rare compilers and the program was 1.9 to 1.1.1 times as long.
+
+It takes 1 to 1.5 minutes on an Apple M3 Pro. `just charlm FILE...` learns from other files.
+
 ## Compared with PyTorch
 
-- The output of the layer and all of its gradients match `Qwen3_5DecoderLayer` of transformers 5.27.1 to within 1e-5 of the largest number in each.
+- The outputs of both kinds of layer and all of their gradients match `Qwen3_5DecoderLayer` of transformers 5.27.1 to within 1e-5 of the largest number in each.
 - Three steps of both optimizers match `torch.optim` 2.16.0 to within 1e-5. PyTorch rounds to bfloat16 inside Muon. This package uses FP32, and so does the reference it was compared with.
 - `just recall-check` loads weights trained in Blood into transformers. The scores differed by 1.2e-6 of the largest one, and all 256 answers were the same.
 
@@ -63,7 +80,7 @@ Guessing gives 6.3%. The task is too short to need the decay, and too small to t
 
 ## Limits
 
-Only matrices, FP32 and one thread per tape. `delta_rule` keeps the memory of every step for the way back, which takes `rows × columns² / heads × 8` bytes. There is no softmax attention yet, so the 3 to 1 mix of layers in Qwen3.5 cannot be built with this alone.
+Only matrices, FP32 and one thread per tape. `delta_rule` keeps the memory of every step for the way back, which takes `rows × columns² / heads × 8` bytes. Attention keeps no keys and values between calls, so writing text runs the whole window again for each character.
 
 ## Licence
 

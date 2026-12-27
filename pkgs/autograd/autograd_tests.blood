@@ -12,26 +12,51 @@ priv fn gap(got: [f32], want: [f32]) -> f32 {
     far / top
 }
 
-test "a layer and its gradients equal those of Qwen3.5 in transformers" {
-    provide { std.sys.SystemFs } {
-        let bytes = std.sys.Fs.read("pkgs/autograd/testdata/layer.safetensors")?
-        let file = safetensors.parse(bytes)?
-        let size = LayerSize { hidden: 16, heads: 2, mlp: 24 }
-        let t = Tape.new()
-        let x = t.leaf(Tensor.new(12, 16, file.find("x")?.to_f32(bytes)?))
-        let p: Vec<Var> = []
-        for (name, rows, cols) in layer_params(size) { p.push(t.leaf(Tensor.new(rows, cols, file.find(name)?.to_f32(bytes)?))) }
-        let y = t.layer(size, p, x, 6)
-        assert gap(t.value(y).data, file.find("y")?.to_f32(bytes)?) < 0.00001
-        t.pull(y, file.find("pull")?.to_f32(bytes)?)
-        assert gap(t.grad(x), file.find("grad.x")?.to_f32(bytes)?) < 0.00001
-        let i = 0u64
-        for (name, _, _) in layer_params(size) {
-            let far = gap(t.grad(p[i]), file.find("grad.$name")?.to_f32(bytes)?)
-            std.r#test.assert_eq(name, far < 0.00001, true)
-            i += 1
-        }
+/// Runs a layer on the weights of a file from tests/autograd/fixtures.py, and compares what comes out and all gradients.
+priv fn check_layer(path: str, names: [(str, u64, u64)], f: |mut Tape, [Var], Var| -> Var) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, safetensors.Error } {
+    let bytes = std.sys.Fs.read(path)?
+    let file = safetensors.parse(bytes)?
+    let t = Tape.new()
+    let x = t.leaf(Tensor.new(12, 16, file.find("x")?.to_f32(bytes)?))
+    let p: Vec<Var> = []
+    for (name, rows, cols) in names { p.push(t.leaf(Tensor.new(rows, cols, file.find(name)?.to_f32(bytes)?))) }
+    let y = f(mut t, p, x)
+    assert gap(t.value(y).data, file.find("y")?.to_f32(bytes)?) < 0.00001
+    t.pull(y, file.find("pull")?.to_f32(bytes)?)
+    assert gap(t.grad(x), file.find("grad.x")?.to_f32(bytes)?) < 0.00001
+    for i in 0..names.len() {
+        let far = gap(t.grad(p[i]), file.find("grad.${names[i].0}")?.to_f32(bytes)?)
+        std.r#test.assert_eq(names[i].0, far < 0.00001, true)
     }
+}
+
+priv const SMALL: LayerSize = LayerSize { hidden: 16, heads: 2, mlp: 24 }
+
+test "a Gated DeltaNet layer and its gradients equal those of Qwen3.5 in transformers" {
+    provide { std.sys.SystemFs } {
+        check_layer("pkgs/autograd/testdata/layer.safetensors", layer_params(SMALL)) { mut t, p, x => t.layer(SMALL, p, x, 6) }?
+    }
+}
+
+test "an attention layer and its gradients equal those of Qwen3.5 in transformers" {
+    provide { std.sys.SystemFs } {
+        let a = AttentionSize { heads: 4, kv_heads: 2, head_dim: 16, rotary: 4 }
+        check_layer("pkgs/autograd/testdata/attention.safetensors", attention_params(SMALL, a)) { mut t, p, x => t.attention_layer(SMALL, a, p, x, 6) }?
+    }
+}
+
+test "attention does not see later steps or other sequences" {
+    let x = Tensor.filled(6, 4, 0.0)
+    for i in 0..x.data.len() { x.data[i] = std.f32.sin(i.to_f32()) }
+    let t = Tape.new()
+    let a = t.leaf(x)
+    let before = t.attention(a, a, a, 2, 2, 3)
+    for j in 0..4u64 { x.data[2 * 4 + j] = 9.0 }
+    let b = t.leaf(x)
+    let after = t.attention(b, b, b, 2, 2, 3)
+    let (old, new) = (t.value(before).data[..], t.value(after).data[..])
+    assert old[0..8] == new[0..8] && old[12..24] == new[12..24]
+    assert old[8..12] != new[8..12]
 }
 
 test "optimizers take the same three steps as PyTorch" {

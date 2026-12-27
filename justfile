@@ -59,6 +59,10 @@ recall-check:
     just recall --save dist/recall.safetensors
     python3 tests/autograd/check.py dist/recall.safetensors
 
+# 線形注意 3 層と softmax 1 層を混ぜたモデルに、文章の次の 1 文字を学習させる
+charlm *args:
+    blood run --release blood_libs.charlm.main -- "$@"
+
 autograd-test:
     blood test pkgs/autograd pkgs/safetensors --engine native
 
