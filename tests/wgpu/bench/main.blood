@@ -1,0 +1,66 @@
+/// 同じ2画像を交互に描く。各フレームで完了を待ち、CPU 側と待ち時間を分ける。
+namespace wgpu_bench
+
+struct Times { draws: u32 = 0, cpu: Vec<u64>, wait: Vec<u64>, total: Vec<u64> }
+
+fn Times.new() -> Times { Times { cpu: [], wait: [], total: [] } }
+
+fn median(mut samples: Vec<u64>) -> u64 {
+    samples.sort()
+    let mid = samples.len() / 2
+    (samples[mid - 1] + samples[mid]) / 2000
+}
+
+fn report(label: str, mut t: Times) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let cpu = median(mut t.cpu)
+    let wait = median(mut t.wait)
+    let total = median(mut t.total)
+    std.sys.Stdio.write_out("$label ${t.draws} $cpu $wait $total\n")?
+}
+
+pub fn main() needs { std.sys.Stdio } fails { wgpu_render.NoGpu, std.sys.IoError } {
+    provide { wgpu.Setup, wgpu.Frame } {
+        let r = wgpu_render.Renderer.offscreen()?
+        defer r.close()
+        let out = r.make_offscreen(1920, 1080)?
+        defer out.close()
+        std.sys.Stdio.eprintln("${r.info.name} (${r.info.backend}), 100 frames per mode, medians in us")
+        let a = r.add(raster2d.Image.new(2, 2, raster2d.WHITE))?
+        let b = r.add(raster2d.Image.new(2, 2, raster2d.Color.hex(0x10c0ff)))?
+        let sources = [raster2d.Source.whole(a), raster2d.Source.whole(b)]
+        let c = raster2d.Canvas.new()
+        let results = [Times.new(), Times.new()]
+        let reference: Vec<u32> = []
+        for round in 0..4u32 {
+            for turn in 0..2u32 {
+                let mode = (round + turn) % 2
+                r.set_auto_atlas(mode == 1)
+                for frame in 0..30u32 {
+                    let start = std.perf.now_ns()
+                    c.begin(1920, 1080, raster2d.BLACK)
+                    for i in 0..10000u32 {
+                        c.sprite(sources[i % 2], (i % 256).to_f32() * 2.0, (i / 256).to_f32() * 2.0, 2.0, 2.0, raster2d.WHITE)
+                    }
+                    r.render(c, out.screen)?
+                    let sent = std.perf.now_ns()
+                    r.wait()
+                    let done = std.perf.now_ns()
+                    if frame >= 5 {
+                        results[mode].cpu.push(sent - start)
+                        results[mode].wait.push(done - sent)
+                        results[mode].total.push(done - start)
+                    }
+                }
+                results[mode].draws = r.stats.draws
+                assert r.stats.draws == (if mode == 0 { 10000 } else { 1 })
+                let check = out.read(r)?
+                if round == 0 && turn == 0 { reference = check.pixels.clone() }
+                assert check.pixels == reference
+            }
+        }
+        assert wgpu.Setup.error_count() == 0
+        std.sys.Stdio.write_out("mode draws build_to_submit_us wait_us total_us\n")?
+        report("separate", mut results[0])?
+        report("auto_atlas", mut results[1])?
+    }
+}

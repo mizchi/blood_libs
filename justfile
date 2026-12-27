@@ -53,6 +53,9 @@ wgpu-test:
 wgpu-window-test:
     bash tests/wgpu/run.sh window
 
+wgpu-bench:
+    bash tests/wgpu/run.sh bench
+
 wgpu-demo:
     bash tests/wgpu/run.sh demo
 

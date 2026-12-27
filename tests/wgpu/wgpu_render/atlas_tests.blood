@@ -1,0 +1,190 @@
+namespace wgpu_render
+
+test "ten thousand alternating sprites retain painter's order and shared canvas data" {
+    provide { wgpu.Setup, wgpu.Frame } {
+        let r = Renderer.offscreen()?
+        defer r.close()
+        let out = r.make_offscreen(200, 200)?
+        defer out.close()
+        let a = raster2d.Source.whole(r.add(raster2d.Image.new(2, 2, raster2d.Color.rgba(235, 45, 10, 160)))?)
+        let b = raster2d.Source.whole(r.add(raster2d.Image.new(2, 2, raster2d.Color.rgba(23, 89, 255, 192)))?)
+        let c = raster2d.Canvas.new()
+        c.begin(200, 200, raster2d.BLACK)
+        for i in 0..10000u32 {
+            c.sprite(if i % 2 == 0 { a } else { b }, (i % 100).to_f32() * 2.0, (i / 100).to_f32() * 2.0, 3.0, 3.0, raster2d.WHITE)
+        }
+        assert c.batches.len() == 10000
+        let words = c.words.clone()
+        let batches = c.batches.clone()
+        r.set_auto_atlas(false)
+        r.render(c, out.screen)?
+        let before = out.read(r)?
+        assert r.stats.draws == 10000 && r.atlas.page is .None
+        r.set_auto_atlas(true)
+        for _ in 0..2 {
+            r.render(c, out.screen)?
+            assert r.stats == Stats { passes: 1, draws: 1, vertices: 40000 }
+            assert out.read(r)?.pixels == before.pixels
+            assert c.words == words && c.batches == batches
+        }
+        assert r.atlas.pending.is_empty()
+        assert wgpu.Setup.error_count() == 0
+    }
+}
+
+test "atlas coordinates clamp to the source image for both filters and reversed UVs" {
+    provide { wgpu.Setup, wgpu.Frame } {
+        let r = Renderer.offscreen()?
+        defer r.close()
+        let out = r.make_offscreen(96, 64)?
+        defer out.close()
+        let pixels = [0xff0000ffu32, 0xff00ff00, 0xffff0000, 0xff00ffff]
+        let nearest = r.add(raster2d.Image { width: 2, height: 2, pixels: pixels.to_vec() })?
+        let smooth = r.add(raster2d.Image { width: 2, height: 2, pixels: pixels.to_vec(), smooth: true })?
+        let c = raster2d.Canvas.new()
+        c.begin(96, 64, raster2d.BLACK)
+        for i in 0..4u32 {
+            let source = raster2d.Source { image: if i % 2 == 0 { nearest } else { smooth }, u0: 1.5, v0: -0.5, u1: -0.5, v1: 1.5 }
+            c.sprite(source, i.to_f32() * 24.0, 0.0, 24.0, 24.0, raster2d.WHITE)
+        }
+        c.sprite_with(raster2d.Source.whole(nearest), raster2d.Affine.placed(20.0, 45.0, 0.7), 21.0, 16.0, raster2d.WHITE)
+        c.sprite(raster2d.Source { image: smooth, u0: 0.25, v0: 0.25, u1: 0.75, v1: 0.75 }, 56.0, 30.0, 32.0, 32.0, raster2d.WHITE)
+        r.set_auto_atlas(false)
+        r.render(c, out.screen)?
+        let before = out.read(r)?
+        r.set_auto_atlas(true)
+        r.render(c, out.screen)?
+        assert r.stats.draws == 1
+        let after = out.read(r)?
+        assert gap(before, after).most <= 1
+        assert after.pixels[0] == pixels[1] && after.pixels[47] == pixels[0]
+        assert wgpu.Setup.error_count() == 0
+    }
+}
+
+test "the atlas respects target, blend, clip, triangles and standalone image boundaries" {
+    provide { wgpu.Setup, wgpu.Frame } {
+        let r = Renderer.offscreen()?
+        defer r.close()
+        let out = r.make_offscreen(64, 64)?
+        defer out.close()
+        let a = raster2d.Source.whole(r.add(raster2d.Image.new(1, 1, raster2d.Color.hex(0xff1122)))?)
+        let b = raster2d.Source.whole(r.add(raster2d.Image.new(1, 1, raster2d.Color.hex(0x44ff33)))?)
+        let large = raster2d.Source.whole(r.add(raster2d.Image.new(MAX_SIDE + 1, 1, raster2d.WHITE))?)
+        let target = r.add_target(64, 64)?
+        let c = raster2d.Canvas.new()
+        c.begin(64, 64, raster2d.BLACK)
+        c.draw_to(target, 64, 64)
+        c.sprite(a, 0.0, 0.0, 64.0, 64.0, raster2d.WHITE)
+        c.sprite(b, 2.0, 2.0, 6.0, 6.0, raster2d.WHITE)
+        c.draw_to(raster2d.SCREEN, 64, 64)
+        c.sprite(a, 0.0, 0.0, 8.0, 8.0, raster2d.WHITE)
+        c.sprite(b, 8.0, 0.0, 8.0, 8.0, raster2d.WHITE)
+        c.sprite(raster2d.Source.whole(target), 24.0, 24.0, 40.0, 40.0, raster2d.WHITE)
+        c.sprite(a, 16.0, 0.0, 8.0, 8.0, raster2d.WHITE)
+        c.sprite(b, 24.0, 0.0, 8.0, 8.0, raster2d.WHITE)
+        c.triangles(a.image, [0.0, 9.0, 0.0, 0.0, 10.0, 9.0, 1.0, 0.0, 10.0, 19.0, 1.0, 1.0], [0, 1, 2], raster2d.WHITE)
+        c.sprite(large, 32.0, 0.0, 8.0, 8.0, raster2d.WHITE)
+        c.sprite(a, 40.0, 0.0, 8.0, 8.0, raster2d.WHITE)
+        c.set_clip(raster2d.Clip { x: 48, y: 0, width: 16, height: 8 })
+        c.sprite(b, 46.0, 0.0, 10.0, 8.0, raster2d.WHITE)
+        c.set_blend(raster2d.ADD)
+        c.sprite(a, 50.0, 0.0, 14.0, 8.0, raster2d.WHITE)
+        c.sprite(b, 60.0, 0.0, 4.0, 8.0, raster2d.WHITE)
+        r.set_auto_atlas(false)
+        r.render(c, out.screen)?
+        let before = out.read(r)?
+        r.set_auto_atlas(true)
+        r.render(c, out.screen)?
+        assert r.stats.draws == 9 && r.stats.passes == 2
+        assert out.read(r)?.pixels == before.pixels
+        assert wgpu.Setup.error_count() == 0
+    }
+}
+
+test "dirty subregions update both copies, including while batching is disabled" {
+    provide { wgpu.Setup, wgpu.Frame } {
+        let r = Renderer.offscreen()?
+        defer r.close()
+        let out = r.make_offscreen(32, 16)?
+        defer out.close()
+        let a = raster2d.Source.whole(r.add(raster2d.Image.new(2, 2, raster2d.WHITE))?)
+        let manual = raster2d.Atlas.new(2, 8, 8)
+        let _ = manual.add(raster2d.Image.new(3, 3, raster2d.BLACK))
+        assert r.add(manual.page)? == manual.id
+        manual.dirty = raster2d.CLEAN
+        let c = raster2d.Canvas.new()
+        c.begin(32, 16, raster2d.BLACK)
+        c.sprite(a, 0.0, 0.0, 16.0, 16.0, raster2d.WHITE)
+        c.sprite(raster2d.Source.whole(manual.id), 16.0, 0.0, 16.0, 16.0, raster2d.WHITE)
+        r.render(c, out.screen)?
+        assert r.stats.draws == 1
+        let original = out.read(r)?
+        let _ = manual.add(raster2d.Image.new(3, 3, raster2d.Color.hex(0x00ccff)))
+        assert manual.dirty.x0 > 0 || manual.dirty.y0 > 0
+        r.set_auto_atlas(false)
+        r.sync(mut manual)?
+        r.render(c, out.screen)?
+        let updated = out.read(r)?
+        assert updated.pixels != original.pixels
+        r.set_auto_atlas(true)
+        r.render(c, out.screen)?
+        assert out.read(r)?.pixels == updated.pixels
+        assert wgpu.Setup.error_count() == 0
+    }
+}
+
+test "a full page falls back to single images and still batches its residents" {
+    provide { wgpu.Setup, wgpu.Frame } {
+        let r = Renderer.offscreen()?
+        defer r.close()
+        let out = r.make_offscreen(80, 8)?
+        defer out.close()
+        let c = raster2d.Canvas.new()
+        c.begin(80, 8, raster2d.BLACK)
+        for i in 0..18u32 {
+            let id = r.add(raster2d.Image.new(256, 256, raster2d.Color.hex(0x101010 * (i % 15 + 1))))?
+            c.sprite(raster2d.Source.whole(id), i.to_f32() * 4.0, 0.0, 4.0, 8.0, raster2d.WHITE)
+        }
+        for i in 0..2u32 {
+            c.sprite(raster2d.Source.whole(1 + i), 72.0 + i.to_f32() * 4.0, 0.0, 4.0, 8.0, raster2d.WHITE)
+        }
+        r.set_auto_atlas(false)
+        r.render(c, out.screen)?
+        let before = out.read(r)?
+        r.set_auto_atlas(true)
+        for _ in 0..2 {
+            r.render(c, out.screen)?
+            assert r.stats.draws == 4
+            assert out.read(r)?.pixels == before.pixels
+        }
+        assert wgpu.Setup.error_count() == 0
+    }
+}
+
+test "discarded encoder retries its copies and single-image frames skip the page" {
+    provide { wgpu.Setup, wgpu.Frame } {
+        let r = Renderer.offscreen()?
+        defer r.close()
+        let out = r.make_offscreen(32, 16)?
+        defer out.close()
+        let a = raster2d.Source.whole(r.add(raster2d.Image.new(2, 2, raster2d.WHITE))?)
+        let b = raster2d.Source.whole(r.add(raster2d.Image.new(3, 3, raster2d.Color.hex(0x33cc00)))?)
+        let c = raster2d.Canvas.new()
+        c.begin(32, 16, raster2d.BLACK)
+        c.sprite(a, 0.0, 0.0, 16.0, 16.0, raster2d.WHITE)
+        r.render(c, out.screen)?
+        assert r.atlas.page is .None
+        c.sprite(b, 16.0, 0.0, 16.0, 16.0, raster2d.WHITE)
+        let encoder = wgpu.Frame.encoder(r.device, .None)
+        assert r.prepare_atlas(encoder, c)? == 12
+        wgpu.Frame.release_encoder(encoder)
+        assert r.atlas.pending.len() == 2
+        r.render(c, out.screen)?
+        let frame = out.read(r)?
+        assert frame.pixels[0] == raster2d.WHITE.bits
+        assert frame.pixels[16] == raster2d.Color.hex(0x33cc00).bits
+        assert r.atlas.pending.is_empty() && r.stats.draws == 1
+        assert wgpu.Setup.error_count() == 0
+    }
+}

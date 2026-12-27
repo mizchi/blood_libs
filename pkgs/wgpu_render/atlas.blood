@@ -1,0 +1,144 @@
+/// 画像の切り替えだけで分かれた四角形を、描画順のまま1回で描く。
+namespace wgpu_render
+
+// ページは必要になるまで作らず、1枚（4 MiB）まで。入り切らない画像は元のまま描く。
+const PAGE_SIZE: u32 = 1024
+const MAX_SIDE: u32 = 256
+// 元の画像番号を検証してから使う、内部の描画列だけの番号。
+const ATLAS: u32 = 0xffff_ffff
+
+@derive(Copy)
+struct Region { xy: u32, wh: u32 }
+
+@derive(Copy)
+enum Placement { Unplaced, Separate, Packed(Region) }
+
+struct AutoAtlas {
+    free: maxrects.MaxRects
+    page: Option<Loaded> = .None
+    pending: Vec<u32>
+    batches: Vec<raster2d.Batch>
+    // 頂点本体の UV は変更しない。対応する矩形を別のバッファに並べる。
+    regions: Vec<u32>
+    stream: Option<Stream> = .None
+}
+
+fn AutoAtlas.new() -> AutoAtlas {
+    AutoAtlas {
+        free: maxrects.MaxRects.new(PAGE_SIZE.to_i32(), PAGE_SIZE.to_i32())
+        pending: [], batches: [], regions: []
+    }
+}
+
+fn AutoAtlas.close(a: AutoAtlas) needs { wgpu.Setup } {
+    if a.page is .Some(p) { release(p) }
+    if a.stream is .Some(s) { wgpu.Setup.release_buffer(s.buffer) }
+}
+
+/// 以後の描画で自動アトラスを使うかどうか。既存の画像番号には影響しない。
+pub fn Renderer.set_auto_atlas(mut r: Renderer, enabled: bool) { r.auto_atlas = enabled }
+
+fn AutoAtlas.place(mut a: AutoAtlas, mut image: Loaded, id: u32) -> Option<Region> {
+    match image.placement {
+        .Packed(slot) => .Some(slot)
+        .Separate => .None
+        .Unplaced => {
+            let .Some((x, y)) = a.free.insert(image.width.to_i32(), image.height.to_i32()) else {
+                image.placement = .Separate
+                return .None
+            }
+            // Uint16x4 の幅の最上位ビットだけ、線形補間の印に使う。
+            let wh = image.width | (image.height << 16) | if image.smooth { 0x8000 } else { 0 }
+            let slot = Region { xy: x.to_u32() | (y.to_u32() << 16), wh: wh }
+            image.placement = .Packed(slot)
+            a.pending.push(id);
+            .Some(slot)
+        }
+    }
+}
+
+@inline(always)
+fn compatible(b: raster2d.Batch, next: raster2d.Batch) -> bool {
+    b.quads && next.quads && b.target == next.target && b.blend == next.blend && b.clip == next.clip &&
+        b.first + b.count / 6 * 4 == next.first
+}
+
+@inline(always)
+fn AutoAtlas.write(mut a: AutoAtlas, b: raster2d.Batch, slot: Region) {
+    let start = b.first.to_u64() * 2
+    let end = start + b.count.to_u64() / 6 * 8
+    let words = a.regions.slice_mut(start, end)
+    for i in 0..words.len() / 2 {
+        words[i * 2] = slot.xy
+        words[i * 2 + 1] = slot.wh
+    }
+}
+
+/// まとめられる区間だけを置き換える。1つもないときは元の列をそのまま使う。
+fn AutoAtlas.combine(mut a: AutoAtlas, mut images: Vec<Loaded>, c: raster2d.Canvas) -> u32 {
+    let most = 0u32
+    let copied = 0u64
+    let i = 0u64
+    while i + 1 < c.batches.len() {
+        let b = c.batches[i]
+        let next = c.batches[i + 1]
+        if !compatible(b, next) || images[b.image].placement is .Separate || images[next.image].placement is .Separate {
+            i += 1
+            continue
+        }
+        let .Some(first) = a.place(mut images[b.image], b.image) else { i += 1; continue }
+        let .Some(second) = a.place(mut images[next.image], next.image) else { i += 1; continue }
+        if a.regions.len() < c.vertex_count() * 2 {
+            let capacity = if a.regions.len() > c.vertex_count() { a.regions.len() * 2 } else { c.vertex_count() * 2 }
+            a.regions = Vec.filled(capacity, 0u32)
+        }
+        for before in c.batches[copied..i] { a.batches.push(before) }
+        a.write(b, first)
+        a.write(next, second)
+        let count = b.count + next.count
+        i += 2
+        while i < c.batches.len() && compatible(c.batches[i - 1], c.batches[i]) {
+            let more = c.batches[i]
+            let .Some(slot) = a.place(mut images[more.image], more.image) else { break }
+            a.write(more, slot)
+            count += more.count
+            i += 1
+        }
+        a.batches.push(raster2d.Batch { image: ATLAS, count: count, ..b })
+        if count > most { most = count }
+        copied = i
+    }
+    if copied > 0 { for after in c.batches[copied..] { a.batches.push(after) } }
+    most
+}
+
+fn texel(texture: wgpu.Texture, xy: u32) -> wgpu.TexelCopyTexture {
+    wgpu.TexelCopyTexture {
+        texture: texture, mip_level: 0, origin: wgpu.Origin3D { x: xy & 0xffff, y: xy >> 16, z: 0 }, aspect: 1
+    }
+}
+
+/// 先に同じエンコーダで画像をコピーする。フレームが途中で失敗したら次のフレームでやり直す。
+fn Renderer.prepare_atlas(mut r: Renderer, encoder: wgpu.CommandEncoder, c: raster2d.Canvas) -> u32 needs { wgpu.Setup, wgpu.Frame } fails { NoGpu } {
+    r.atlas.batches.clear()
+    if !r.auto_atlas || c.batches.len() < 2 || r.info.limits.max_texture_2d < PAGE_SIZE { return 0 }
+    let most = r.atlas.combine(mut r.images, c)
+    if most == 0 { return 0 }
+    if r.atlas.page is .None {
+        r.atlas.page = .Some(load(r.device, r.groups, r.smooth_sampler, PAGE_SIZE, PAGE_SIZE, false)?)
+    }
+    let .Some(page) = r.atlas.page else { fail NoGpu { what: "atlas page" } }
+    for id in r.atlas.pending {
+        let src = r.images[id]
+        let .Packed(rect) = src.placement else { fail NoGpu { what: "atlas slot" } }
+        wgpu.Frame.copy_texture(encoder, texel(src.texture, 0), texel(page.texture, rect.xy),
+            wgpu.Extent3D { width: src.width, height: src.height, layers: 1 })
+    }
+    let words = c.vertex_count() * 2
+    let bytes = words * 4
+    let s = r.atlas.stream ?? stream(r.device, wgpu.BUFFER_VERTEX, bytes)?
+    s.reserve(r.device, wgpu.BUFFER_VERTEX, bytes, r.info.limits.max_buffer_size)?
+    r.atlas.stream = .Some(s)
+    wgpu.Frame.write_u32(r.queue, s.buffer, 0, r.atlas.regions[0..words], std.ffi.CSize.from_u64(bytes))
+    most
+}

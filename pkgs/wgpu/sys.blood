@@ -116,6 +116,8 @@ pub const FILTER_LINEAR: u32 = 2
 pub const VERTICES_NONE: u32 = 0
 pub const VERTICES_F32: u32 = 1
 pub const VERTICES_PACKED: u32 = 2
+/// PACKED のほかに、スロット 1 にアトラス内の矩形（Uint16x4）を渡す。
+pub const VERTICES_ATLAS: u32 = 3
 
 /// 3Dで描くものの種類。`shim.c` と同じ数字。
 pub const DRAW_MESH: u32 = 0
@@ -184,6 +186,7 @@ pub extern service Frame {
     fn draw_indexed(pass: RenderPass, indices: u32, instances: u32, first: u32, base: i32, first_instance: u32) = "wgpuRenderPassEncoderDrawIndexed"
     fn end_pass(pass: RenderPass) = "wgpuRenderPassEncoderEnd"
     fn release_pass(pass: RenderPass) = "wgpuRenderPassEncoderRelease"
+    fn copy_texture(encoder: CommandEncoder, from: TexelCopyTexture, to: TexelCopyTexture, size: Extent3D) = "wgpuCommandEncoderCopyTextureToTexture"
     fn copy_texture_to_buffer(encoder: CommandEncoder, from: TexelCopyTexture, to: TexelCopyBuffer, size: Extent3D) = "wgpuCommandEncoderCopyTextureToBuffer"
     fn finish(encoder: CommandEncoder, desc: Option<std.ffi.Ptr<u8>>) -> CommandBuffer = "wgpuCommandEncoderFinish"
     fn release_encoder(encoder: CommandEncoder) = "wgpuCommandEncoderRelease"

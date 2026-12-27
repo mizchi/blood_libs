@@ -160,7 +160,7 @@ WGPUBindGroup kw_texture_group(WGPUDevice device, WGPUBindGroupLayout layout,
 }
 
 /// 頂点の並び。Blood 側の `VertexLayout` と同じ数字。
-enum { VERTICES_NONE = 0, VERTICES_F32 = 1, VERTICES_PACKED = 2 };
+enum { VERTICES_NONE = 0, VERTICES_F32 = 1, VERTICES_PACKED = 2, VERTICES_ATLAS = 3 };
 
 /// `blend` は {色: 演算, 元, 先, アルファ: 演算, 元, 先} の6個。NULL なら混ぜない。
 WGPURenderPipeline kw_pipeline(WGPUDevice device, WGPUPipelineLayout layout,
@@ -179,11 +179,16 @@ WGPURenderPipeline kw_pipeline(WGPUDevice device, WGPUPipelineLayout layout,
         {.format = WGPUVertexFormat_Float32x2, .offset = 8, .shaderLocation = 1},
         {.format = WGPUVertexFormat_Unorm8x4, .offset = 16, .shaderLocation = 2},
     };
-    WGPUVertexBufferLayout buffer = {
-        .stepMode = WGPUVertexStepMode_Vertex,
-        .arrayStride = vertices == VERTICES_PACKED ? 20 : 32,
-        .attributeCount = 3,
-        .attributes = vertices == VERTICES_PACKED ? packed_attributes : f32_attributes,
+    // 既存の頂点は書き換えず、アトラスにまとめるときだけ矩形を別の列で渡す。
+    static const WGPUVertexAttribute region = {
+        .format = WGPUVertexFormat_Uint16x4, .offset = 0, .shaderLocation = 3,
+    };
+    int packed = vertices == VERTICES_PACKED || vertices == VERTICES_ATLAS;
+    WGPUVertexBufferLayout buffers[2] = {
+        {.stepMode = WGPUVertexStepMode_Vertex, .arrayStride = packed ? 20 : 32,
+         .attributeCount = 3, .attributes = packed ? packed_attributes : f32_attributes},
+        {.stepMode = WGPUVertexStepMode_Vertex, .arrayStride = 8,
+         .attributeCount = 1, .attributes = &region},
     };
     WGPUBlendState state;
     if (blend) {
@@ -201,7 +206,8 @@ WGPURenderPipeline kw_pipeline(WGPUDevice device, WGPUPipelineLayout layout,
     return wgpuDeviceCreateRenderPipeline(device, &(WGPURenderPipelineDescriptor){
         .layout = layout,
         .vertex = {.module = shader, .entryPoint = {vs, WGPU_STRLEN},
-                   .bufferCount = vertices == VERTICES_NONE ? 0 : 1, .buffers = &buffer},
+                   .bufferCount = vertices == VERTICES_NONE ? 0 : (vertices == VERTICES_ATLAS ? 2 : 1),
+                   .buffers = buffers},
         .primitive = {.topology = WGPUPrimitiveTopology_TriangleList},
         .multisample = {.count = 1, .mask = 0xFFFFFFFF},
         .fragment = &fragment,

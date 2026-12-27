@@ -58,7 +58,7 @@ The libraries I reach for out of habit, as far as they seemed to suit Blood.
 | [`scene3d`](pkgs/scene3d) | Procedural meshes, skeletal animation, inverse kinematics, particles and scene culling | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/kagura) |
 | [`game_audio`](pkgs/game_audio) | WAV decoding, stereo mixing, resampling, effects, crossfades and spatial audio | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/kagura) |
 | [`wgpu`](pkgs/wgpu) | Native WebGPU bindings, adapter selection and device limits | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/wgpu) |
-| [`wgpu_render`](pkgs/wgpu_render) | 2D batches, 3D scenes, shadows, skinning, MSAA and image readback | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/native) |
+| [`wgpu_render`](pkgs/wgpu_render) | Automatic sprite atlases, 3D scenes, shadows, skinning, MSAA and image readback | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/native) |
 | [`wgpu_glfw`](pkgs/wgpu_glfw) | X11 window, input and presentation for the GPU renderer | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/native) |
 
 ### Kagura
@@ -71,6 +71,7 @@ The native renderer reuses `raster2d.Canvas` and `scene3d.Stage`. Native tests r
 just wgpu-test          # offscreen Vulkan tests, including comparison with CPU rendering
 just wgpu-window-test   # GLFW and X11, with Xvfb when DISPLAY is unset
 just wgpu-demo          # write dist/wgpu/beacon.png without opening a window
+just wgpu-bench         # compare 10,000 alternating sprites with automatic batching off and on
 ```
 
 ### Ported from MoonBit

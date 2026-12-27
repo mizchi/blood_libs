@@ -7,8 +7,9 @@ packages=(game_loop maxrects raster2d geom3d scene3d wgpu wgpu_render)
 case ${1:-} in
     headless) tests=(wgpu wgpu_render) ;;
     window)   tests=(wgpu_glfw); packages+=(wgpu_glfw) ;;
+    bench)    tests=() ;;
     demo)     tests=(); packages+=(png) ;;
-    *) echo "usage: $0 headless|window|demo" >&2; exit 2 ;;
+    *) echo "usage: $0 headless|window|demo|bench" >&2; exit 2 ;;
 esac
 bash tools/setup-wgpu.sh
 tmp=$(mktemp -d)
@@ -22,7 +23,12 @@ done
 for pkg in "${tests[@]}"; do
     cp tests/wgpu/"$pkg"/*.blood "$tmp/pkgs/$pkg/"
 done
-if [[ $1 == demo ]]; then
+if [[ $1 == bench ]]; then
+    cp -R tests/wgpu/bench "$tmp/pkgs/wgpu_bench"
+    cd "$tmp"
+    blood build wgpu_bench.main -o "$tmp/bench" --opt 3
+    "$tmp/bench"
+elif [[ $1 == demo ]]; then
     mkdir "$tmp/pkgs/wgpu_demo"
     cp tests/wgpu/{package,demo}.blood "$tmp/pkgs/wgpu_demo/"
     cd "$tmp"

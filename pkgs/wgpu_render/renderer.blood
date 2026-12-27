@@ -1,7 +1,6 @@
 /// `raster2d.Canvas` を wgpu で描く（`platform_native/gfx_wgpu_native` の2Dの部分）。
 ///
-/// `Canvas` の頂点はそのまま GPU の並びなので、1フレームの仕事は「頂点を1回で送る、
-/// まとまりごとに描画を1回呼ぶ」だけになる。
+/// `Canvas` の頂点をそのまま1回で送り、自動アトラスを使うフレームだけ矩形の列も送る。
 namespace wgpu_render
 
 const SHADER: str = """
@@ -18,16 +17,40 @@ struct Out {
 @fragment fn fs_main(in: Out) -> @location(0) vec4f {
   return textureSample(tex, smp, in.uv) * in.color;
 }
+
+struct AtlasOut {
+  @builtin(position) position: vec4f,
+  @location(0) uv: vec2f,
+  @location(1) color: vec4f,
+  @location(2) @interpolate(flat) rect: vec4u,
+}
+@vertex fn vs_atlas(@location(0) position: vec2f, @location(1) uv: vec2f,
+                     @location(2) color: vec4f, @location(3) rect: vec4u) -> AtlasOut {
+  return AtlasOut(vec4f(position, 0.0, 1.0), uv, color, rect);
+}
+@fragment fn fs_atlas(in: AtlasOut) -> @location(0) vec4f {
+  // 元画像の座標で端を処理し、隣の領域を読まない。UV は範囲外でもよい。
+  let size = vec2f(f32(in.rect.z & 0x7fffu), f32(in.rect.w));
+  let p = clamp(in.uv * size, vec2f(0.5), size - 0.5);
+  if ((in.rect.z & 0x8000u) == 0u) {
+    return textureLoad(tex, vec2i(in.rect.xy) + vec2i(p), 0) * in.color;
+  }
+  let uv = (vec2f(in.rect.xy) + p) / vec2f(textureDimensions(tex));
+  return textureSampleLevel(tex, smp, uv, 0.0) * in.color;
+}
 """
 
 /// GPU がない、または作成に失敗した。`what` は失敗した段階。
 pub struct NoGpu { what: str }
 
 @derive(Copy)
-struct Loaded { target: bool, texture: wgpu.Texture, view: wgpu.TextureView, group: wgpu.BindGroup, width: u32, height: u32 }
+struct Loaded {
+    target: bool, texture: wgpu.Texture, view: wgpu.TextureView, group: wgpu.BindGroup, width: u32, height: u32
+    smooth: bool = false, placement: Placement = .Separate
+}
 
 @derive(Copy)
-struct Pipeline { format: u32, blend: raster2d.Blend, handle: wgpu.RenderPipeline }
+struct Pipeline { format: u32, blend: raster2d.Blend, atlas: bool, handle: wgpu.RenderPipeline }
 
 /// 毎フレーム書き直すバッファ。足りなければ作り直す。
 @derive(Copy)
@@ -51,6 +74,8 @@ pub struct Renderer {
     smooth_sampler: wgpu.Sampler
     /// 番号 0 は白一色。`raster2d.Raster` と同じ番号の振り方。
     images: Vec<Loaded>
+    atlas: AutoAtlas
+    auto_atlas: bool = true
     /// 自分自身を貼ろうとしたときに代わりに使う、透明な画像。
     blank: Loaded
     pipelines: Vec<Pipeline>
@@ -102,7 +127,7 @@ pub fn Renderer.new(instance: wgpu.Instance, adapter: wgpu.Adapter) -> Renderer 
     let quads = stream(device, wgpu.BUFFER_INDEX, 256)?
     let r = Renderer {
         info: move info, instance: instance, adapter: adapter, device: device, queue: queue, shader: shader, groups: groups
-        layout: layout, sampler: sampler, smooth_sampler: smooth, images: [white], blank: blank, pipelines: []
+        layout: layout, sampler: sampler, smooth_sampler: smooth, images: [white], blank: blank, pipelines: [], atlas: AutoAtlas.new()
         vertices: vertices, indices: indices, quads: Stream { size: 0, ..quads }, stats: Stats {}
     }
     upload(queue, white, [0xffffffffu32], raster2d.Dirty { x0: 0, y0: 0, x1: 1, y1: 1 })
@@ -112,6 +137,7 @@ pub fn Renderer.new(instance: wgpu.Instance, adapter: wgpu.Adapter) -> Renderer 
 
 pub fn Renderer.close(move r: Renderer) needs { wgpu.Setup } {
     for i in r.images { release(i) }
+    r.atlas.close()
     release(r.blank)
     r.images.clear()
     for p in r.pipelines { wgpu.Setup.release_pipeline(p.handle) }
@@ -180,7 +206,7 @@ fn sampler_of(device: wgpu.Device, filter: u32) -> wgpu.Sampler needs { wgpu.Set
 }
 
 fn load(device: wgpu.Device, groups: wgpu.BindGroupLayout, sampler: wgpu.Sampler, width: u32, height: u32, target: bool) -> Loaded needs { wgpu.Setup } fails { NoGpu } {
-    let usage = wgpu.TEXTURE_BINDING | wgpu.TEXTURE_COPY_DST | if target { wgpu.TEXTURE_RENDER | wgpu.TEXTURE_COPY_SRC } else { 0 }
+    let usage = wgpu.TEXTURE_BINDING | wgpu.TEXTURE_COPY_DST | wgpu.TEXTURE_COPY_SRC | if target { wgpu.TEXTURE_RENDER } else { 0 }
     let .Some(texture) = wgpu.Setup.create_texture(device, wgpu.TextureDescriptor {
         next: std.ffi.Ptr.null(), label: wgpu.StringView.empty(), usage: usage, dimension: 2
         size: wgpu.Extent3D { width: width, height: height, layers: 1 }, format: wgpu.FORMAT_RGBA8
@@ -188,17 +214,25 @@ fn load(device: wgpu.Device, groups: wgpu.BindGroupLayout, sampler: wgpu.Sampler
     }) else { fail NoGpu { what: "texture" } }
     errdefer wgpu.Setup.release_texture(texture)
     let .Some(view) = wgpu.Setup.create_view(texture, .None) else { fail NoGpu { what: "view" } }
-    Loaded { target: target, texture: texture, view: view, group: wgpu.Setup.texture_group(device, groups, sampler, view), width: width, height: height }
+    Loaded {
+        target: target, texture: texture, view: view, group: wgpu.Setup.texture_group(device, groups, sampler, view)
+        width: width, height: height, placement: if !target && width <= MAX_SIDE && height <= MAX_SIDE { .Unplaced } else { .Separate }
+    }
 }
 
 /// `pixels` は画像全体。`part` の範囲だけを送る。
 fn upload(queue: wgpu.Queue, to: Loaded, pixels: [u32], part: raster2d.Dirty) needs { wgpu.Frame } {
-    if part.x1 <= part.x0 || part.y1 <= part.y0 { return }
     assert part.x1 <= to.width && part.y1 <= to.height && pixels.len() == to.width.to_u64() * to.height.to_u64()
+    upload_at(queue, to.texture, 0, to.width, to.height, pixels, part)
+}
+
+fn upload_at(queue: wgpu.Queue, texture: wgpu.Texture, xy: u32, width: u32, height: u32, pixels: [u32], part: raster2d.Dirty) needs { wgpu.Frame } {
+    if part.x1 <= part.x0 || part.y1 <= part.y0 { return }
+    let origin = wgpu.Origin3D { x: (xy & 0xffff) + part.x0, y: (xy >> 16) + part.y0, z: 0 }
     wgpu.Frame.write_pixels(
-        queue, wgpu.TexelCopyTexture { texture: to.texture, mip_level: 0, origin: wgpu.Origin3D { x: part.x0, y: part.y0, z: 0 }, aspect: 1 },
+        queue, wgpu.TexelCopyTexture { texture: texture, mip_level: 0, origin: origin, aspect: 1 },
         pixels, std.ffi.CSize.from_u64(pixels.len() * 4),
-        wgpu.TexelCopyLayout { offset: (part.y0.to_u64() * to.width.to_u64() + part.x0.to_u64()) * 4, bytes_per_row: to.width * 4, rows_per_image: to.height },
+        wgpu.TexelCopyLayout { offset: (part.y0.to_u64() * width.to_u64() + part.x0.to_u64()) * 4, bytes_per_row: width * 4, rows_per_image: height },
         wgpu.Extent3D { width: part.x1 - part.x0, height: part.y1 - part.y0, layers: 1 },
     )
 }
@@ -210,7 +244,7 @@ pub fn Renderer.add(mut r: Renderer, image: raster2d.Image) -> u32 needs { wgpu.
     }
     let loaded = load(r.device, r.groups, if image.smooth { r.smooth_sampler } else { r.sampler }, image.width, image.height, false)?
     upload(r.queue, loaded, image.pixels[..], raster2d.Dirty { x0: 0, y0: 0, x1: image.width, y1: image.height })
-    r.images.push(loaded)
+    r.images.push(Loaded { smooth: image.smooth, ..loaded })
     (r.images.len() - 1).to_u32()
 }
 
@@ -231,6 +265,11 @@ pub fn Renderer.sync(mut r: Renderer, mut a: raster2d.Atlas) needs { wgpu.Frame 
         fail NoGpu { what: "atlas size or target" }
     }
     upload(r.queue, image, a.page.pixels[..], a.dirty)
+    if image.placement is .Packed(rect) {
+        if r.atlas.page is .Some(page) {
+            upload_at(r.queue, page.texture, rect.xy, image.width, image.height, a.page.pixels[..], a.dirty)
+        }
+    }
     a.dirty = raster2d.CLEAN
 }
 
@@ -254,11 +293,13 @@ fn blend_state(blend: raster2d.Blend) -> Option<wgpu.BlendState> {
     .Some(wgpu.BlendState { color_op: op, color_src: src, color_dst: dst, alpha_op: op_a, alpha_src: src_a, alpha_dst: dst_a })
 }
 
-fn Renderer.pipeline(mut r: Renderer, format: u32, blend: raster2d.Blend) -> wgpu.RenderPipeline needs { wgpu.Setup } fails { NoGpu } {
-    for p in r.pipelines { if p.format == format && p.blend == blend { return p.handle } }
-    let .Some(handle) = wgpu.Setup.pipeline(r.device, r.layout, r.shader, wgpu.VERTICES_PACKED, c"vs_main", c"fs_main", format, blend_state(blend))
+fn Renderer.pipeline(mut r: Renderer, format: u32, blend: raster2d.Blend, atlas: bool) -> wgpu.RenderPipeline needs { wgpu.Setup } fails { NoGpu } {
+    for p in r.pipelines { if p.format == format && p.blend == blend && p.atlas == atlas { return p.handle } }
+    let vertices = if atlas { wgpu.VERTICES_ATLAS } else { wgpu.VERTICES_PACKED }
+    let .Some(handle) = wgpu.Setup.pipeline(r.device, r.layout, r.shader, vertices,
+        if atlas { c"vs_atlas" } else { c"vs_main" }, if atlas { c"fs_atlas" } else { c"fs_main" }, format, blend_state(blend))
         else { fail NoGpu { what: "pipeline" } }
-    r.pipelines.push(Pipeline { format: format, blend: blend, handle: handle })
+    r.pipelines.push(Pipeline { format: format, blend: blend, atlas: atlas, handle: handle })
     handle
 }
 
@@ -299,36 +340,58 @@ fn Renderer.encode(mut r: Renderer, encoder: wgpu.CommandEncoder, c: raster2d.Ca
         }
         if b.quads && b.count > most { most = b.count }
     }
-    r.reserve_quads(most.to_u64() / 6)?
     r.vertices.reserve(r.device, wgpu.BUFFER_VERTEX, c.used * 4, r.info.limits.max_buffer_size)?
+    let merged = r.prepare_atlas(encoder, c)?
+    if merged > most { most = merged }
+    r.reserve_quads(most.to_u64() / 6)?
     if c.used > 0 { wgpu.Frame.write_u32(r.queue, r.vertices.buffer, 0, c.words[0..c.used], std.ffi.CSize.from_u64(c.used * 4)) }
     let index_bytes = c.indices.len() * 4
     r.indices.reserve(r.device, wgpu.BUFFER_INDEX, index_bytes, r.info.limits.max_buffer_size)?
     if index_bytes > 0 { wgpu.Frame.write_u32(r.queue, r.indices.buffer, 0, c.indices[..], std.ffi.CSize.from_u64(index_bytes)) }
 
     r.stats = Stats { vertices: c.vertex_count() }
+    if merged == 0 {
+        r.record(encoder, c, c.batches[..], screen, over)?
+    } else {
+        let batches = std.mem.replace(mut r.atlas.batches, [])
+        r.record(encoder, c, batches[..], screen, over)?
+        r.atlas.batches = batches
+        r.atlas.pending.clear()
+    }
+}
+
+fn Renderer.record(mut r: Renderer, encoder: wgpu.CommandEncoder, c: raster2d.Canvas, batches: [raster2d.Batch], screen: Screen, over: bool) needs { wgpu.Setup, wgpu.Frame } fails { NoGpu } {
     let i = 0u64
     let cleared = over
-    while i < c.batches.len() {
-        let target = c.batches[i].target
+    while i < batches.len() {
+        let target = batches[i].target
         let end = i + 1
-        while end < c.batches.len() && c.batches[end].target == target { end += 1 }
+        while end < batches.len() && batches[end].target == target { end += 1 }
         let (to, first) = if target == raster2d.SCREEN { (screen, !cleared) } else {
             let image = r.images[target.to_u64()];
             (Screen { device: r.device, view: image.view, format: wgpu.FORMAT_RGBA8, width: image.width, height: image.height }, false)
         }
-        r.pass(encoder, c, i, end, to, first)?
+        r.pass(encoder, c, batches[i..end], to, first)?
         if target == raster2d.SCREEN { cleared = true }
         i = end
     }
     // 画面に何も描かないフレームでも、前の絵は消す。
-    if !cleared { r.pass(encoder, c, 0, 0, screen, true)? }
+    if !cleared { r.pass(encoder, c, batches[0..0], screen, true)? }
 }
 
-/// 描画先が同じ `first..end` のまとまりを描く。
-fn Renderer.pass(mut r: Renderer, encoder: wgpu.CommandEncoder, c: raster2d.Canvas, first: u64, end: u64, to: Screen, clear: bool) needs { wgpu.Setup, wgpu.Frame } fails { NoGpu } {
+/// 描画先が同じまとまりを描く。
+fn Renderer.pass(mut r: Renderer, encoder: wgpu.CommandEncoder, c: raster2d.Canvas, batches: [raster2d.Batch], to: Screen, clear: bool) needs { wgpu.Setup, wgpu.Frame } fails { NoGpu } {
     // パスの途中で失敗しないよう、パイプラインは先にそろえておく。
-    for b in c.batches[first..end] { let _ = r.pipeline(to.format, b.blend)? }
+    let uses_atlas = false
+    for b in batches {
+        if b.image == ATLAS { uses_atlas = true }
+        let _ = r.pipeline(to.format, b.blend, b.image == ATLAS)?
+    }
+    let (atlas_group, extra): (wgpu.BindGroup, Option<wgpu.Buffer>) = if uses_atlas {
+        let .Some(page) = r.atlas.page else { fail NoGpu { what: "atlas page" } }
+        let .Some(s) = r.atlas.stream else { fail NoGpu { what: "atlas buffer" } };
+        (page.group, .Some(s.buffer))
+    } else { (r.blank.group, .None) }
     let k = c.clear
     let pass = wgpu.Frame.begin_pass(
         encoder, to.view, if clear { 1 } else { 0 },
@@ -336,24 +399,27 @@ fn Renderer.pass(mut r: Renderer, encoder: wgpu.CommandEncoder, c: raster2d.Canv
     )
     let vertex_bytes = c.used * 4
     if vertex_bytes > 0 { wgpu.Frame.set_vertex_buffer(pass, 0, r.vertices.buffer, 0, vertex_bytes) }
+    if extra is .Some(buffer) { wgpu.Frame.set_vertex_buffer(pass, 1, buffer, 0, c.vertex_count() * 8) }
     let whole = raster2d.Clip { x: 0, y: 0, width: to.width, height: to.height }
     let clip = whole
     let blend: Option<raster2d.Blend> = .None
     let image: Option<u32> = .None
     let quads: Option<bool> = .None
-    for b in c.batches[first..end] {
+    for b in batches {
         let part = inside(if b.target == raster2d.SCREEN { stretch(b.clip, c, to) } else { b.clip }, whole)
         if part.width == 0 || part.height == 0 { continue }
         if part != clip {
             wgpu.Frame.set_scissor(pass, part.x, part.y, part.width, part.height)
             clip = part
         }
-        if blend != .Some(b.blend) {
-            wgpu.Frame.set_pipeline(pass, r.pipeline(to.format, b.blend)?)
+        let packed = b.image == ATLAS
+        if blend != .Some(b.blend) || packed != (image == .Some(ATLAS)) {
+            wgpu.Frame.set_pipeline(pass, r.pipeline(to.format, b.blend, packed)?)
             blend = .Some(b.blend)
         }
         if image != .Some(b.image) {
-            let group = if b.image != raster2d.NO_IMAGE && b.image == b.target { r.blank.group } else { r.images[b.image.to_u64()].group }
+            let group = if packed { atlas_group } else if b.image != raster2d.NO_IMAGE && b.image == b.target { r.blank.group }
+            else { r.images[b.image.to_u64()].group }
             wgpu.Frame.set_bind_group(pass, 0, group, std.ffi.CSize.from_u64(0), .None)
             image = .Some(b.image)
         }

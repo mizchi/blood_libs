@@ -6,6 +6,7 @@ Package {
     deps: [
         Dep { name: "wgpu", allow_ffi: true }
         Dep { name: "raster2d" }
+        Dep { name: "maxrects" }
         Dep { name: "geom3d" }
         Dep { name: "scene3d" }
     ]

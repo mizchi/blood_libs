@@ -27,3 +27,14 @@ Reuse the renderer, target and canvas between frames. Rendering submits commands
 - `r.stats` and `scenery.stats` report the draw counts. Vertex and index buffers grow on demand. Pipelines are cached across frames.
 
 Use [wgpu_glfw](../wgpu_glfw) to present the same drawing commands in an X11 window.
+
+## Automatic sprite batching
+
+By default, the renderer packs small images into one GPU texture when consecutive quads share a render target, blend mode and clip. Keep using the IDs from `r.add(image)` and the same `Canvas`. Sprites keep their original order, including translucent overlaps. Even alternating two different images can become one draw. Inspect `r.stats.draws` after rendering to see the actual count.
+
+- Images up to 256 × 256 pixels are eligible. A 1024 × 1024 RGBA8 page (4 MiB) is allocated on demand. The renderer keeps the original textures for 3D and separate draws. A second vertex stream stores 8 bytes per vertex on batched frames.
+- The shader clamps UVs within each source image and preserves nearest or linear filtering. Adjacent regions need no padding. Linear filtering may vary by a rounding step. `r.sync(mut atlas)?` updates dirty pixels in both copies.
+- Render targets, indexed triangles, larger images and images that do not fit on the page use the original path. There is no eviction. A frame with a single batch skips the extra stream.
+- Call `r.set_auto_atlas(false)` to disable the optimization, or `r.set_auto_atlas(true)` to re-enable it. Resources already allocated remain available until `r.close()`.
+
+Run `just wgpu-bench` to compare both paths with 10,000 alternating sprites at 1920 × 1080. It checks pixel equality and draw counts, then prints the median time in microseconds for each stage across 100 measured frames per mode. The CPU column includes canvas construction through queue submission. The wait column measures the blocking wait for completion. Readback and warmup are excluded. The benchmark waits after each frame, so the total measures latency with one frame in flight.
