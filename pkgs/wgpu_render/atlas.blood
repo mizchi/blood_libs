@@ -125,7 +125,7 @@ fn Renderer.prepare_atlas(mut r: Renderer, encoder: wgpu.CommandEncoder, c: rast
     let most = r.atlas.combine(mut r.images, c)
     if most == 0 { return 0 }
     if r.atlas.page is .None {
-        r.atlas.page = .Some(load(r.device, r.groups, r.smooth_sampler, PAGE_SIZE, PAGE_SIZE, false)?)
+        r.atlas.page = .Some(load(r.device, r.groups, r.smooth_sampler, PAGE_SIZE, PAGE_SIZE, .Plain)?)
     }
     let .Some(page) = r.atlas.page else { fail NoGpu { what: "atlas page" } }
     for id in r.atlas.pending {

@@ -23,6 +23,7 @@ Provide `wgpu.Setup` and `wgpu.Frame` at the call site. To select a backend or p
 Reuse the renderer, target and canvas between frames. Rendering submits commands asynchronously. Reading the target waits for completion and returns tightly packed row-major RGBA8 pixels, including for widths that need GPU row padding. Close the target and scene resources before closing their renderer. `NoGpu.what` identifies the failed operation.
 
 - `r.add(image)` uploads an image. Use its ID for sprites or an atlas, then call `r.sync(mut atlas)?` to upload dirty regions. `r.add_target(w, h)` allocates a texture for `Canvas.draw_to`.
+- `r.add_mipmapped(image)?` registers a static sprite or mesh texture. It builds the mip chain once on the GPU and uses trilinear filtering regardless of `image.smooth`. The renderer reuses the [blitter](../wgpu#texture-blits) for later uploads. These images stay outside the automatic atlas. Use `r.add` for editable atlas pages.
 - `Scenery.new(r, shadow_size, samples)` accepts 1 or 4 samples. Register meshes with `scenery.add(r, mut stage, mesh, image)?`. Use image 0 for white. `r.render_scene(mut scenery, stage, canvas, target.screen)?` draws the scene and then the canvas. Lighting, shadow maps, skinning, sky and particles use the same stage data as Kagura.
 - `r.stats` and `scenery.stats` report the draw counts. Vertex and index buffers grow on demand. Pipelines are cached across frames.
 

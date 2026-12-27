@@ -1,0 +1,142 @@
+namespace wgpu_render
+
+/// 画素の期待値は ../blit_reference.rs が Rust wgpu で描いたもの。
+fn blit_source(r: Renderer, format: u32, w: u32, h: u32, levels: u32, pixels: [u32]) -> wgpu.Texture
+    needs { wgpu.Setup, wgpu.Frame } fails { NoGpu } {
+    let .Some(t) = wgpu.Setup.create_texture(r.device, wgpu.TextureDescriptor {
+        next: std.ffi.Ptr.null(), label: wgpu.StringView.empty()
+        usage: wgpu.TEXTURE_COPY_DST | wgpu.TEXTURE_BINDING | if levels > 1 { wgpu.TEXTURE_RENDER } else { 0 }
+        dimension: 2, size: wgpu.Extent3D { width: w, height: h, layers: 1 }, format: format
+        mip_level_count: levels, sample_count: 1, view_format_count: 0, view_formats: std.ffi.Ptr.null()
+    }) else { fail NoGpu { what: "blit source" } }
+    upload_at(r.queue, t, 0, w, h, pixels, raster2d.Dirty { x0: 0, y0: 0, x1: w, y1: h })
+    t
+}
+
+// 出力先は COPY_DST を持たない。青で塗ってから重ねる。
+fn check_blit(r: Renderer, b: wgpu.TextureBlitter, t: wgpu.Texture, level: u32, w: u32, h: u32, expected: [u32])
+    needs { wgpu.Setup, wgpu.Frame } fails { NoGpu, wgpu.BlitError } {
+    let .Some(view) = wgpu.Setup.mip_view(t, level) else { fail NoGpu { what: "blit view" } }
+    defer wgpu.Setup.release_view(view)
+    let o = r.make_offscreen(w, h)?
+    let encoder = wgpu.Frame.encoder(r.device, .None)
+    let pass = wgpu.Frame.begin_pass(encoder, o.screen.view, 1, 0.0, 0.0, 1.0, 1.0)
+    wgpu.Frame.end_pass(pass)
+    wgpu.Frame.release_pass(pass)
+    assert (try b.blit(encoder, view, view)) is .Err(.SameView)
+    b.blit(encoder, view, o.screen.view)?
+    r.submit(encoder)
+    let image = o.read(r)?
+    assert image.pixels.len() == expected.len()
+    for i in 0..expected.len() { assert image.pixels[i] == expected[i] }
+    assert wgpu.Setup.error_count() == 0
+    o.close()
+}
+
+test "blit matches Rust nearest and bilinear sampling at the corners and inside" {
+    provide { wgpu.Setup, wgpu.Frame } {
+        let r = Renderer.offscreen()?
+        let t = blit_source(r, wgpu.FORMAT_RGBA8, 2, 2, 1, [0xff0000f0, 0xff00f000, 0xfff00000, 0xfff0f0f0])?
+        let nearest = wgpu.TextureBlitter.new(r.device, wgpu.FORMAT_RGBA8)?
+        check_blit(r, nearest, t, 0, 4, 4, [
+            0xff0000f0, 0xff0000f0, 0xff00f000, 0xff00f000,
+            0xff0000f0, 0xff0000f0, 0xff00f000, 0xff00f000,
+            0xfff00000, 0xfff00000, 0xfff0f0f0, 0xfff0f0f0,
+            0xfff00000, 0xfff00000, 0xfff0f0f0, 0xfff0f0f0,
+        ])?
+        let linear = wgpu.BlitOptions { filter: .Linear }.build(r.device, wgpu.FORMAT_RGBA8)?
+        check_blit(r, linear, t, 0, 4, 4, [
+            0xff0000f0, 0xff003cb4, 0xff00b43c, 0xff00f000,
+            0xff3c00b4, 0xff3c3c96, 0xff3cb45a, 0xff3cf03c,
+            0xffb4003c, 0xffb43c5a, 0xffb4b496, 0xffb4f0b4,
+            0xfff00000, 0xfff03c3c, 0xfff0b4b4, 0xfff0f0f0,
+        ])?
+        linear.close()
+        nearest.close()
+        wgpu.Setup.release_texture(t)
+        r.close()
+    }
+}
+
+test "one nearest blitter accepts BGRA and unfilterable R32Float" {
+    provide { wgpu.Setup, wgpu.Frame } {
+        let r = Renderer.offscreen()?
+        let b = wgpu.TextureBlitter.new(r.device, wgpu.FORMAT_RGBA8)?
+        let bgra = blit_source(r, wgpu.FORMAT_BGRA8, 1, 1, 1, [0xff123456])?
+        check_blit(r, b, bgra, 0, 1, 1, [0xff563412])?
+        wgpu.Setup.release_texture(bgra)
+        let red = blit_source(r, wgpu.FORMAT_R32_FLOAT, 2, 1, 1, [0x3e800000, 0x3f400000])?
+        check_blit(r, b, red, 0, 2, 1, [0xff000040, 0xff0000bf])?
+        wgpu.Setup.release_texture(red)
+        b.close()
+        r.close()
+    }
+}
+
+test "blit preserves the destination for source-over and rejects blended mip generation" {
+    provide { wgpu.Setup, wgpu.Frame } {
+        let r = Renderer.offscreen()?
+        let b = wgpu.BlitOptions { blend: blend_state(raster2d.ALPHA) }.build(r.device, wgpu.FORMAT_RGBA8)?
+        let t = blit_source(r, wgpu.FORMAT_RGBA8, 1, 1, 1, [0x800000ff])?
+        check_blit(r, b, t, 0, 1, 1, [0xff7f0080])?
+        let chain = blit_source(r, wgpu.FORMAT_RGBA8, 2, 1, 2, [0, 0])?
+        let encoder = wgpu.Frame.encoder(r.device, .None)
+        b.generate_mipmaps(encoder, t)?
+        assert (try b.generate_mipmaps(encoder, chain)) is .Err(.MipBlend)
+        wgpu.Frame.release_encoder(encoder)
+        wgpu.Setup.release_texture(chain)
+        wgpu.Setup.release_texture(t)
+        b.close()
+        r.close()
+    }
+}
+
+test "odd mip chain uses only the preceding level, including 1D tails" {
+    provide { wgpu.Setup, wgpu.Frame } {
+        assert wgpu.mip_level_count(0, 4) == 0
+        assert wgpu.mip_level_count(1, 1) == 1
+        assert wgpu.mip_level_count(1, 8) == 4
+        assert wgpu.mip_level_count(5, 2) == 3
+        let r = Renderer.offscreen()?
+        let b = wgpu.BlitOptions { filter: .Linear }.build(r.device, wgpu.FORMAT_RGBA8)?
+        let t = blit_source(r, wgpu.FORMAT_RGBA8, 5, 2, 3, [
+            0xff000000, 0xff000040, 0xff000054, 0xff0000a0, 0xff0000d0,
+            0xff000000, 0xff000060, 0xff000068, 0xff0000c0, 0xff0000f0,
+        ])?
+        assert wgpu.Setup.mip_view(t, 3).is_none()
+        let encoder = wgpu.Frame.encoder(r.device, .None)
+        b.generate_mipmaps(encoder, t)?
+        r.submit(encoder)
+        check_blit(r, b, t, 1, 2, 1, [0xff00003c, 0xff0000bc])?
+        check_blit(r, b, t, 2, 1, 1, [0xff00007c])?
+        wgpu.Setup.release_texture(t)
+        b.close()
+        r.close()
+    }
+}
+
+test "renderer samples the full mip chain and keeps it out of the sprite atlas" {
+    provide { wgpu.Setup, wgpu.Frame } {
+        let r = Renderer.offscreen()?
+        let o = r.make_offscreen(2, 1)?
+        // 真ん中の 2x2 だけが赤。最上段だけを線形補間すると赤が 240、最終段では 60。
+        let image = raster2d.Image.new(4, 4, raster2d.BLACK)
+        for i in [5u64, 6u64, 9u64, 10u64] { image.pixels[i] = 0xff0000f0 }
+        let first = r.add_mipmapped(image)?
+        let second = r.add_mipmapped(raster2d.Image.new(4, 4, raster2d.WHITE))?
+        let c = raster2d.Canvas.new()
+        c.begin(2, 1, raster2d.BLACK)
+        c.sprite(raster2d.Source.whole(first), 0.0, 0.0, 1.0, 1.0, raster2d.WHITE)
+        c.sprite(raster2d.Source.whole(second), 1.0, 0.0, 1.0, 1.0, raster2d.WHITE)
+        r.render(c, o.screen)?
+        let pixels = o.read(r)?
+        assert pixels.pixels[0] == 0xff00003c
+        assert pixels.pixels[1] == 0xffffffff
+        assert r.atlas.page.is_none()
+        let atlas = raster2d.Atlas.new(first, 4, 4)
+        assert (try r.sync(mut atlas)) is .Err(_)
+        assert wgpu.Setup.error_count() == 0
+        o.close()
+        r.close()
+    }
+}

@@ -130,17 +130,33 @@ WGPUShaderModule kw_shader(WGPUDevice device, const char *code, size_t length) {
 }
 
 /// サンプラー (0) とテクスチャ (1) を断片シェーダーに渡すグループ。
-WGPUBindGroupLayout kw_texture_layout(WGPUDevice device) {
+WGPUBindGroupLayout kw_blit_layout(WGPUDevice device, uint32_t filter) {
+    const int linear = filter == WGPUFilterMode_Linear;
     WGPUBindGroupLayoutEntry entries[2] = {
         {.binding = 0, .visibility = WGPUShaderStage_Fragment,
-         .sampler = {.type = WGPUSamplerBindingType_Filtering}},
+         .sampler = {.type = linear ? WGPUSamplerBindingType_Filtering : WGPUSamplerBindingType_NonFiltering}},
         {.binding = 1, .visibility = WGPUShaderStage_Fragment,
-         .texture = {.sampleType = WGPUTextureSampleType_Float,
+         .texture = {.sampleType = linear ? WGPUTextureSampleType_Float : WGPUTextureSampleType_UnfilterableFloat,
                      .viewDimension = WGPUTextureViewDimension_2D}},
     };
     return wgpuDeviceCreateBindGroupLayout(device, &(WGPUBindGroupLayoutDescriptor){
         .entryCount = 2, .entries = entries,
     });
+}
+
+WGPUBindGroupLayout kw_texture_layout(WGPUDevice device) {
+    return kw_blit_layout(device, WGPUFilterMode_Linear);
+}
+
+// 読み書きするレベルが重ならないよう、1段だけのビューを作る。
+WGPUTextureView kw_mip_view(WGPUTexture texture, uint32_t level) {
+    if (level >= wgpuTextureGetMipLevelCount(texture)) return NULL;
+    WGPUTextureViewDescriptor desc = WGPU_TEXTURE_VIEW_DESCRIPTOR_INIT;
+    desc.dimension = WGPUTextureViewDimension_2D;
+    desc.baseMipLevel = level;
+    desc.mipLevelCount = 1;
+    desc.arrayLayerCount = 1;
+    return wgpuTextureCreateView(texture, &desc);
 }
 
 WGPUPipelineLayout kw_pipeline_layout(WGPUDevice device, WGPUBindGroupLayout group) {

@@ -1,0 +1,114 @@
+/// Rust wgpu 31.0.1 の util::TextureBlitter と blit.wgsl を移植（LICENSE.wgpu）。
+namespace wgpu
+
+// 頂点バッファなしの三角形で画面を覆う。テクスチャの原点は左上。
+// 明示したレベルはビューの先頭から数える。縮小時も他の段は読まない。
+const BLIT_SHADER: str = """
+struct Out {
+  @builtin(position) position: vec4f,
+  @location(0) uv: vec2f,
+}
+@vertex fn vs_main(@builtin(vertex_index) i: u32) -> Out {
+  let q = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
+  return Out(vec4f(q * 2.0 - 1.0, 0.0, 1.0), vec2f(q.x, 1.0 - q.y));
+}
+@group(0) @binding(0) var smp: sampler;
+@group(0) @binding(1) var src: texture_2d<f32>;
+@fragment fn fs_main(in: Out) -> @location(0) vec4f {
+  return textureSampleLevel(src, smp, in.uv, 0.0);
+}
+"""
+
+@derive(Copy, Eq, Show)
+pub enum BlitError { Sampler, Layout, Shader, Pipeline, SameView, MipView, MipBlend }
+
+@derive(Copy, Eq)
+pub enum BlitFilter { Nearest, Linear }
+
+@derive(Copy)
+pub struct BlitOptions {
+    filter: BlitFilter = .Nearest
+    blend: Option<BlendState> = .None
+}
+
+/// 同じデバイス・出力形式・補間・合成設定で使い回す。デバイスより先に close する。
+pub struct TextureBlitter {
+    priv device: Device
+    priv layout: BindGroupLayout
+    priv sampler: Sampler
+    priv pipeline: RenderPipeline
+    priv blends: bool
+}
+
+pub fn TextureBlitter.new(device: Device, format: u32) -> TextureBlitter needs { Setup } fails { BlitError } {
+    BlitOptions {}.build(device, format)?
+}
+
+pub fn BlitOptions.build(options: BlitOptions, device: Device, format: u32) -> TextureBlitter needs { Setup } fails { BlitError } {
+    let filter = if options.filter == .Linear { FILTER_LINEAR } else { FILTER_NEAREST }
+    let .Some(sampler) = Setup.create_sampler(device, SamplerDescriptor {
+        next: std.ffi.Ptr.null(), label: StringView.empty(), address_u: 1, address_v: 1, address_w: 1
+        mag_filter: filter, min_filter: FILTER_NEAREST, mipmap_filter: FILTER_NEAREST
+        lod_min: 0.0, lod_max: 0.0, compare: 0, max_anisotropy: 1
+    }) else { fail BlitError.Sampler }
+    errdefer Setup.release_sampler(sampler)
+    let .Some(layout) = Setup.blit_layout(device, filter) else { fail BlitError.Layout }
+    errdefer Setup.release_bind_group_layout(layout)
+    let pipeline_layout = Setup.pipeline_layout(device, layout)
+    defer Setup.release_pipeline_layout(pipeline_layout)
+    let .Some(shader) = Setup.shader(device, BLIT_SHADER) else { fail BlitError.Shader }
+    defer Setup.release_shader(shader)
+    let .Some(pipeline) = Setup.pipeline(device, pipeline_layout, shader, VERTICES_NONE,
+        c"vs_main", c"fs_main", format, options.blend) else { fail BlitError.Pipeline }
+    TextureBlitter { device: device, layout: layout, sampler: sampler, pipeline: pipeline, blends: options.blend.is_some() }
+}
+
+pub fn TextureBlitter.close(move b: TextureBlitter) needs { Setup } {
+    Setup.release_pipeline(b.pipeline)
+    Setup.release_bind_group_layout(b.layout)
+    Setup.release_sampler(b.sampler)
+}
+
+/// 別の領域を指す2Dビューを渡す。入力は TEXTURE_BINDING、出力は TEXTURE_RENDER。
+/// 出力全体に拡縮して描く。エンコーダの送信は呼び出し側で行う。
+pub fn TextureBlitter.blit(b: TextureBlitter, encoder: CommandEncoder, source: TextureView, target: TextureView) needs { Setup, Frame } fails { BlitError } {
+    if source == target { fail BlitError.SameView }
+    let group = Setup.texture_group(b.device, b.layout, b.sampler, source)
+    defer Setup.release_bind_group(group)
+    let pass = Frame.begin_pass(encoder, target, 0, 0.0, 0.0, 0.0, 0.0)
+    defer Frame.release_pass(pass)
+    Frame.set_pipeline(pass, b.pipeline)
+    Frame.set_bind_group(pass, 0, group, std.ffi.CSize.from_u64(0), .None)
+    Frame.draw(pass, 3, 1, 0, 0)
+    Frame.end_pass(pass)
+}
+
+/// 元画像を含めて 1×1 までに必要な段数。空の画像は 0。
+pub fn mip_level_count(width: u32, height: u32) -> u32 {
+    if width == 0 || height == 0 { return 0 }
+    let side = if width > height { width } else { height }
+    let levels = 0u32
+    while side > 0 {
+        levels += 1
+        side = side >> 1
+    }
+    levels
+}
+
+/// 単層の2Dテクスチャに確保済みの各段を、一つ前の段から生成する。
+/// 出力と同じ形式で TEXTURE_BINDING | TEXTURE_RENDER が必要。
+pub fn TextureBlitter.generate_mipmaps(b: TextureBlitter, encoder: CommandEncoder, texture: Texture) needs { Setup, Frame } fails { BlitError } {
+    let count = Setup.mip_count(texture)
+    if count <= 1 { return }
+    if b.blends { fail BlitError.MipBlend }
+    let .Some(source) = Setup.mip_view(texture, 0) else { fail BlitError.MipView }
+    for level in 1u32..count {
+        let previous = source
+        defer Setup.release_view(previous)
+        let .Some(target) = Setup.mip_view(texture, level) else { fail BlitError.MipView }
+        errdefer Setup.release_view(target)
+        b.blit(encoder, previous, target)?
+        source = target
+    }
+    Setup.release_view(source)
+}

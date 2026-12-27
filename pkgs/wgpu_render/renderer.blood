@@ -43,9 +43,12 @@ struct AtlasOut {
 /// GPU がない、または作成に失敗した。`what` は失敗した段階。
 pub struct NoGpu { what: str }
 
+@derive(Copy, Eq)
+enum ImageKind { Plain, Target, Mipmapped }
+
 @derive(Copy)
 struct Loaded {
-    target: bool, texture: wgpu.Texture, view: wgpu.TextureView, group: wgpu.BindGroup, width: u32, height: u32
+    kind: ImageKind, texture: wgpu.Texture, view: wgpu.TextureView, group: wgpu.BindGroup, width: u32, height: u32
     smooth: bool = false, placement: Placement = .Separate
 }
 
@@ -86,6 +89,7 @@ pub struct Renderer {
     stats: Stats
     /// 有効なときだけ、画面への描画に後処理をかける。3D の上の Canvas は対象外。
     post_fx: Option<PostFx> = .None
+    priv mipmaps: Option<wgpu.TextureBlitter> = .None
     priv post: Post
 }
 
@@ -119,9 +123,9 @@ pub fn Renderer.new(instance: wgpu.Instance, adapter: wgpu.Adapter) -> Renderer 
     errdefer wgpu.Setup.release_sampler(sampler)
     let smooth = sampler_of(device, wgpu.FILTER_LINEAR)?
     errdefer wgpu.Setup.release_sampler(smooth)
-    let white = load(device, groups, sampler, 1, 1, false)?
+    let white = load(device, groups, sampler, 1, 1, .Plain)?
     errdefer release(white)
-    let blank = load(device, groups, sampler, 1, 1, false)?
+    let blank = load(device, groups, sampler, 1, 1, .Plain)?
     errdefer release(blank)
     let vertices = stream(device, wgpu.BUFFER_VERTEX, 1 << 16)?
     errdefer wgpu.Setup.release_buffer(vertices.buffer)
@@ -140,6 +144,7 @@ pub fn Renderer.new(instance: wgpu.Instance, adapter: wgpu.Adapter) -> Renderer 
 
 pub fn Renderer.close(move r: Renderer) needs { wgpu.Setup } {
     for i in r.images { release(i) }
+    if r.mipmaps.take() is .Some(b) { b.close() }
     r.post.close()
     r.atlas.close()
     release(r.blank)
@@ -203,24 +208,25 @@ fn Renderer.reserve_quads(mut r: Renderer, count: u64) needs { wgpu.Setup, wgpu.
 fn sampler_of(device: wgpu.Device, filter: u32) -> wgpu.Sampler needs { wgpu.Setup } fails { NoGpu } {
     let .Some(sampler) = wgpu.Setup.create_sampler(device, wgpu.SamplerDescriptor {
         next: std.ffi.Ptr.null(), label: wgpu.StringView.empty(), address_u: 1, address_v: 1, address_w: 1
-        mag_filter: filter, min_filter: filter, mipmap_filter: 1
-        lod_min: 0.0, lod_max: 0.0, compare: 0, max_anisotropy: 1
+        mag_filter: filter, min_filter: filter, mipmap_filter: filter
+        lod_min: 0.0, lod_max: 32.0, compare: 0, max_anisotropy: 1
     }) else { fail NoGpu { what: "sampler" } }
     sampler
 }
 
-fn load(device: wgpu.Device, groups: wgpu.BindGroupLayout, sampler: wgpu.Sampler, width: u32, height: u32, target: bool) -> Loaded needs { wgpu.Setup } fails { NoGpu } {
-    let usage = wgpu.TEXTURE_BINDING | wgpu.TEXTURE_COPY_DST | wgpu.TEXTURE_COPY_SRC | if target { wgpu.TEXTURE_RENDER } else { 0 }
+fn load(device: wgpu.Device, groups: wgpu.BindGroupLayout, sampler: wgpu.Sampler, width: u32, height: u32, kind: ImageKind) -> Loaded needs { wgpu.Setup } fails { NoGpu } {
+    let usage = wgpu.TEXTURE_BINDING | wgpu.TEXTURE_COPY_DST | wgpu.TEXTURE_COPY_SRC | if kind == .Plain { 0 } else { wgpu.TEXTURE_RENDER }
     let .Some(texture) = wgpu.Setup.create_texture(device, wgpu.TextureDescriptor {
         next: std.ffi.Ptr.null(), label: wgpu.StringView.empty(), usage: usage, dimension: 2
         size: wgpu.Extent3D { width: width, height: height, layers: 1 }, format: wgpu.FORMAT_RGBA8
-        mip_level_count: 1, sample_count: 1, view_format_count: 0, view_formats: std.ffi.Ptr.null()
+        mip_level_count: if kind == .Mipmapped { wgpu.mip_level_count(width, height) } else { 1 }
+        sample_count: 1, view_format_count: 0, view_formats: std.ffi.Ptr.null()
     }) else { fail NoGpu { what: "texture" } }
     errdefer wgpu.Setup.release_texture(texture)
     let .Some(view) = wgpu.Setup.create_view(texture, .None) else { fail NoGpu { what: "view" } }
     Loaded {
-        target: target, texture: texture, view: view, group: wgpu.Setup.texture_group(device, groups, sampler, view)
-        width: width, height: height, placement: if !target && width <= MAX_SIDE && height <= MAX_SIDE { .Unplaced } else { .Separate }
+        kind: kind, texture: texture, view: view, group: wgpu.Setup.texture_group(device, groups, sampler, view)
+        width: width, height: height, placement: if kind == .Plain && width <= MAX_SIDE && height <= MAX_SIDE { .Unplaced } else { .Separate }
     }
 }
 
@@ -243,19 +249,42 @@ fn upload_at(queue: wgpu.Queue, texture: wgpu.Texture, xy: u32, width: u32, heig
 
 /// 画像を登録して番号を返す。
 pub fn Renderer.add(mut r: Renderer, image: raster2d.Image) -> u32 needs { wgpu.Setup, wgpu.Frame } fails { NoGpu } {
+    r.add_image(image, .Plain)?
+}
+
+/// 縮小して描く静的な画像用。全段を GPU で作り、段の間も線形補間する。
+/// 自動アトラスの対象外。アトラスの更新には通常の add を使う。
+pub fn Renderer.add_mipmapped(mut r: Renderer, image: raster2d.Image) -> u32 needs { wgpu.Setup, wgpu.Frame } fails { NoGpu } {
+    r.add_image(image, .Mipmapped)?
+}
+
+fn Renderer.add_image(mut r: Renderer, image: raster2d.Image, kind: ImageKind) -> u32 needs { wgpu.Setup, wgpu.Frame } fails { NoGpu } {
     if !r.info.limits.fits(image.width, image.height) || image.pixels.len() != image.width.to_u64() * image.height.to_u64() {
         fail NoGpu { what: "image size" }
     }
-    let loaded = load(r.device, r.groups, if image.smooth { r.smooth_sampler } else { r.sampler }, image.width, image.height, false)?
+    let smooth = image.smooth || kind == .Mipmapped
+    let loaded = load(r.device, r.groups, if smooth { r.smooth_sampler } else { r.sampler }, image.width, image.height, kind)?
+    errdefer release(loaded)
     upload(r.queue, loaded, image.pixels[..], raster2d.Dirty { x0: 0, y0: 0, x1: image.width, y1: image.height })
-    r.images.push(Loaded { smooth: image.smooth, ..loaded })
+    if kind == .Mipmapped && (image.width > 1 || image.height > 1) {
+        if r.mipmaps.is_none() {
+            let options = wgpu.BlitOptions { filter: .Linear }
+            r.mipmaps = try options.build(r.device, wgpu.FORMAT_RGBA8)
+        }
+        let .Some(b) = r.mipmaps else { fail NoGpu { what: "mipmap pipeline" } }
+        let encoder = wgpu.Frame.encoder(r.device, .None)
+        errdefer wgpu.Frame.release_encoder(encoder)
+        if (try b.generate_mipmaps(encoder, loaded.texture)) is .Err(_) { fail NoGpu { what: "mipmap generation" } }
+        r.submit(encoder)
+    }
+    r.images.push(Loaded { smooth: smooth, ..loaded })
     (r.images.len() - 1).to_u32()
 }
 
 /// 描き込める画像を作る。`Canvas.draw_to` に番号を渡す。最初は透明。
 pub fn Renderer.add_target(mut r: Renderer, width: u32, height: u32) -> u32 needs { wgpu.Setup, wgpu.Frame } fails { NoGpu } {
     if !r.info.limits.fits(width, height) { fail NoGpu { what: "target size" } }
-    r.images.push(load(r.device, r.groups, r.sampler, width, height, true)?)
+    r.images.push(load(r.device, r.groups, r.sampler, width, height, .Target)?)
     (r.images.len() - 1).to_u32()
 }
 
@@ -263,7 +292,7 @@ pub fn Renderer.add_target(mut r: Renderer, width: u32, height: u32) -> u32 need
 pub fn Renderer.sync(mut r: Renderer, mut a: raster2d.Atlas) needs { wgpu.Frame } fails { NoGpu } {
     if a.id == 0 || a.id.to_u64() >= r.images.len() { fail NoGpu { what: "atlas image" } }
     let image = r.images[a.id]
-    if image.target || image.width != a.page.width || image.height != a.page.height ||
+    if image.kind != .Plain || image.width != a.page.width || image.height != a.page.height ||
         a.page.pixels.len() != image.width.to_u64() * image.height.to_u64() ||
         a.dirty.x1 > image.width || a.dirty.y1 > image.height {
         fail NoGpu { what: "atlas size or target" }
@@ -341,7 +370,7 @@ fn Renderer.encode(mut r: Renderer, encoder: wgpu.CommandEncoder, c: raster2d.Ca
         if b.image.to_u64() >= r.images.len() || b.target.to_u64() >= r.images.len() {
             fail NoGpu { what: "unknown image" }
         }
-        if b.target != raster2d.SCREEN && !r.images[b.target.to_u64()].target {
+        if b.target != raster2d.SCREEN && r.images[b.target.to_u64()].kind != .Target {
             fail NoGpu { what: "image is not a render target" }
         }
         if b.quads && b.count > most { most = b.count }

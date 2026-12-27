@@ -1,11 +1,11 @@
-// Browser counterpart to the 3D subset of sys.blood + shim.c.
+// Browser counterpart to the 3D and blit subset of sys.blood + shim.c.
 // Blood owns the scene, shaders, buffers and command sequence. A device is
 // requested up front because the Wasm imports themselves are synchronous.
-const formats = {0x16:'rgba8unorm', 0x1b:'bgra8unorm', 0x28:'rgba16float'}
+const formats = {0x0e:'r32float', 0x16:'rgba8unorm', 0x1b:'bgra8unorm', 0x28:'rgba16float'}
 const filters = [null, 'nearest', 'linear']
 const operations = [null, 'add', 'subtract', 'reverse-subtract', 'min', 'max']
 const factors = [null, 'zero', 'one', 'src', 'one-minus-src', 'src-alpha', 'one-minus-src-alpha',
-  'dst', 'one-minus-dst', 'dst-alpha', 'one-minus-dst-alpha']
+  'dst', 'one-minus-dst', 'dst-alpha', 'one-minus-dst-alpha', 'src-alpha-saturated', 'constant', 'one-minus-constant']
 const depth = 'depth32float'
 const attribute = (shaderLocation, offset, format) => ({shaderLocation, offset, format})
 const mesh = [attribute(0,0,'float32x3'), attribute(1,12,'float32x3'), attribute(2,24,'float32x2')]
@@ -56,6 +56,17 @@ export function sceneImports(adapter, device) {
   }
   const extent = p => [u32(p),u32(p+4),u32(p+8)]
   const blend = p => ({operation:operations[u32(p)],srcFactor:factors[u32(p+4)],dstFactor:factors[u32(p+8)]})
+  function colorTarget(format,p) {
+    const target = {format:formats[format]}
+    if (p) target.blend = {color:blend(p),alpha:blend(p+12)}
+    return target
+  }
+  function textureLayout(linear) {
+    return own(device.createBindGroupLayout({entries:[
+      {binding:0, visibility:GPUShaderStage.FRAGMENT, sampler:{type:linear ? 'filtering' : 'non-filtering'}},
+      {binding:1, visibility:GPUShaderStage.FRAGMENT, texture:{sampleType:linear ? 'float' : 'unfilterable-float'}}
+    ]}))
+  }
   function beginScene(encoder,color,resolve,z,r,g,b,keepDepth=0) {
     const colorAttachments = color ? [{
       view:get(color), resolveTarget:resolve ? get(resolve) : undefined,
@@ -91,15 +102,19 @@ export function sceneImports(adapter, device) {
       size:[w,h], format:depth, sampleCount, usage:GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING
     })),
     wgpuTextureCreateView: texture => own(get(texture).createView()),
+    wgpuTextureGetMipLevelCount: texture => get(texture).mipLevelCount,
+    kw_mip_view(texture,level) {
+      const t = get(texture)
+      if ((level >>> 0) >= t.mipLevelCount) return 0
+      return own(t.createView({dimension:'2d',baseMipLevel:level,mipLevelCount:1,arrayLayerCount:1}))
+    },
     wgpuDeviceCreateSampler: (_,p) => own(device.createSampler({
       magFilter:filters[u32(p+36)], minFilter:filters[u32(p+40)], mipmapFilter:filters[u32(p+44)],
       lodMinClamp:view().getFloat32(p+48,true), lodMaxClamp:view().getFloat32(p+52,true)
     })),
     kw_shadow_sampler: () => own(device.createSampler({compare:'less-equal',magFilter:'linear',minFilter:'linear'})),
-    kw_texture_layout: () => own(device.createBindGroupLayout({entries:[
-      {binding:0, visibility:GPUShaderStage.FRAGMENT, sampler:{}},
-      {binding:1, visibility:GPUShaderStage.FRAGMENT, texture:{}}
-    ]})),
+    kw_texture_layout: () => textureLayout(true),
+    kw_blit_layout: (_,filter) => textureLayout(filter === 2),
     kw_texture_group: (_,layout,sampler,tex) => own(device.createBindGroup({layout:get(layout),entries:[
       {binding:0,resource:get(sampler)}, {binding:1,resource:get(tex)}
     ]})),
@@ -126,14 +141,20 @@ export function sceneImports(adapter, device) {
       if (image) bindGroupLayouts.push(get(image))
       return own(device.createPipelineLayout({bindGroupLayouts}))
     },
+    kw_pipeline(_,layout,shader,vertices,vs,fs,format,p) {
+      if (vertices !== 0) throw Error('Only fullscreen pipelines are supported by kw_pipeline on WebGPU')
+      const module = get(shader)
+      return own(device.createRenderPipeline({
+        layout:get(layout), vertex:{module,entryPoint:cstring(vs)},
+        fragment:{module,entryPoint:cstring(fs),targets:[colorTarget(format,p)]}
+      }))
+    },
     kw_scene_pipeline(_,layout,shader,kind,vs,fs,format,count,p) {
       const module = get(shader), solid = kind < 2
-      const target = {format:formats[format]}
-      if (p) target.blend = {color:blend(p),alpha:blend(p+12)}
       return own(device.createRenderPipeline({
         layout:get(layout),
         vertex:{module,entryPoint:cstring(vs),buffers:layouts[kind]},
-        fragment:fs ? {module,entryPoint:cstring(fs),targets:[target]} : undefined,
+        fragment:fs ? {module,entryPoint:cstring(fs),targets:[colorTarget(format,p)]} : undefined,
         primitive:{cullMode:solid && fs ? 'back' : 'none'},
         depthStencil:{format:depth,depthWriteEnabled:solid,depthCompare:'less-equal'},
         multisample:{count}
@@ -150,6 +171,9 @@ export function sceneImports(adapter, device) {
       },extent(size))
     },
     wgpuDeviceCreateCommandEncoder: () => own(device.createCommandEncoder()),
+    kw_begin_pass: (encoder,color,clear,r,g,b,a) => own(get(encoder).beginRenderPass({colorAttachments:[{
+      view:get(color), clearValue:[r,g,b,a], loadOp:clear ? 'clear' : 'load', storeOp:'store'
+    }]})),
     kw_begin_scene:beginScene,
     kw_begin_scene_with_depth:beginScene,
     wgpuRenderPassEncoderSetPipeline: (pass,pipeline) => get(pass).setPipeline(get(pipeline)),
