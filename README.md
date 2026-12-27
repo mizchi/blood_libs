@@ -52,7 +52,7 @@ The libraries I reach for out of habit, as far as they seemed to suit Blood.
 | [`blas_avx512`](pkgs/blas_avx512) | Optional AVX-512 FP64 kernel with runtime CPU dispatch | Written here |
 | [`blas_wgpu`](pkgs/blas_wgpu) | Optional tiled FP32 matrix multiplication with WebGPU compute | Written here |
 | [`lapack`](pkgs/lapack) | Parallel pivoted LU with optional look-ahead, mixed refinement, Cholesky, QR, least squares and symmetric eigenpairs | [Linear algebra design](https://github.com/mizchi/playground/tree/main/2026-12-20-linalg-lib-design) |
-| [`autograd`](pkgs/autograd) | Trains small models on the CPU, with a Gated DeltaNet layer and the Muon and AdamW optimizers | Written here, after [Qwen3.5](https://huggingface.co/Qwen/Qwen3.5-0.8B) and [PyTorch](https://pytorch.org/) |
+| [`autograd`](pkgs/autograd) | Trains small models on the CPU, with Gated DeltaNet and softmax attention, and the Muon and AdamW optimizers | Written here, after [Qwen3.5](https://huggingface.co/Qwen/Qwen3.5-0.8B) and [PyTorch](https://pytorch.org/) |
 | [`safetensors`](pkgs/safetensors) | Reads and writes the weights of models in the format of Hugging Face | Written here, after [safetensors](https://crates.io/crates/safetensors) |
 | [`game_loop`](pkgs/game_loop) | Frame pacing, input bindings, tweens, animation time and seeded random numbers | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/kagura) |
 | [`pathfinding`](pkgs/pathfinding) | A* paths, weighted reachability and line traversal on rectangular grids | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/kagura) |
@@ -97,7 +97,7 @@ just engine-smoke
 
 [`blas`](pkgs/blas) and [`lapack`](pkgs/lapack) provide serial and parallel CPU operations in pure Blood. The default DGEMM uses FP64. A reusable workspace can tune the block sizes and parallel threshold on the host. [`blas_avx512`](pkgs/blas_avx512) adds an optional native kernel. Select Ozaki-II explicitly to run the INT8 implementation. Both use the same layout for row-major, column-major, transposed and padded matrices. Run `just linalg-test` for native tests or `just linalg-bench` to [compare with system BLAS and LAPACK](bench/linalg) on identical inputs. For FP32 on a compute device, see [blas_wgpu](pkgs/blas_wgpu) and run `just linalg-gpu-test` or `just linalg-gpu-bench`. On macOS, [metal_mps](pkgs/metal_mps) is faster: run `just metal-test` or `just metal-bench`.
 
-[`autograd`](pkgs/autograd) learns from examples. `just recall` trains four small models in seconds and shows [which kind of linear attention can overwrite what it remembers](pkgs/autograd#why-the-delta-rule). `just recall-check` gives the trained weights to transformers in Python and compares the scores.
+[`autograd`](pkgs/autograd) learns from examples. `just recall` trains four small models in seconds and shows [which kind of linear attention can overwrite what it remembers](pkgs/autograd#why-the-delta-rule). `just charlm` [mixes linear and softmax attention](pkgs/autograd#mixing-both-kinds-of-attention) and learns to write. `just recall-check` gives the trained weights to transformers in Python and compares the scores.
 
 ### Kagura
 

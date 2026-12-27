@@ -14,24 +14,35 @@ from transformers.models.qwen3_5.configuration_qwen3_5 import Qwen3_5TextConfig
 OUT = pathlib.Path(__file__).resolve().parents[2] / "pkgs" / "autograd" / "testdata"
 
 
-def config(hidden, heads, mlp):
-    return Qwen3_5TextConfig(
-        hidden_size=hidden, intermediate_size=mlp, num_hidden_layers=1, layer_types=["linear_attention"],
-        linear_num_key_heads=heads, linear_num_value_heads=heads,
-        linear_key_head_dim=hidden // heads, linear_value_head_dim=hidden // heads, linear_conv_kernel_dim=4,
-        num_attention_heads=heads, num_key_value_heads=heads, head_dim=hidden // heads, vocab_size=8,
-    )
+def config(hidden, heads, mlp, **attention):
+    return Qwen3_5TextConfig(**{
+        "hidden_size": hidden, "intermediate_size": mlp, "num_hidden_layers": 1, "layer_types": ["linear_attention"],
+        "linear_num_key_heads": heads, "linear_num_value_heads": heads,
+        "linear_key_head_dim": hidden // heads, "linear_value_head_dim": hidden // heads, "linear_conv_kernel_dim": 4,
+        "num_attention_heads": heads, "num_key_value_heads": heads, "head_dim": hidden // heads, "vocab_size": 8,
+        **attention,
+    })
 
 
-def layer():
+def run(block, x, made):
+    """The output of a layer. Attention also needs the positions, and a mask that hides the future."""
+    mask = torch.full((x.shape[1], x.shape[1]), float("-inf")).triu(1)[None, None]
+    if made.layer_types[0] == "linear_attention":
+        return block(x, position_embeddings=None)
+    made._attn_implementation = "eager"
+    places = qwen.Qwen3_5TextRotaryEmbedding(made)(x, torch.arange(x.shape[1])[None, None])
+    return block(x, position_embeddings=places, attention_mask=mask)
+
+
+def layer(made):
     torch.manual_seed(1)
-    block = qwen.Qwen3_5DecoderLayer(config(16, 2, 24), 0).float()
+    block = qwen.Qwen3_5DecoderLayer(made, 0).float()
     with torch.no_grad():
         for name, p in block.named_parameters():
             p.copy_(torch.rand_like(p) + 0.2 if name.endswith("A_log") else torch.randn_like(p) * 0.4)
-    x = torch.randn(2, 6, 16, requires_grad=True)
-    pull = torch.randn(2, 6, 16)
-    y = block(x, position_embeddings=None)
+    x = torch.randn(2, 6, made.hidden_size, requires_grad=True)
+    pull = torch.randn(2, 6, made.hidden_size)
+    y = run(block, x, made)
     (y * pull).sum().backward()
     out = {"x": x, "pull": pull, "y": y, "grad.x": x.grad}
     for name, p in block.named_parameters():
@@ -66,6 +77,9 @@ def optimizers():
 
 if __name__ == "__main__":
     OUT.mkdir(parents=True, exist_ok=True)
-    for name, make in {"layer": layer, "optim": optimizers}.items():
+    # The defaults of transformers differ from the published models here.
+    rope = {"rope_type": "default", "rope_theta": 10000000, "partial_rotary_factor": 0.25}
+    attention = config(16, 4, 24, layer_types=["full_attention"], num_key_value_heads=2, head_dim=16, rope_parameters=rope)
+    for name, make in {"layer": lambda: layer(config(16, 2, 24)), "attention": lambda: layer(attention), "optim": optimizers}.items():
         save_file({k: v.detach().contiguous().clone() for k, v in make().items()}, OUT / f"{name}.safetensors")
         print(OUT / f"{name}.safetensors")

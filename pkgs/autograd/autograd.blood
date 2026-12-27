@@ -1,4 +1,4 @@
-/// Reverse-mode differentiation of FP32 matrices, with the operations of a Gated DeltaNet layer.
+/// Reverse-mode differentiation of FP32 matrices, with the operations of the layers of Qwen3.5.
 namespace autograd
 
 pub struct Tensor { rows: u64, cols: u64, data: Vec<f32> }
@@ -33,10 +33,12 @@ priv enum Op {
     Silu { x: u64 }
     Softplus { x: u64 }
     Unit { x: u64, width: u64, eps: f32 }
-    Columns { x: u64, from: u64 }
+    Columns { x: u64, from: u64, width: u64 }
     Rows { x: u64, ids: Vec<u64> }
     Conv { x: u64, w: u64, steps: u64 }
     Delta { q: u64, k: u64, v: u64, beta: u64, log_decay: u64, steps: u64, write: Write, states: Vec<f32> }
+    Attention { q: u64, k: u64, v: u64, heads: u64, kv_heads: u64, steps: u64, weights: Vec<f32> }
+    Rope { x: u64, width: u64, rotary: u64, theta: f32, steps: u64 }
     CrossEntropy { x: u64, targets: Vec<u64>, probs: Vec<f32> }
 }
 
@@ -165,12 +167,22 @@ pub fn Tape.rms_norm(mut t: Tape, x: Var, width: u64, eps: f32) -> Var {
     t.scale(y, std.f32.sqrt(n))
 }
 
-pub fn Tape.columns(mut t: Tape, x: Var, from: u64, to: u64) -> Var requires from <= to && to <= t.values[x.id].cols {
+/// Takes columns `from..to`. With `every`, takes them from each run of that many columns.
+pub fn Tape.columns(mut t: Tape, x: Var, from: u64, to: u64, by: Runs = Runs {}) -> Var
+    requires from <= to && to <= by.width(t.values[x.id].cols) && t.values[x.id].cols % by.width(t.values[x.id].cols) == 0 {
     let a = t.values[x.id]
-    let out = Tensor.filled(a.rows, to - from, 0.0)
-    for i in 0..a.rows { for j in from..to { out.data[i * (to - from) + j - from] = a.data[i * a.cols + j] } }
-    record(mut t, .Columns { x: x.id, from }, out)
+    let width = by.width(a.cols)
+    let data = Vec.with_capacity<f32>(a.data.len() / width * (to - from))
+    for run in 0..a.data.len() / width { for j in from..to { data.push(a.data[run * width + j]) } }
+    let out = Tensor { rows: a.rows, cols: a.cols / width * (to - from), data }
+    record(mut t, .Columns { x: x.id, from, width }, out)
 }
+
+/// `every` is the number of columns of a run. 0 means all of them.
+@derive(Copy, Eq, Show)
+pub struct Runs { every: u64 = 0 }
+
+priv fn Runs.width(r: Runs, cols: u64) -> u64 { std.num.max(if r.every == 0 { cols } else { r.every }, 1) }
 
 /// Picks rows by number, which is also how an embedding table is read.
 pub fn Tape.rows(mut t: Tape, x: Var, ids: [u64]) -> Var {
@@ -202,15 +214,7 @@ pub fn Tape.cross_entropy(mut t: Tape, x: Var, targets: [u64]) -> Var requires t
     let sum = 0.0f32
     for i in 0..a.rows {
         let row = probs.items.slice_mut(i * a.cols, (i + 1) * a.cols)
-        let top = row[0]
-        for y in row { top = std.num.max(top, y) }
-        let total = 0.0f32
-        for y in mut row {
-            y = std.f32.exp(y - top)
-            total += y
-        }
-        sum += std.f32.ln(total) + top - a.data[i * a.cols + targets[i]]
-        for y in mut row { y /= total }
+        sum += softmax(mut row) - a.data[i * a.cols + targets[i]]
     }
     let loss = Tensor.filled(1, 1, sum / a.rows.to_f32())
     record(mut t, .CrossEntropy { x: x.id, targets: targets.to_vec(), probs }, loss)

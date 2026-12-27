@@ -38,37 +38,17 @@ priv fn Batch.draw(mut r: rng.Pcg64) -> Batch {
     b
 }
 
-priv struct Param { name: str, value: autograd.Tensor }
-
-priv struct Model { params: Vec<Param>, memory: autograd.Memory }
+priv struct Model { params: Vec<blood_libs.ml.Param>, memory: autograd.Memory }
 
 priv fn Model.new(seed: u64, memory: autograd.Memory) -> Model {
     let r = rng.Pcg64.seeded(seed)
-    let params: Vec<Param> = []
-    params.push(random(mut r, "keys.weight", KEYS, SIZE.hidden, 1.0))
-    params.push(random(mut r, "values.weight", VALUES + 1, SIZE.hidden, 1.0))
-    for (name, rows, cols) in autograd.layer_params(SIZE) {
-        let deviation = if rows > 1 { 1.0 / cols.to_f64().sqrt() } else { 0.0 }
-        let p = random(mut r, "layer.$name", rows, cols, deviation)
-        match name {
-            "linear_attn.norm.weight" => { for x in mut p.value.data { x = 1.0 } }
-            // 1 ステップで失う量を約 2% から始める。
-            "linear_attn.dt_bias" => { for x in mut p.value.data { x = -4.0 } }
-            // 畳み込みは、今のステップをそのまま通す形から始める。
-            "linear_attn.conv1d.weight" => { for i in 0..p.value.data.len() { p.value.data[i] = if i % cols == cols - 1 { 1.0 } else { 0.0 } } }
-            _ => {}
-        }
-        params.push(p)
-    }
-    params.push(random(mut r, "norm.weight", 1, SIZE.hidden, 0.0))
-    params.push(random(mut r, "head.weight", VALUES, SIZE.hidden, 1.0 / SIZE.hidden.to_f64().sqrt()))
+    let params: Vec<blood_libs.ml.Param> = []
+    params.push(blood_libs.ml.random(mut r, "keys.weight", KEYS, SIZE.hidden, 1.0))
+    params.push(blood_libs.ml.random(mut r, "values.weight", VALUES + 1, SIZE.hidden, 1.0))
+    blood_libs.ml.add_layer(mut params, mut r, "layer.", autograd.layer_params(SIZE))
+    params.push(blood_libs.ml.random(mut r, "norm.weight", 1, SIZE.hidden, 0.0))
+    params.push(blood_libs.ml.random(mut r, "head.weight", VALUES, SIZE.hidden, 1.0 / SIZE.hidden.to_f64().sqrt()))
     Model { params, memory }
-}
-
-priv fn random(mut r: rng.Pcg64, name: str, rows: u64, cols: u64, deviation: f64) -> Param {
-    let value = autograd.Tensor.filled(rows, cols, 0.0)
-    for x in mut value.data { x = distr.normal(mut r, 0.0, deviation).to_f32() }
-    Param { name: name.clone(), value }
 }
 
 /// 質問の行だけの、値ごとの点数。
@@ -85,20 +65,11 @@ priv fn Model.scores(m: Model, mut t: autograd.Tape, b: Batch) -> (Vec<autograd.
     (p, s)
 }
 
-@derive(Copy, Eq, Show)
-priv enum Optimizer { Muon, AdamW }
-
-/// 層の中の行列は Muon、残りは AdamW が受け持つ。
-priv fn is_hidden(name: str) -> bool {
-    name.ends_with("_proj.weight") || name.ends_with("_proj_qkv.weight") || name.ends_with("_proj_z.weight")
-}
-
 priv struct Score { rewritten: f64, once: f64, loss: f64 }
 
-priv fn Model.train(mut m: Model, steps: u64, seed: u64, optimizer: Optimizer) {
+priv fn Model.train(mut m: Model, steps: u64, seed: u64, optimizer: blood_libs.ml.Optimizer) {
     let r = rng.Pcg64.seeded(seed + 1000)
-    let adam = autograd.AdamW.new(0.003)
-    let muon = autograd.Muon.new(0.02)
+    let trainer = blood_libs.ml.Trainer.new(optimizer)
     let t = autograd.Tape.new()
     for _ in 0..steps {
         let b = Batch.draw(mut r)
@@ -106,13 +77,7 @@ priv fn Model.train(mut m: Model, steps: u64, seed: u64, optimizer: Optimizer) {
         let (p, s) = m.scores(mut t, b)
         let loss = t.cross_entropy(s, b.answers)
         t.backward(loss)
-        let hidden = 0u64
-        for i in 0..p.len() {
-            if optimizer == .Muon && is_hidden(m.params[i].name) {
-                muon.step(hidden, mut m.params[i].value, t.grad(p[i]))
-                hidden += 1
-            } else { adam.step(i - hidden, mut m.params[i].value, t.grad(p[i])) }
-        }
+        trainer.step(mut m.params, t, p)
     }
 }
 
@@ -170,7 +135,7 @@ priv fn percent(x: f64) -> str {
 priv fn run(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, std.Overflow, safetensors.Error } {
     let steps = 300u64
     let seed = 1u64
-    let optimizer = Optimizer.Muon
+    let optimizer = blood_libs.ml.Optimizer.Muon
     let save: Option<str> = .None
     let i = 0u64
     while i < args.len() {
@@ -201,7 +166,7 @@ priv fn run(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.tasks.Task
         m
     }
     let ms = (std.perf.now_ns() - start) / 1000000
-    std.sys.Stdio.write_out("8 keys, 24 writes, then 8 questions about the latest value. Chance is 6.3%.\n$steps steps with ${if optimizer == .Muon { "Muon" } else { "AdamW" }}, seed $seed, four models at once in $ms ms\n\n")?
+    std.sys.Stdio.write_out("8 keys, 24 writes, then 8 questions about the latest value. Chance is 6.3%.\n$steps steps with ${optimizer.name()}, seed $seed, four models at once in $ms ms\n\n")?
     std.sys.Stdio.write_out("| Memory | Key written once | Key written again |\n| --- | ---: | ---: |\n")?
     for i in 0..models.len() {
         let s = models[i].score()

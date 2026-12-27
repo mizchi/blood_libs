@@ -34,13 +34,18 @@ pub fn Tape.layer(mut t: Tape, s: LayerSize, p: [Var], x: Var, steps: u64, memor
     let h = t.norm(s, x, p[0])
     let attended = t.gated_delta_net(s, p, h, steps, memory)
     let mid = t.add(x, attended)
-    let m = t.norm(s, mid, p[13])
-    let gate = t.linear(m, p[11])
-    let open = t.silu(gate)
-    let up = t.linear(m, p[12])
-    let inner = t.mul(open, up)
-    let down = t.linear(inner, p[10])
-    t.add(mid, down)
+    t.feed_forward(s, mid, p[13], p[10], p[11], p[12])
+}
+
+/// The second half of every layer: x + down(silu(gate(x)) · up(x)), after a normalization.
+fn Tape.feed_forward(mut t: Tape, s: LayerSize, x: Var, norm: Var, down: Var, gate: Var, up: Var) -> Var {
+    let h = t.norm(s, x, norm)
+    let a = t.linear(h, gate)
+    let a = t.silu(a)
+    let b = t.linear(h, up)
+    let y = t.mul(a, b)
+    let y = t.linear(y, down)
+    t.add(x, y)
 }
 
 /// RMS normalization whose weight is stored as the distance from 1.

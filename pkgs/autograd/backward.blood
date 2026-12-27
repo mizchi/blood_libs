@@ -72,10 +72,12 @@ priv fn Tape.step(mut t: Tape, id: u64, op: Op, g: [f32]) {
                 for j in 0..width { t.grads[x][from + j] += by * (g[from + j] - along * y[j]) }
             }
         }
-        .Columns { x, from } => {
-            let cols = t.values[x].cols
-            let n = t.values[id].cols
-            for i in 0..t.values[id].rows { for j in 0..n { t.grads[x][i * cols + from + j] += g[i * n + j] } }
+        .Columns { x, from, width } => {
+            let runs = t.values[x].data.len() / width
+            if runs > 0 {
+                let n = g.len() / runs
+                for run in 0..runs { for j in 0..n { t.grads[x][run * width + from + j] += g[run * n + j] } }
+            }
         }
         .Rows { x, ids } => {
             let cols = t.values[x].cols
@@ -101,6 +103,17 @@ priv fn Tape.step(mut t: Tape, id: u64, op: Op, g: [f32]) {
             axpy(1.0, d.v, mut t.grads[v])
             axpy(1.0, d.beta, mut t.grads[beta])
             axpy(1.0, d.log_decay, mut t.grads[log_decay])
+        }
+        .Attention { q, k, v, heads, kv_heads, steps, weights } => {
+            let d = attention_backward(t.values[q], t.values[k], t.values[v], heads, kv_heads, steps, weights, g)
+            axpy(1.0, d.q, mut t.grads[q])
+            axpy(1.0, d.k, mut t.grads[k])
+            axpy(1.0, d.v, mut t.grads[v])
+        }
+        .Rope { x, width, rotary, theta, steps } => {
+            let turned = g.to_vec()
+            rotate(mut turned[..], t.values[x].cols, width, rotary, theta, steps, true)
+            axpy(1.0, turned, mut t.grads[x])
         }
         .CrossEntropy { x, targets, probs } => {
             let cols = t.values[x].cols
