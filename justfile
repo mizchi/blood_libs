@@ -56,6 +56,9 @@ wgpu-window-test:
 wgpu-bench:
     bash tests/wgpu/run.sh bench
 
+wgpu-compare *args:
+    python3 tests/wgpu/kagura/compare.py "$@"
+
 wgpu-demo:
     bash tests/wgpu/run.sh demo
 

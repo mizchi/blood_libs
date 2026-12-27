@@ -1,0 +1,68 @@
+namespace sprite_compare
+
+fn sprite(side: u32, kind: u32) -> raster2d.Image {
+    let mask = if kind == 0 { [24u32, 24, 60, 255, 255, 60, 24, 24] } else { [24u32, 60, 102, 195, 195, 102, 60, 24] }
+    let rgb: u32 = if side == 2 {
+        if kind == 0 { 0xffffff } else { 0x10c0ff }
+    } else if kind == 0 { 0x53decf } else { 0xffb54d }
+    let image = raster2d.Image.new(side, side, raster2d.CLEAR)
+    for i in 0..(side * side) {
+        if side == 2 || (mask[i / 8] & (1 << (i % 8))) != 0 { image.pixels[i] = raster2d.Color.hex(rgb).bits }
+    }
+    image
+}
+
+fn scene(side: u32) needs { wgpu.Setup, wgpu.Frame, std.sys.Stdio, std.sys.Fs }
+    fails { wgpu_render.NoGpu, std.sys.IoError } {
+    let r = wgpu_render.Renderer.offscreen_with(wgpu.AdapterOptions { backend: .Vulkan })?
+    defer r.close()
+    if side == 2 { std.sys.Stdio.write_out("ADAPTER ${r.info.name} ${r.info.backend}\n")? }
+    let out = r.make_offscreen(1920, 1080)?
+    defer out.close()
+    let a = sprite(side, 0)
+    let b = sprite(side, 1)
+    let plain = [raster2d.Source.whole(r.add(a)?), raster2d.Source.whole(r.add(b)?)]
+    let atlas = raster2d.Atlas.new(3, 32, 32)
+    let .Some(aa) = atlas.add(a) else { fail wgpu_render.NoGpu { what: "atlas a" } }
+    let .Some(ab) = atlas.add(b) else { fail wgpu_render.NoGpu { what: "atlas b" } }
+    assert r.add(atlas.page)? == atlas.id
+    let c = raster2d.Canvas.new()
+    let clear = if side == 2 { raster2d.BLACK } else { raster2d.Color.hex(0x091328) }
+    for mode in ["separate", "atlas", "auto"] {
+        r.set_auto_atlas(mode == "auto")
+        let sources = if mode == "atlas" { [aa, ab] } else { plain }
+        for frame in 0..30u32 {
+            let start = std.perf.now_ns()
+            c.begin(1920, 1080, clear)
+            for i in 0..10000u32 {
+                let x = if side == 2 { i % 256 * 2 } else { (i * 631 + frame * (1 + i % 5)) % 1913 }
+                let y = if side == 2 { i / 256 * 2 } else { (i * i + i * 73 + frame * (1 + i % 3)) % 1073 }
+                c.sprite(sources[i % 2], x.to_f32(), y.to_f32(), side.to_f32(), side.to_f32(), raster2d.WHITE)
+            }
+            let built = std.perf.now_ns()
+            r.render(c, out.screen)?
+            let sent = std.perf.now_ns()
+            r.wait()
+            let done = std.perf.now_ns()
+            if frame >= 5 {
+                std.sys.Stdio.write_out("SAMPLE $side $mode $frame ${r.stats.draws} ${built-start} ${sent-built} ${done-sent}\n")?
+            }
+            if frame == 5 || frame == 29 {
+                let image = out.read(r)?
+                let bytes: Vec<u8> = Vec.with_capacity(image.pixels.len() * 4)
+                for p in image.pixels {
+                    for shift in [0u32, 8, 16, 24] { bytes.push(((p >> shift) & 255).to_u8()) }
+                }
+                std.sys.Fs.write("blood-$side-$mode-$frame.rgba", bytes)?
+            }
+        }
+    }
+    assert wgpu.Setup.error_count() == 0
+}
+
+pub fn main() needs { std.sys.Stdio, std.sys.Fs } fails { wgpu_render.NoGpu, std.sys.IoError } {
+    provide { wgpu.Setup, wgpu.Frame } {
+        scene(2)?
+        scene(8)?
+    }
+}

@@ -1,0 +1,10 @@
+Package {
+    name: "sprite_compare"
+    caps: [.Stdio, .Fs]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "wgpu", allow_ffi: true }
+        Dep { name: "wgpu_render", allow_ffi: true }
+        Dep { name: "raster2d" }
+    ]
+}

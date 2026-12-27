@@ -72,7 +72,10 @@ just wgpu-test          # offscreen Vulkan tests, including comparison with CPU 
 just wgpu-window-test   # GLFW and X11, with Xvfb when DISPLAY is unset
 just wgpu-demo          # write dist/wgpu/beacon.png without opening a window
 just wgpu-bench         # compare 10,000 alternating sprites with automatic batching off and on
+just wgpu-compare ../kagura  # render the same scenes in MoonBit and Blood and check the pixels
 ```
+
+See the [Kagura comparison](tests/wgpu/kagura) for the workloads, results and native build requirements.
 
 ### Ported from MoonBit
 
