@@ -1,0 +1,494 @@
+/// `scene3d.Stage` を wgpu で描く（`engine/draw3d`、`engine/shadow3d`、`engine/renderer3d`）。
+///
+/// 1フレームで送るのは、カメラと光の1組、骨の行列、物の一覧、粒子の4つ。影のパスと画面のパスは
+/// 同じ一覧の違う範囲を読む。
+namespace wgpu_render
+
+const SCENE_SHADER: str = """
+struct Frame {
+  view_projection: mat4x4f,
+  light_projection: mat4x4f,
+  eye: vec4f,
+  sun: vec4f,
+  sun_color: vec4f,
+  ambient: vec4f,
+  shadow: vec4f, // 深度のずらし、影の画像の1画素、影があるか
+  right: vec4f,  // w は画面の右端までの傾き
+  up: vec4f,
+  forward: vec4f,
+  horizon: vec4f, // w は雲の量
+  zenith: vec4f,
+  ground: vec4f,
+  sky_sun: vec4f,
+  sky_sun_color: vec4f,
+  cloud: vec4f,
+}
+@group(0) @binding(0) var<uniform> f: Frame;
+@group(0) @binding(1) var<storage, read> joints: array<vec4f>; // 骨1本につき3行
+@group(0) @binding(2) var shadow_map: texture_depth_2d;
+@group(0) @binding(3) var shadow_sampler: sampler_comparison;
+@group(1) @binding(0) var smp: sampler;
+@group(1) @binding(1) var tex: texture_2d<f32>;
+
+struct Rows { a: vec4f, b: vec4f, c: vec4f }
+fn move_point(m: Rows, p: vec3f) -> vec3f {
+  let h = vec4f(p, 1.0);
+  return vec3f(dot(m.a, h), dot(m.b, h), dot(m.c, h));
+}
+// 縦横で大きさが違っても法線が正しく向くよう、余因子行列で回す。
+fn turn_normal(m: Rows, n: vec3f) -> vec3f {
+  return vec3f(dot(cross(m.b.xyz, m.c.xyz), n), dot(cross(m.c.xyz, m.a.xyz), n), dot(cross(m.a.xyz, m.b.xyz), n));
+}
+fn joint(first: u32, j: u32) -> Rows {
+  let at = (first + j) * 3u;
+  return Rows(joints[at], joints[at + 1u], joints[at + 2u]);
+}
+fn skin(first: u32, j: vec4u, w: vec4f) -> Rows {
+  let a = joint(first, j.x);
+  let b = joint(first, j.y);
+  let c = joint(first, j.z);
+  let d = joint(first, j.w);
+  return Rows(
+    a.a * w.x + b.a * w.y + c.a * w.z + d.a * w.w,
+    a.b * w.x + b.b * w.y + c.b * w.z + d.b * w.w,
+    a.c * w.x + b.c * w.y + c.c * w.z + d.c * w.w,
+  );
+}
+
+struct Thing {
+  @location(3) a: vec4f,
+  @location(4) b: vec4f,
+  @location(5) c: vec4f,
+  @location(6) color: vec4f,
+  @location(7) extra: vec2u, // 骨の始まり、材質
+}
+struct Solid {
+  @builtin(position) position: vec4f,
+  @location(0) world: vec3f,
+  @location(1) normal: vec3f,
+  @location(2) uv: vec2f,
+  @location(3) color: vec4f,
+  @location(4) @interpolate(flat) material: vec4f,
+}
+fn solid(t: Thing, p: vec3f, n: vec3f, uv: vec2f) -> Solid {
+  let m = Rows(t.a, t.b, t.c);
+  let world = move_point(m, p);
+  return Solid(f.view_projection * vec4f(world, 1.0), world, turn_normal(m, n), uv, t.color, unpack4x8unorm(t.extra.y));
+}
+@vertex fn vs_mesh(@location(0) p: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f, t: Thing) -> Solid {
+  return solid(t, p, n, uv);
+}
+@vertex fn vs_skinned(@location(0) p: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f,
+                      @location(8) j: vec4u, @location(9) w: vec4f, t: Thing) -> Solid {
+  let s = skin(t.extra.x, j, w);
+  return solid(t, move_point(s, p), turn_normal(s, n), uv);
+}
+@vertex fn vs_shadow_mesh(@location(0) p: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f, t: Thing) -> @builtin(position) vec4f {
+  return f.light_projection * vec4f(move_point(Rows(t.a, t.b, t.c), p), 1.0);
+}
+@vertex fn vs_shadow_skinned(@location(0) p: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f,
+                             @location(8) j: vec4u, @location(9) w: vec4f, t: Thing) -> @builtin(position) vec4f {
+  return f.light_projection * vec4f(move_point(Rows(t.a, t.b, t.c), move_point(skin(t.extra.x, j, w), p)), 1.0);
+}
+
+// 1 なら日なた、0 なら日陰。範囲の外は日なた。
+fn sunlit(world: vec3f) -> f32 {
+  let p = f.light_projection * vec4f(world, 1.0);
+  let uv = vec2f(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+  var lit = 0.0;
+  let at = array<vec2f, 4>(vec2f(-0.94, -0.34), vec2f(0.94, 0.34), vec2f(-0.34, 0.94), vec2f(0.34, -0.94));
+  for (var i = 0u; i < 4u; i++) {
+    lit += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + at[i] * f.shadow.y, p.z - f.shadow.x);
+  }
+  let outside = f.shadow.z == 0.0 || any(uv < vec2f(0.0)) || any(uv > vec2f(1.0)) || p.z > 1.0;
+  return select(lit * 0.25, 1.0, outside);
+}
+
+const PI = 3.14159265359;
+fn schlick_ggx(d: f32, roughness: f32) -> f32 {
+  let r = roughness + 1.0;
+  let k = r * r / 8.0;
+  return d / (d * (1.0 - k) + k);
+}
+@fragment fn fs_solid(in: Solid) -> @location(0) vec4f {
+  let texel = textureSample(tex, smp, in.uv);
+  let albedo = texel.rgb * in.color.rgb;
+  let alpha = texel.a * in.color.a;
+  let n = normalize(in.normal);
+  let l = -f.sun.xyz;
+  let ndotl = max(dot(n, l), 0.0);
+  let glow = albedo * in.material.z;
+  if (in.material.w < 0.5) {
+    return vec4f(albedo * (f.sun_color.rgb * ndotl * sunlit(in.world) + f.ambient.rgb) + glow, alpha);
+  }
+  let metallic = in.material.x;
+  let roughness = in.material.y;
+  let v = normalize(f.eye.xyz - in.world);
+  let h = normalize(v + l);
+  let ndotv = max(dot(n, v), 0.0);
+  let ndoth = max(dot(n, h), 0.0);
+  let a2 = pow(roughness, 4.0);
+  let spread = ndoth * ndoth * (a2 - 1.0) + 1.0;
+  let f0 = mix(vec3f(0.04), albedo, metallic);
+  let fresnel = f0 + (1.0 - f0) * pow(clamp(1.0 - max(dot(h, v), 0.0), 0.0, 1.0), 5.0);
+  let specular = a2 / (PI * spread * spread) * schlick_ggx(ndotv, roughness) * schlick_ggx(ndotl, roughness) * fresnel / (4.0 * ndotv * ndotl + 0.0001);
+  let diffuse = (vec3f(1.0) - fresnel) * (1.0 - metallic) * albedo / PI;
+  let lo = (diffuse + specular) * f.sun_color.rgb * ndotl * sunlit(in.world + n * 0.04);
+  return vec4f(lo + f.ambient.rgb * albedo + glow, alpha);
+}
+
+struct SkyOut { @builtin(position) position: vec4f, @location(0) direction: vec3f }
+@vertex fn vs_sky(@builtin(vertex_index) i: u32) -> SkyOut {
+  let at = vec2f(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0);
+  return SkyOut(vec4f(at, 1.0, 1.0), f.forward.xyz + f.right.xyz * (at.x * f.right.w) + f.up.xyz * (at.y * f.up.w));
+}
+@fragment fn fs_sky(in: SkyOut) -> @location(0) vec4f {
+  let d = normalize(in.direction);
+  var color = mix(f.horizon.rgb, f.zenith.rgb, smoothstep(0.0, 0.8, d.y));
+  color = mix(color, f.ground.rgb, smoothstep(0.0, 0.65, -d.y));
+  let p = d.xz / max(0.18, d.y + 0.12);
+  let bands = sin(p.x * 1.6 + p.y * 0.5 + sin(p.y * 2.2)) * sin(p.y * 2.6 - p.x * 0.7);
+  let cloud = smoothstep(1.0 - f.horizon.w * 1.7, 1.01, bands) * smoothstep(0.02, 0.22, d.y);
+  color = mix(color, f.cloud.rgb, cloud * 0.65);
+  let sun = dot(d, f.sky_sun.xyz);
+  color += f.sky_sun_color.rgb * (pow(max(sun, 0.0), 32.0) * 0.18 + smoothstep(0.9992, 0.9997, sun) * 0.8) * (1.0 - cloud * 0.65);
+  return vec4f(color, 1.0);
+}
+
+struct SparkOut { @builtin(position) position: vec4f, @location(0) color: vec4f }
+@vertex fn vs_spark(@builtin(vertex_index) i: u32, @location(0) center: vec4f, @location(1) color: vec4f) -> SparkOut {
+  let corner = array<vec2f, 6>(vec2f(-1.0, -1.0), vec2f(1.0, -1.0), vec2f(1.0, 1.0), vec2f(-1.0, -1.0), vec2f(1.0, 1.0), vec2f(-1.0, 1.0))[i];
+  let world = center.xyz + center.w * (corner.x * f.right.xyz + corner.y * f.up.xyz);
+  return SparkOut(f.view_projection * vec4f(world, 1.0), color);
+}
+@fragment fn fs_spark(in: SparkOut) -> @location(0) vec4f { return in.color; }
+"""
+
+/// GPU に置いた形。
+@derive(Copy)
+struct Model { vertices: wgpu.Buffer, vertex_bytes: u64, indices: wgpu.Buffer, index_count: u32, skinned: bool, image: u32 }
+
+@derive(Copy)
+struct Look { mesh: wgpu.RenderPipeline, skinned: wgpu.RenderPipeline, sky: wgpu.RenderPipeline, adding: wgpu.RenderPipeline, covering: wgpu.RenderPipeline }
+
+/// 画面の大きさに合わせて作る、深度と、ならす前の色。
+@derive(Copy)
+struct Backing { width: u32, height: u32, format: u32, depth: wgpu.Texture, depth_view: wgpu.TextureView, color: Option<(wgpu.Texture, wgpu.TextureView)> }
+
+/// GPU に出す範囲の始まりと数。影には `cast` から、画面には `seen` から。
+@derive(Copy)
+struct Span { model: u32, seen: u32, seen_count: u32, cast: u32, cast_count: u32 }
+
+/// 3Dを描く側。`Renderer` と同じデバイスを使う。
+pub struct Scenery {
+    device: wgpu.Device
+    shader: wgpu.ShaderModule
+    /// 影を読む側と、影を描く側のグループ。
+    scene_layout: wgpu.BindGroupLayout
+    shadow_layout: wgpu.BindGroupLayout
+    scene_pipelines: wgpu.PipelineLayout
+    shadow_pipelines: wgpu.PipelineLayout
+    scene_group: wgpu.BindGroup
+    shadow_group: wgpu.BindGroup
+    shadow_size: u32
+    shadow_map: wgpu.Texture
+    shadow_view: wgpu.TextureView
+    shadow_sampler: wgpu.Sampler
+    shadow_mesh: wgpu.RenderPipeline
+    shadow_skinned: wgpu.RenderPipeline
+    looks: Vec<(u32, Look)>
+    samples: u32
+    models: Vec<Model>
+    frame: wgpu.Buffer
+    joints: Stream
+    things: Stream
+    sparks: Stream
+    backing: Option<Backing>
+    spans: Vec<Span>
+    stats: Stats
+}
+
+/// `shadow_size` は影の画像の一辺。`samples` は 1 か 4（4 なら輪郭がなめらかになる）。
+pub fn Scenery.new(r: Renderer, shadow_size: u32, samples: u32) -> Scenery needs { wgpu.Setup } fails { NoGpu } {
+    if (samples != 1 && samples != 4) || !r.info.limits.fits(shadow_size, shadow_size) {
+        fail NoGpu { what: "shadow size or sample count" }
+    }
+    let device = r.device
+    let .Some(shader) = wgpu.Setup.shader(device, SCENE_SHADER) else { fail NoGpu { what: "scene shader" } }
+    errdefer wgpu.Setup.release_shader(shader)
+    let scene_layout = wgpu.Setup.scene_layout(device, 1)
+    errdefer wgpu.Setup.release_bind_group_layout(scene_layout)
+    let shadow_layout = wgpu.Setup.scene_layout(device, 0)
+    errdefer wgpu.Setup.release_bind_group_layout(shadow_layout)
+    let scene_pipelines = wgpu.Setup.scene_pipeline_layout(device, scene_layout, .Some(r.groups))
+    errdefer wgpu.Setup.release_pipeline_layout(scene_pipelines)
+    let shadow_pipelines = wgpu.Setup.scene_pipeline_layout(device, shadow_layout, .None)
+    errdefer wgpu.Setup.release_pipeline_layout(shadow_pipelines)
+    let .Some(shadow_map) = wgpu.Setup.depth_texture(device, shadow_size, shadow_size, 1) else { fail NoGpu { what: "shadow map" } }
+    errdefer wgpu.Setup.release_texture(shadow_map)
+    let .Some(shadow_view) = wgpu.Setup.create_view(shadow_map, .None) else { fail NoGpu { what: "shadow view" } }
+    errdefer wgpu.Setup.release_view(shadow_view)
+    let .Some(sampler) = wgpu.Setup.shadow_sampler(device) else { fail NoGpu { what: "shadow sampler" } }
+    errdefer wgpu.Setup.release_sampler(sampler)
+    let frame = stream(device, wgpu.BUFFER_UNIFORM, scene3d.FRAME_FLOATS * 4)?.buffer
+    errdefer wgpu.Setup.release_buffer(frame)
+    let joints = stream(device, wgpu.BUFFER_STORAGE, 48 * 256)?
+    errdefer wgpu.Setup.release_buffer(joints.buffer)
+    let .Some(shadow_mesh) = wgpu.Setup.scene_pipeline(device, shadow_pipelines, shader, wgpu.DRAW_MESH, c"vs_shadow_mesh", .None, 0, 1, .None)
+        else { fail NoGpu { what: "shadow pipeline" } }
+    errdefer wgpu.Setup.release_pipeline(shadow_mesh)
+    let .Some(shadow_skinned) = wgpu.Setup.scene_pipeline(device, shadow_pipelines, shader, wgpu.DRAW_SKINNED, c"vs_shadow_skinned", .None, 0, 1, .None)
+        else { fail NoGpu { what: "shadow pipeline" } }
+    errdefer wgpu.Setup.release_pipeline(shadow_skinned)
+    let things = stream(device, wgpu.BUFFER_VERTEX, 1 << 16)?
+    errdefer wgpu.Setup.release_buffer(things.buffer)
+    let sparks = stream(device, wgpu.BUFFER_VERTEX, 1 << 12)?
+    Scenery {
+        device: device, shader: shader, scene_layout: scene_layout, shadow_layout: shadow_layout
+        scene_pipelines: scene_pipelines, shadow_pipelines: shadow_pipelines
+        scene_group: wgpu.Setup.scene_group(device, scene_layout, frame, joints.buffer, .Some(shadow_view), .Some(sampler))
+        shadow_group: wgpu.Setup.scene_group(device, shadow_layout, frame, joints.buffer, .None, .None)
+        shadow_size: shadow_size, shadow_map: shadow_map, shadow_view: shadow_view, shadow_sampler: sampler
+        shadow_mesh: shadow_mesh, shadow_skinned: shadow_skinned, looks: [], samples: samples, models: []
+        frame: frame, joints: joints, things: things, sparks: sparks
+        backing: .None, spans: [], stats: Stats {}
+    }
+}
+
+pub fn Scenery.close(move s: Scenery) needs { wgpu.Setup } {
+    for m in s.models {
+        wgpu.Setup.release_buffer(m.vertices)
+        wgpu.Setup.release_buffer(m.indices)
+    }
+    s.models.clear()
+    for (_, k) in s.looks { for p in [k.mesh, k.skinned, k.sky, k.adding, k.covering] { wgpu.Setup.release_pipeline(p) } }
+    s.looks.clear()
+    s.drop_backing()
+    wgpu.Setup.release_pipeline(s.shadow_mesh)
+    wgpu.Setup.release_pipeline(s.shadow_skinned)
+    wgpu.Setup.release_bind_group(s.scene_group)
+    wgpu.Setup.release_bind_group(s.shadow_group)
+    for b in [s.frame, s.joints.buffer, s.things.buffer, s.sparks.buffer] { wgpu.Setup.release_buffer(b) }
+    wgpu.Setup.release_sampler(s.shadow_sampler)
+    wgpu.Setup.release_view(s.shadow_view)
+    wgpu.Setup.release_texture(s.shadow_map)
+    wgpu.Setup.release_pipeline_layout(s.scene_pipelines)
+    wgpu.Setup.release_pipeline_layout(s.shadow_pipelines)
+    wgpu.Setup.release_bind_group_layout(s.scene_layout)
+    wgpu.Setup.release_bind_group_layout(s.shadow_layout)
+    wgpu.Setup.release_shader(s.shader)
+}
+
+fn Scenery.drop_backing(mut s: Scenery) needs { wgpu.Setup } {
+    let .Some(b) = s.backing else { return }
+    wgpu.Setup.release_view(b.depth_view)
+    wgpu.Setup.release_texture(b.depth)
+    if b.color is .Some((texture, view)) {
+        wgpu.Setup.release_view(view)
+        wgpu.Setup.release_texture(texture)
+    }
+    s.backing = .None
+}
+
+/// 形を GPU に置き、`stage` にも登録して番号を返す。`image` は `Renderer.add` の番号（0 は白）。
+pub fn Scenery.add(mut s: Scenery, r: Renderer, mut stage: scene3d.Stage, m: scene3d.mesh.Mesh, image: u32) -> u32 needs { wgpu.Setup, wgpu.Frame } fails { NoGpu } {
+    if s.device != r.device || stage.buckets.len() != s.models.len() || image.to_u64() >= r.images.len() {
+        fail NoGpu { what: "model owner or texture" }
+    }
+    if m.indices.len() == 0 || m.words.len() == 0 || m.words.len() % m.stride() != 0 {
+        fail NoGpu { what: "mesh data" }
+    }
+    let vertex_bytes = m.words.len() * 4
+    let index_bytes = m.indices.len() * 4
+    if vertex_bytes > r.info.limits.max_buffer_size || index_bytes > r.info.limits.max_buffer_size {
+        fail NoGpu { what: "mesh size" }
+    }
+    let vertices = stream(s.device, wgpu.BUFFER_VERTEX, vertex_bytes)?.buffer
+    errdefer wgpu.Setup.release_buffer(vertices)
+    let indices = stream(s.device, wgpu.BUFFER_INDEX, index_bytes)?.buffer
+    wgpu.Frame.write_u32(r.queue, vertices, 0, m.words[..], std.ffi.CSize.from_u64(vertex_bytes))
+    wgpu.Frame.write_u32(r.queue, indices, 0, m.indices[..], std.ffi.CSize.from_u64(index_bytes))
+    let model = stage.add(m)
+    assert model.to_u64() == s.models.len()
+    s.models.push(Model {
+        vertices: vertices, vertex_bytes: vertex_bytes, indices: indices, index_count: m.indices.len().to_u32(), skinned: m.skinned, image: image
+    })
+    model
+}
+
+fn Scenery.look(mut s: Scenery, format: u32) -> Look needs { wgpu.Setup } fails { NoGpu } {
+    for (known, look) in s.looks { if known == format { return look } }
+    let mesh = s.pipeline(wgpu.DRAW_MESH, c"vs_mesh", c"fs_solid", format, .None)?
+    errdefer wgpu.Setup.release_pipeline(mesh)
+    let skinned = s.pipeline(wgpu.DRAW_SKINNED, c"vs_skinned", c"fs_solid", format, .None)?
+    errdefer wgpu.Setup.release_pipeline(skinned)
+    let sky = s.pipeline(wgpu.DRAW_SKY, c"vs_sky", c"fs_sky", format, .None)?
+    errdefer wgpu.Setup.release_pipeline(sky)
+    let adding = s.pipeline(wgpu.DRAW_SPARKS, c"vs_spark", c"fs_spark", format, blend_state(raster2d.ADD))?
+    errdefer wgpu.Setup.release_pipeline(adding)
+    let covering = s.pipeline(wgpu.DRAW_SPARKS, c"vs_spark", c"fs_spark", format, blend_state(raster2d.ALPHA))?
+    let look = Look { mesh: mesh, skinned: skinned, sky: sky, adding: adding, covering: covering }
+    s.looks.push((format, look))
+    look
+}
+
+fn Scenery.pipeline(s: Scenery, kind: u32, vs: std.ffi.CStr, fs: std.ffi.CStr, format: u32, blend: Option<wgpu.BlendState>) -> wgpu.RenderPipeline needs { wgpu.Setup } fails { NoGpu } {
+    let .Some(p) = wgpu.Setup.scene_pipeline(s.device, s.scene_pipelines, s.shader, kind, vs, .Some(fs), format, s.samples, blend)
+        else { fail NoGpu { what: "scene pipeline" } }
+    p
+}
+
+fn Scenery.fit(mut s: Scenery, to: Screen) -> Backing needs { wgpu.Setup } fails { NoGpu } {
+    if s.backing is .Some(b) { if b.width == to.width && b.height == to.height && b.format == to.format { return b } }
+    s.drop_backing()
+    let .Some(depth) = wgpu.Setup.depth_texture(s.device, to.width, to.height, s.samples) else { fail NoGpu { what: "depth" } }
+    errdefer wgpu.Setup.release_texture(depth)
+    let .Some(depth_view) = wgpu.Setup.create_view(depth, .None) else { fail NoGpu { what: "depth view" } }
+    errdefer wgpu.Setup.release_view(depth_view)
+    let color: Option<(wgpu.Texture, wgpu.TextureView)> = .None
+    if s.samples > 1 {
+        let .Some(texture) = wgpu.Setup.create_texture(s.device, wgpu.TextureDescriptor {
+            next: std.ffi.Ptr.null(), label: wgpu.StringView.empty(), usage: wgpu.TEXTURE_RENDER, dimension: 2
+            size: wgpu.Extent3D { width: to.width, height: to.height, layers: 1 }, format: to.format
+            mip_level_count: 1, sample_count: s.samples, view_format_count: 0, view_formats: std.ffi.Ptr.null()
+        }) else { fail NoGpu { what: "samples" } }
+        errdefer wgpu.Setup.release_texture(texture)
+        let .Some(view) = wgpu.Setup.create_view(texture, .None) else { fail NoGpu { what: "samples view" } }
+        color = .Some((texture, view))
+    }
+    let b = Backing { width: to.width, height: to.height, format: to.format, depth: depth, depth_view: depth_view, color: color }
+    s.backing = .Some(b)
+    b
+}
+
+// ---- 1フレーム ----------------------------------------------------------
+
+/// 場面を描き、その上に `c` を重ねる。
+pub fn Renderer.render_scene(mut r: Renderer, mut s: Scenery, stage: scene3d.Stage, c: raster2d.Canvas, screen: Screen) needs { wgpu.Setup, wgpu.Frame } fails { NoGpu } {
+    if screen.device != r.device || s.device != r.device || stage.buckets.len() != s.models.len() || !r.info.limits.fits(screen.width, screen.height) {
+        fail NoGpu { what: "scene owner or screen size" }
+    }
+    let encoder = wgpu.Frame.encoder(r.device, .None)
+    errdefer wgpu.Frame.release_encoder(encoder)
+    s.encode(r, encoder, stage, screen)?
+    r.encode(encoder, c, screen, true)?
+    r.submit(encoder)
+}
+
+fn Scenery.upload(mut s: Scenery, queue: wgpu.Queue, limits: wgpu.Limits, stage: scene3d.Stage) needs { wgpu.Setup, wgpu.Frame } fails { NoGpu } {
+    let frame = stage.frame(1.0 / s.shadow_size.to_f64())
+    wgpu.Frame.write_f32(queue, s.frame, 0, frame[..], std.ffi.CSize.from_u64(scene3d.FRAME_FLOATS * 4))
+
+    let joint_bytes = stage.joints.len() * 48
+    if joint_bytes > s.joints.size {
+        s.joints.reserve(s.device, wgpu.BUFFER_STORAGE, joint_bytes, limits.max_storage_binding_size)?
+        wgpu.Setup.release_bind_group(s.scene_group)
+        wgpu.Setup.release_bind_group(s.shadow_group)
+        s.scene_group = wgpu.Setup.scene_group(s.device, s.scene_layout, s.frame, s.joints.buffer, .Some(s.shadow_view), .Some(s.shadow_sampler))
+        s.shadow_group = wgpu.Setup.scene_group(s.device, s.shadow_layout, s.frame, s.joints.buffer, .None, .None)
+    }
+    if joint_bytes > 0 { wgpu.Frame.write_joints(queue, s.joints.buffer, 0, stage.joints[..], std.ffi.CSize.from_u64(joint_bytes)) }
+
+    let total: u64 = 0
+    for b in stage.buckets { total += b.len() }
+    s.things.reserve(s.device, wgpu.BUFFER_VERTEX, total * 64, limits.max_buffer_size)?
+    s.spans.clear()
+    let at: u64 = 0
+    for k in 0..stage.buckets.len() {
+        if stage.buckets[k].len() == 0 { continue }
+        let start = at
+        at = s.write_things(queue, stage.buckets[k].seen, at)
+        let both = at
+        at = s.write_things(queue, stage.buckets[k].both, at)
+        let both_end = at
+        at = s.write_things(queue, stage.buckets[k].cast, at)
+        s.spans.push(Span {
+            model: k.to_u32(), seen: start.to_u32(), seen_count: (both_end - start).to_u32(), cast: both.to_u32(), cast_count: (at - both).to_u32()
+        })
+    }
+
+    let adding = stage.adding.len() * 20
+    let covering = stage.covering.len() * 20
+    s.sparks.reserve(s.device, wgpu.BUFFER_VERTEX, adding + covering, limits.max_buffer_size)?
+    if adding > 0 { wgpu.Frame.write_sparks(queue, s.sparks.buffer, 0, stage.adding[..], std.ffi.CSize.from_u64(adding)) }
+    if covering > 0 { wgpu.Frame.write_sparks(queue, s.sparks.buffer, adding, stage.covering[..], std.ffi.CSize.from_u64(covering)) }
+}
+
+/// `at` 番目から書いて、次の番号を返す。
+fn Scenery.write_things(s: Scenery, queue: wgpu.Queue, things: Vec<[u32; 16]>, at: u64) -> u64 needs { wgpu.Frame } {
+    if things.len() > 0 { wgpu.Frame.write_things(queue, s.things.buffer, at * 64, things[..], std.ffi.CSize.from_u64(things.len() * 64)) }
+    at + things.len()
+}
+
+fn Scenery.encode(mut s: Scenery, r: Renderer, encoder: wgpu.CommandEncoder, stage: scene3d.Stage, to: Screen) needs { wgpu.Setup, wgpu.Frame } fails { NoGpu } {
+    let look = s.look(to.format)?
+    let backing = s.fit(to)?
+    s.upload(r.queue, r.info.limits, stage)?
+    s.stats = Stats {}
+    let none = std.ffi.CSize.from_u64(0)
+    if stage.shade.is_some() {
+        let pass = wgpu.Frame.begin_scene(encoder, .None, .None, s.shadow_view, 0.0, 0.0, 0.0)
+        wgpu.Frame.set_bind_group(pass, 0, s.shadow_group, none, .None)
+        s.solids(pass, r, false, s.shadow_mesh, s.shadow_skinned)
+        wgpu.Frame.end_pass(pass)
+        wgpu.Frame.release_pass(pass)
+        s.stats.passes += 1
+    }
+    let k = stage.clear
+    let resolve: Option<wgpu.TextureView> = if backing.color.is_some() { .Some(to.view) } else { .None }
+    let color = if backing.color is .Some((_, view)) { view } else { to.view }
+    let pass = wgpu.Frame.begin_scene(
+        encoder, .Some(color), resolve, backing.depth_view, k.r().to_f32() / 255.0, k.g().to_f32() / 255.0, k.b().to_f32() / 255.0
+    )
+    wgpu.Frame.set_bind_group(pass, 0, s.scene_group, none, .None)
+    // 空と粒子は画像を使わないが、枠は埋めておく必要がある。
+    wgpu.Frame.set_bind_group(pass, 1, r.images[0].group, none, .None)
+    s.solids(pass, r, true, look.mesh, look.skinned)
+    // 空は、何も描かれなかった画素だけを塗る。
+    if stage.sky.is_some() {
+        wgpu.Frame.set_pipeline(pass, look.sky)
+        wgpu.Frame.draw(pass, 3, 1, 0, 0)
+        s.stats.draws += 1
+    }
+    let adding = stage.adding.len().to_u32()
+    let covering = stage.covering.len().to_u32()
+    if adding + covering > 0 {
+        wgpu.Frame.set_vertex_buffer(pass, 0, s.sparks.buffer, 0, (adding + covering).to_u64() * 20)
+        for (pipeline, first, count) in [(look.covering, adding, covering), (look.adding, 0, adding)] {
+            if count == 0 { continue }
+            wgpu.Frame.set_pipeline(pass, pipeline)
+            wgpu.Frame.draw(pass, 6, count, 0, first)
+            s.stats.draws += 1
+            s.stats.vertices += count.to_u64() * 6
+        }
+    }
+    wgpu.Frame.end_pass(pass)
+    wgpu.Frame.release_pass(pass)
+    s.stats.passes += 1
+}
+
+/// 形ごとに1回ずつ描く。`eye` なら画面、そうでなければ影の範囲。
+fn Scenery.solids(mut s: Scenery, pass: wgpu.RenderPass, r: Renderer, eye: bool, mesh: wgpu.RenderPipeline, skinned: wgpu.RenderPipeline) needs { wgpu.Frame } {
+    if s.spans.is_empty() { return }
+    wgpu.Frame.set_vertex_buffer(pass, 1, s.things.buffer, 0, s.things.size)
+    let bound: Option<bool> = .None
+    let image: u32 = 0
+    for span in s.spans {
+        let count = if eye { span.seen_count } else { span.cast_count }
+        if count == 0 { continue }
+        let m = s.models[span.model.to_u64()]
+        if bound != .Some(m.skinned) {
+            wgpu.Frame.set_pipeline(pass, if m.skinned { skinned } else { mesh })
+            bound = .Some(m.skinned)
+        }
+        if eye && image != m.image {
+            wgpu.Frame.set_bind_group(pass, 1, r.images[m.image.to_u64()].group, std.ffi.CSize.from_u64(0), .None)
+            image = m.image
+        }
+        wgpu.Frame.set_vertex_buffer(pass, 0, m.vertices, 0, m.vertex_bytes)
+        wgpu.Frame.set_index_buffer(pass, m.indices, wgpu.INDEX_U32, 0, m.index_count.to_u64() * 4)
+        wgpu.Frame.draw_indexed(pass, m.index_count, count, 0, 0, if eye { span.seen } else { span.cast })
+        s.stats.draws += 1
+        s.stats.vertices += count.to_u64() * m.index_count.to_u64()
+    }
+}

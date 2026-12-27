@@ -1,0 +1,85 @@
+namespace wgpu
+
+@derive(Copy, Eq, Show)
+pub enum Backend { Auto, Vulkan, GL }
+
+@derive(Copy, Eq, Show)
+pub enum Power { Default, Low, High }
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Discrete, Integrated, Cpu, Other }
+
+/// 窓ありでも画面なしでも同じ選択条件を使う。fallback はソフトウェア実装を要求する。
+@derive(Copy, Eq, Show)
+pub struct AdapterOptions {
+    backend: Backend = .Auto
+    power: Power = .High
+    force_fallback: bool = false
+}
+
+/// バックエンドはインスタンスを作る時点で絞る。
+pub fn AdapterOptions.instance(o: AdapterOptions) -> Option<Instance> needs { Setup } {
+    Setup.instance(match o.backend { .Auto => 0, .Vulkan => 1, .GL => 2 })
+}
+
+/// 窓に描く場合は、そのサーフェスを扱えるアダプターに限る。
+pub fn AdapterOptions.request(o: AdapterOptions, instance: Instance, surface: Option<Surface>) -> Option<Adapter> needs { Setup } {
+    let power: u32 = match o.power { .Default => 0, .Low => 1, .High => 2 }
+    Setup.adapter(instance, surface, power, if o.force_fallback { 1 } else { 0 })
+}
+
+@repr(C) @derive(Copy)
+pub struct RawInfo {
+    buffer_size: u64 = 0
+    storage_size: u64 = 0
+    dimension: u32 = 0
+    backend: u32 = 0
+    kind: u32 = 0
+    vendor_id: u32 = 0
+    device_id: u32 = 0
+}
+
+@derive(Copy, Eq, Show)
+pub struct Limits {
+    max_buffer_size: u64
+    max_storage_binding_size: u64
+    max_texture_2d: u32
+}
+
+pub fn Limits.fits(l: Limits, width: u32, height: u32) -> bool {
+    width > 0 && height > 0 && width <= l.max_texture_2d && height <= l.max_texture_2d
+}
+
+pub struct AdapterInfo {
+    name: str
+    backend: str
+    kind: Kind
+    vendor_id: u32
+    device_id: u32
+    limits: Limits
+}
+
+/// 名前を所有するため、アダプター解放後にもログなどに使える。
+pub fn Adapter.info(a: Adapter) -> Option<AdapterInfo> needs { Setup } {
+    let raw = RawInfo {}
+    let name: Vec<u8> = Vec.filled(256, 0u8)
+    let n = Setup.info(a, mut raw, mut name)
+    if n == std.u64.MAX { return .None }
+    if n > name.len() {
+        name = Vec.filled(n, 0u8)
+        if Setup.info(a, mut raw, mut name) != n { return .None }
+    }
+    name.truncate(n)
+    let label = std.text.from_utf8(name) ?? return .None
+    let backend = match raw.backend {
+        4 => "D3D12"
+        5 => "Metal"
+        6 => "Vulkan"
+        7 => "OpenGL"
+        8 => "OpenGL ES"
+        _ => "Other"
+    }
+    let kind: Kind = match raw.kind { 1 => .Discrete, 2 => .Integrated, 3 => .Cpu, _ => .Other }
+    let limits = Limits { max_buffer_size: raw.buffer_size, max_storage_binding_size: raw.storage_size, max_texture_2d: raw.dimension };
+    .Some(AdapterInfo { name: move label, backend: backend, kind: kind, vendor_id: raw.vendor_id, device_id: raw.device_id, limits: limits })
+}

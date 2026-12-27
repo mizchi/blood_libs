@@ -46,3 +46,6 @@ __pycache__/
 /dist/wit-bind-official/
 /dist/wit-bind-readme/
 /bench/wit_bind/Cargo.lock
+/pkgs/wgpu/vendor/
+/pkgs/wgpu_glfw/vendor/
+/dist/wgpu/

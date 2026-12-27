@@ -1,0 +1,23 @@
+namespace wgpu_glfw
+
+/// GLFW のウィンドウ。
+@derive(Copy, Eq) @repr(transparent) pub struct Window { priv raw: u64 }
+
+pub extern service Glfw {
+    fn init() -> i32 = "glfwInit"
+    fn terminate() = "glfwTerminate"
+    fn hint(name: i32, value: i32) = "glfwWindowHint"
+    fn create_window(width: i32, height: i32, title: std.ffi.CStr, monitor: Option<std.ffi.Ptr<u8>>, share: Option<Window>) -> Option<Window> = "glfwCreateWindow"
+    fn destroy_window(window: Window) = "glfwDestroyWindow"
+    fn set_input_mode(window: Window, mode: i32, value: i32) = "glfwSetInputMode"
+    fn poll_events() = "glfwPollEvents"
+    fn should_close(window: Window) -> i32 = "glfwWindowShouldClose"
+    fn framebuffer_size(window: Window, mut width: i32, mut height: i32) = "glfwGetFramebufferSize"
+    fn set_window_size(window: Window, width: i32, height: i32) = "glfwSetWindowSize"
+    fn key(window: Window, key: i32) -> i32 = "glfwGetKey"
+    fn mouse(window: Window, @ptr mut at: [f64], mut buttons: u32) = "kw_mouse"
+    fn surface(instance: wgpu.Instance, window: Window) -> Option<wgpu.Surface> = "kw_surface"
+    fn configure(surface: wgpu.Surface, adapter: wgpu.Adapter, device: wgpu.Device, width: u32, height: u32, vsync: u32) -> u32 = "kw_surface_configure"
+    fn acquire(surface: wgpu.Surface) -> Option<wgpu.Texture> = "kw_surface_acquire"
+    fn present(surface: wgpu.Surface) -> u32 = "wgpuSurfacePresent"
+}

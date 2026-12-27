@@ -1,0 +1,198 @@
+/// 3Dの絵を画素で確かめる。光の当たり方は kagura の `shader3d_lit_wgsl` の式から計算した値と比べる。
+namespace wgpu_render
+
+struct Scene { r: Renderer, s: Scenery, o: Offscreen, stage: scene3d.Stage, c: raster2d.Canvas }
+
+const SIDE: u32 = 64
+
+fn Scene.new(samples: u32) -> Scene needs { wgpu.Setup, wgpu.Frame } fails { NoGpu } {
+    let r = Renderer.offscreen()?
+    let s = Scenery.new(r, 512, samples)?
+    let o = r.make_offscreen(SIDE, SIDE)?
+    let c = raster2d.Canvas.new()
+    c.begin(SIDE, SIDE, raster2d.BLACK)
+    Scene { r: move r, s: move s, o: move o, stage: scene3d.Stage.new(), c: move c }
+}
+
+fn Scene.draw(mut t: Scene) -> raster2d.Image needs { wgpu.Setup, wgpu.Frame } fails { NoGpu } {
+    t.r.render_scene(mut t.s, t.stage, t.c, t.o.screen)?
+    t.o.read(t.r)?
+}
+
+fn Scene.close(move t: Scene) needs { wgpu.Setup } {
+    t.o.close()
+    t.s.close()
+    t.r.close()
+}
+
+fn at(x: f64, y: f64, z: f64) -> geom3d.Vec3 { geom3d.Vec3 { x: x, y: y, z: z } }
+
+/// 真上から見下ろす。画面の右が +X、上が -Z で、幅 `width` が映る。
+fn from_above(width: f64) -> geom3d.Camera3d {
+    let h = width / 2.0
+    geom3d.Camera3d {
+        at: at(0.0, 10.0, 0.0), target: geom3d.Vec3.zero(), up: at(0.0, 0.0, -1.0)
+        lens: .Orthographic { left: -h, right: h, bottom: -h, top: h }, near: 0.1, far: 30.0
+    }
+}
+
+fn pixel(i: raster2d.Image, x: u32, y: u32) -> raster2d.Color { raster2d.Color { bits: i.pixels[(y * i.width + x).to_u64()] } }
+
+/// 赤が `want`（0 から 1）から1段以内か。
+fn near_to(c: raster2d.Color, want: f64) -> bool { (c.r().to_f64() - want * 255.0).abs() <= 1.1 }
+
+fn slanted() -> scene3d.Sun {
+    scene3d.Sun { direction: at(-1.0, -1.0, 0.0), color: at(1.0, 0.5, 0.25), intensity: 0.8, ambient: at(0.5, 1.0, 1.0), ambient_intensity: 0.2 }
+}
+
+test "a matte surface has the brightness kagura's formula gives" {
+    provide { wgpu.Setup, wgpu.Frame } {
+        let t = Scene.new(1)?
+        let cube = t.s.add(t.r, mut t.stage, scene3d.mesh.cube(1.0), 0)?
+        t.stage.sun = slanted()
+        t.stage.begin(from_above(4.0))
+        // 横に3倍伸ばしても、上の面の法線は真上のまま。
+        t.stage.put(cube, geom3d.Mat4.scaling(3.0, 1.0, 1.0), raster2d.Color.rgba(255, 255, 255, 255), scene3d.MATTE)
+        let image = t.draw()?
+        let c = pixel(image, 32, 32)
+        let ndotl = 0.5f64.sqrt()
+        assert near_to(c, 0.8 * ndotl + 0.1)
+        assert (c.g().to_f64() - (0.4 * ndotl + 0.2) * 255.0).abs() <= 1.1
+        assert (c.b().to_f64() - (0.2 * ndotl + 0.2) * 255.0).abs() <= 1.1
+        // 横は48画素、縦は16画素。
+        assert pixel(image, 9, 32) == c
+        assert pixel(image, 54, 32) == c
+        assert pixel(image, 6, 32) == raster2d.BLACK
+        assert pixel(image, 32, 22) == raster2d.BLACK
+        assert wgpu.Setup.error_count() == 0
+        t.close()
+    }
+}
+
+test "things in the way of the sun cast a shadow" {
+    provide { wgpu.Setup, wgpu.Frame } {
+        let t = Scene.new(1)?
+        let ground = t.s.add(t.r, mut t.stage, scene3d.mesh.plane(8.0, 8.0, 1), 0)?
+        let cube = t.s.add(t.r, mut t.stage, scene3d.mesh.cube(1.0), 0)?
+        t.stage.sun = slanted()
+        t.stage.shade = .Some(scene3d.Shade { center: geom3d.Vec3.zero(), half_extent: 6.0, distance: 12.0, near: 0.1, far: 30.0, bias: 0.002 })
+        t.stage.begin(from_above(8.0))
+        t.stage.put(ground, geom3d.Mat4.identity(), raster2d.WHITE, scene3d.MATTE)
+        // 高さ2の箱の影は、光の向き（-X）へ2だけずれて落ちる。
+        t.stage.put(cube, geom3d.Mat4.translation(1.0, 2.0, 0.0), raster2d.WHITE, scene3d.MATTE)
+        let image = t.draw()?
+        let bright = 0.8 * 0.5f64.sqrt() + 0.1
+        assert near_to(pixel(image, 24, 32), 0.1)
+        assert near_to(pixel(image, 40, 32), bright)
+        assert near_to(pixel(image, 24, 12), bright)
+        assert near_to(pixel(image, 4, 32), bright)
+        // 影を切れば、どこも日なた。
+        t.stage.shade = .None
+        t.stage.begin(from_above(8.0))
+        t.stage.put(ground, geom3d.Mat4.identity(), raster2d.WHITE, scene3d.MATTE)
+        assert near_to(pixel(t.draw()?, 24, 32), bright)
+        assert wgpu.Setup.error_count() == 0
+        t.close()
+    }
+}
+
+test "bones move the skinned shape, and its shadow" {
+    provide { wgpu.Setup, wgpu.Frame } {
+        let t = Scene.new(1)?
+        let m = scene3d.mesh.Mesh.skinned()
+        m.brick(geom3d.Vec3.zero(), geom3d.Vec3.one(), 0)
+        m.brick(at(2.0, 0.0, 0.0), geom3d.Vec3.one(), 1)
+        let pair = t.s.add(t.r, mut t.stage, m, 0)?
+        let id = geom3d.Mat4.identity()
+        let rig = scene3d.anim3d.Rig.new([
+            scene3d.anim3d.Bone { name: "still", parent: .None, rest: geom3d.Transform3d.placed(geom3d.Vec3.zero()) }
+            scene3d.anim3d.Bone { name: "arm", parent: .Some(0), rest: geom3d.Transform3d.placed(geom3d.Vec3.zero()) }
+        ], [id, id])
+        let pose = rig.pose()
+        // 2つ目の箱だけを、Y軸のまわりに90度回す。(2, 0, 0) は (0, 0, -2) に来る。
+        pose.bones[1].turn = geom3d.Quat.from_axis_angle(geom3d.Vec3.unit_y(), 1.5707963267948966)
+        t.stage.begin(from_above(8.0))
+        let first = t.stage.pose(rig, rig.pose())
+        let second = t.stage.pose(rig, pose)
+        assert first == 0 && second == 2
+        t.stage.put_posed(pair, id, raster2d.WHITE, scene3d.MATTE, second)
+        let image = t.draw()?
+        assert pixel(image, 32, 32).r() > 0
+        assert pixel(image, 32, 16).r() > 0
+        assert pixel(image, 48, 32) == raster2d.BLACK
+        // 元の姿勢なら右にある。
+        t.stage.begin(from_above(8.0))
+        let _ = t.stage.pose(rig, rig.pose())
+        t.stage.put_posed(pair, id, raster2d.WHITE, scene3d.MATTE, 0)
+        let still = t.draw()?
+        assert pixel(still, 48, 32).r() > 0
+        assert pixel(still, 32, 16) == raster2d.BLACK
+        assert wgpu.Setup.error_count() == 0
+        t.close()
+    }
+}
+
+test "near things hide far ones, whatever the order" {
+    provide { wgpu.Setup, wgpu.Frame } {
+        let t = Scene.new(4)?
+        let a = t.s.add(t.r, mut t.stage, scene3d.mesh.cube(1.0), 0)?
+        let b = t.s.add(t.r, mut t.stage, scene3d.mesh.cube(1.0), 0)?
+        t.stage.sun = scene3d.Sun { ambient_intensity: 1.0, intensity: 0.0, ..scene3d.Sun.new() }
+        for first in [a, b] {
+            t.stage.begin(from_above(4.0))
+            let second = if first == a { b } else { a }
+            t.stage.put(first, geom3d.Mat4.translation(0.0, 3.0, 0.0), raster2d.Color.hex(0xff0000), scene3d.MATTE)
+            t.stage.put(second, geom3d.Mat4.translation(0.0, 0.0, 0.0), raster2d.Color.hex(0x00ff00), scene3d.MATTE)
+            assert pixel(t.draw()?, 32, 32) == raster2d.Color.hex(0xff0000)
+        }
+        assert wgpu.Setup.error_count() == 0
+        t.close()
+    }
+}
+
+test "sparks add light in front, hide behind things, and the canvas goes on top" {
+    provide { wgpu.Setup, wgpu.Frame } {
+        let t = Scene.new(1)?
+        let cube = t.s.add(t.r, mut t.stage, scene3d.mesh.cube(1.0), 0)?
+        t.stage.sun = scene3d.Sun { ambient_intensity: 0.4, intensity: 0.0, ..scene3d.Sun.new() }
+        t.stage.begin(from_above(4.0))
+        t.stage.put(cube, geom3d.Mat4.identity(), raster2d.WHITE, scene3d.MATTE)
+        let still = scene3d.Emitter {
+            at: at(0.0, 2.0, 0.0), velocity_min: geom3d.Vec3.zero(), velocity_max: geom3d.Vec3.zero(), size_min: 0.5, size_max: 0.5
+            color_start: [0.4, 0.0, 0.0, 1.0], color_end: [0.4, 0.0, 0.0, 1.0], gravity: geom3d.Vec3.zero(), rate: 1.0
+        }
+        t.stage.sparks(scene3d.Sparks.burst(move still), true)
+        let below = scene3d.Emitter {
+            at: at(0.0, -2.0, 0.0), velocity_min: geom3d.Vec3.zero(), velocity_max: geom3d.Vec3.zero(), size_min: 0.5, size_max: 0.5
+            gravity: geom3d.Vec3.zero(), rate: 1.0
+        }
+        t.stage.sparks(scene3d.Sparks.burst(move below), true)
+        t.c.rect(0.0, 0.0, 8.0, 8.0, raster2d.Color.hex(0x0000ff))
+        let image = t.draw()?
+        assert near_to(pixel(image, 32, 32), 0.8)
+        assert pixel(image, 32, 32).g() == 102
+        assert near_to(pixel(image, 26, 26), 0.4)
+        assert pixel(image, 4, 4) == raster2d.Color.hex(0x0000ff)
+        assert wgpu.Setup.error_count() == 0
+        t.close()
+    }
+}
+
+test "the sky is only where nothing else is" {
+    provide { wgpu.Setup, wgpu.Frame } {
+        let t = Scene.new(1)?
+        let cube = t.s.add(t.r, mut t.stage, scene3d.mesh.cube(1.0), 0)?
+        t.stage.sun = scene3d.Sun { ambient_intensity: 0.0, intensity: 0.0, ..scene3d.Sun.new() }
+        t.stage.sky = .Some(scene3d.Sky { cloud_cover: 0.0, sun_color: geom3d.Vec3.zero() })
+        let eye = at(0.0, 0.0, 4.0)
+        t.stage.begin(geom3d.Camera3d.perspective(eye, geom3d.Vec3.zero(), 0.9, 1.0, 0.1, 50.0))
+        t.stage.put(cube, geom3d.Mat4.identity(), raster2d.WHITE, scene3d.MATTE)
+        let image = t.draw()?
+        assert pixel(image, 32, 32) == raster2d.BLACK
+        // 地平線は `horizon`、上に行くほど `zenith` に近づく。
+        assert near_to(pixel(image, 2, 31), 0.392)
+        assert pixel(image, 2, 2).r() < pixel(image, 2, 31).r()
+        assert wgpu.Setup.error_count() == 0
+        t.close()
+    }
+}

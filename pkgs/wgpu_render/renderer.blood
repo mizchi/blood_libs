@@ -1,0 +1,454 @@
+/// `raster2d.Canvas` を wgpu で描く（`platform_native/gfx_wgpu_native` の2Dの部分）。
+///
+/// `Canvas` の頂点はそのまま GPU の並びなので、1フレームの仕事は「頂点を1回で送る、
+/// まとまりごとに描画を1回呼ぶ」だけになる。
+namespace wgpu_render
+
+const SHADER: str = """
+struct Out {
+  @builtin(position) position: vec4f,
+  @location(0) uv: vec2f,
+  @location(1) color: vec4f,
+}
+@group(0) @binding(0) var smp: sampler;
+@group(0) @binding(1) var tex: texture_2d<f32>;
+@vertex fn vs_main(@location(0) position: vec2f, @location(1) uv: vec2f, @location(2) color: vec4f) -> Out {
+  return Out(vec4f(position, 0.0, 1.0), uv, color);
+}
+@fragment fn fs_main(in: Out) -> @location(0) vec4f {
+  return textureSample(tex, smp, in.uv) * in.color;
+}
+"""
+
+/// GPU がない、または作成に失敗した。`what` は失敗した段階。
+pub struct NoGpu { what: str }
+
+@derive(Copy)
+struct Loaded { target: bool, texture: wgpu.Texture, view: wgpu.TextureView, group: wgpu.BindGroup, width: u32, height: u32 }
+
+@derive(Copy)
+struct Pipeline { format: u32, blend: raster2d.Blend, handle: wgpu.RenderPipeline }
+
+/// 毎フレーム書き直すバッファ。足りなければ作り直す。
+@derive(Copy)
+struct Stream { buffer: wgpu.Buffer, size: u64 }
+
+/// 描いた量。
+@derive(Copy, Eq)
+pub struct Stats { passes: u32 = 0, draws: u32 = 0, vertices: u64 = 0 }
+
+pub struct Renderer {
+    info: wgpu.AdapterInfo
+    instance: wgpu.Instance
+    adapter: wgpu.Adapter
+    device: wgpu.Device
+    queue: wgpu.Queue
+    shader: wgpu.ShaderModule
+    groups: wgpu.BindGroupLayout
+    layout: wgpu.PipelineLayout
+    sampler: wgpu.Sampler
+    /// `smooth` な画像に使う。
+    smooth_sampler: wgpu.Sampler
+    /// 番号 0 は白一色。`raster2d.Raster` と同じ番号の振り方。
+    images: Vec<Loaded>
+    /// 自分自身を貼ろうとしたときに代わりに使う、透明な画像。
+    blank: Loaded
+    pipelines: Vec<Pipeline>
+    vertices: Stream
+    indices: Stream
+    /// 四角形の索引。0 1 2 2 3 0、4 5 6 6 7 4、... と続く。
+    quads: Stream
+    stats: Stats
+}
+
+/// 窓を使わずに作る。窓に出すときは `App.open` が作る。
+pub fn Renderer.offscreen() -> Renderer needs { wgpu.Setup, wgpu.Frame } fails { NoGpu } {
+    Renderer.offscreen_with(wgpu.AdapterOptions {})?
+}
+
+pub fn Renderer.offscreen_with(options: wgpu.AdapterOptions) -> Renderer needs { wgpu.Setup, wgpu.Frame } fails { NoGpu } {
+    let .Some(instance) = options.instance() else { fail NoGpu { what: "instance" } }
+    errdefer wgpu.Setup.release_instance(instance)
+    let .Some(adapter) = options.request(instance, .None) else { fail NoGpu { what: "adapter" } }
+    errdefer wgpu.Setup.release_adapter(adapter)
+    Renderer.new(instance, adapter)?
+}
+
+/// 成功したときだけ instance と adapter の所有権を受け取る。
+pub fn Renderer.new(instance: wgpu.Instance, adapter: wgpu.Adapter) -> Renderer needs { wgpu.Setup, wgpu.Frame } fails { NoGpu } {
+    let .Some(info) = adapter.info() else { fail NoGpu { what: "adapter info" } }
+    let .Some(device) = wgpu.Setup.device(instance, adapter) else { fail NoGpu { what: "device" } }
+    errdefer wgpu.Setup.release_device(device)
+    let queue = wgpu.Setup.queue(device)
+    errdefer wgpu.Setup.release_queue(queue)
+    let .Some(shader) = wgpu.Setup.shader(device, SHADER) else { fail NoGpu { what: "shader" } }
+    errdefer wgpu.Setup.release_shader(shader)
+    let groups = wgpu.Setup.texture_layout(device)
+    errdefer wgpu.Setup.release_bind_group_layout(groups)
+    let layout = wgpu.Setup.pipeline_layout(device, groups)
+    errdefer wgpu.Setup.release_pipeline_layout(layout)
+    let sampler = sampler_of(device, wgpu.FILTER_NEAREST)?
+    errdefer wgpu.Setup.release_sampler(sampler)
+    let smooth = sampler_of(device, wgpu.FILTER_LINEAR)?
+    errdefer wgpu.Setup.release_sampler(smooth)
+    let white = load(device, groups, sampler, 1, 1, false)?
+    errdefer release(white)
+    let blank = load(device, groups, sampler, 1, 1, false)?
+    errdefer release(blank)
+    let vertices = stream(device, wgpu.BUFFER_VERTEX, 1 << 16)?
+    errdefer wgpu.Setup.release_buffer(vertices.buffer)
+    let indices = stream(device, wgpu.BUFFER_INDEX, 1 << 14)?
+    errdefer wgpu.Setup.release_buffer(indices.buffer)
+    let quads = stream(device, wgpu.BUFFER_INDEX, 256)?
+    let r = Renderer {
+        info: move info, instance: instance, adapter: adapter, device: device, queue: queue, shader: shader, groups: groups
+        layout: layout, sampler: sampler, smooth_sampler: smooth, images: [white], blank: blank, pipelines: []
+        vertices: vertices, indices: indices, quads: Stream { size: 0, ..quads }, stats: Stats {}
+    }
+    upload(queue, white, [0xffffffffu32], raster2d.Dirty { x0: 0, y0: 0, x1: 1, y1: 1 })
+    upload(queue, blank, [0u32], raster2d.Dirty { x0: 0, y0: 0, x1: 1, y1: 1 })
+    r
+}
+
+pub fn Renderer.close(move r: Renderer) needs { wgpu.Setup } {
+    for i in r.images { release(i) }
+    release(r.blank)
+    r.images.clear()
+    for p in r.pipelines { wgpu.Setup.release_pipeline(p.handle) }
+    r.pipelines.clear()
+    wgpu.Setup.release_buffer(r.vertices.buffer)
+    wgpu.Setup.release_buffer(r.indices.buffer)
+    wgpu.Setup.release_buffer(r.quads.buffer)
+    wgpu.Setup.release_sampler(r.sampler)
+    wgpu.Setup.release_sampler(r.smooth_sampler)
+    wgpu.Setup.release_pipeline_layout(r.layout)
+    wgpu.Setup.release_bind_group_layout(r.groups)
+    wgpu.Setup.release_shader(r.shader)
+    wgpu.Setup.release_queue(r.queue)
+    wgpu.Setup.release_device(r.device)
+    wgpu.Setup.release_adapter(r.adapter)
+    wgpu.Setup.release_instance(r.instance)
+}
+
+fn release(i: Loaded) needs { wgpu.Setup } {
+    wgpu.Setup.release_bind_group(i.group)
+    wgpu.Setup.release_view(i.view)
+    wgpu.Setup.release_texture(i.texture)
+}
+
+fn stream(device: wgpu.Device, usage: u64, size: u64) -> Stream needs { wgpu.Setup } fails { NoGpu } {
+    let .Some(buffer) = wgpu.Setup.create_buffer(device, wgpu.BufferDescriptor {
+        next: std.ffi.Ptr.null(), label: wgpu.StringView.empty(), usage: usage | wgpu.BUFFER_COPY_DST, size: size, mapped_at_creation: 0
+    }) else { fail NoGpu { what: "buffer" } }
+    Stream { buffer: buffer, size: size }
+}
+
+/// `size` バイト入る大きさにする。中身は残らない。
+fn Stream.reserve(mut s: Stream, device: wgpu.Device, usage: u64, size: u64, limit: u64) needs { wgpu.Setup } fails { NoGpu } {
+    if size <= s.size { return }
+    if size > limit { fail NoGpu { what: "buffer size" } }
+    let next = stream(device, usage, if size > limit / 2 { size } else { size * 2 })?
+    wgpu.Setup.release_buffer(s.buffer)
+    s = next
+}
+
+fn Renderer.reserve_quads(mut r: Renderer, count: u64) needs { wgpu.Setup, wgpu.Frame } fails { NoGpu } {
+    if count * 24 <= r.quads.size { return }
+    let limit = r.info.limits.max_buffer_size / 24
+    if count > limit { fail NoGpu { what: "quad index buffer" } }
+    let capacity = if count > limit / 2 { count } else { count * 2 }
+    let words: Vec<u32> = Vec.with_capacity(capacity * 6)
+    for q in 0..capacity.to_u32() {
+        for corner in [0u32, 1u32, 2u32, 2u32, 3u32, 0u32] { words.push(q * 4 + corner) }
+    }
+    let bytes = words.len() * 4
+    let next = stream(r.device, wgpu.BUFFER_INDEX, bytes)?
+    wgpu.Frame.write_u32(r.queue, next.buffer, 0, words[..], std.ffi.CSize.from_u64(bytes))
+    wgpu.Setup.release_buffer(r.quads.buffer)
+    r.quads = next
+}
+
+// ---- 画像 ---------------------------------------------------------------
+
+fn sampler_of(device: wgpu.Device, filter: u32) -> wgpu.Sampler needs { wgpu.Setup } fails { NoGpu } {
+    let .Some(sampler) = wgpu.Setup.create_sampler(device, wgpu.SamplerDescriptor {
+        next: std.ffi.Ptr.null(), label: wgpu.StringView.empty(), address_u: 1, address_v: 1, address_w: 1
+        mag_filter: filter, min_filter: filter, mipmap_filter: 1
+        lod_min: 0.0, lod_max: 0.0, compare: 0, max_anisotropy: 1
+    }) else { fail NoGpu { what: "sampler" } }
+    sampler
+}
+
+fn load(device: wgpu.Device, groups: wgpu.BindGroupLayout, sampler: wgpu.Sampler, width: u32, height: u32, target: bool) -> Loaded needs { wgpu.Setup } fails { NoGpu } {
+    let usage = wgpu.TEXTURE_BINDING | wgpu.TEXTURE_COPY_DST | if target { wgpu.TEXTURE_RENDER | wgpu.TEXTURE_COPY_SRC } else { 0 }
+    let .Some(texture) = wgpu.Setup.create_texture(device, wgpu.TextureDescriptor {
+        next: std.ffi.Ptr.null(), label: wgpu.StringView.empty(), usage: usage, dimension: 2
+        size: wgpu.Extent3D { width: width, height: height, layers: 1 }, format: wgpu.FORMAT_RGBA8
+        mip_level_count: 1, sample_count: 1, view_format_count: 0, view_formats: std.ffi.Ptr.null()
+    }) else { fail NoGpu { what: "texture" } }
+    errdefer wgpu.Setup.release_texture(texture)
+    let .Some(view) = wgpu.Setup.create_view(texture, .None) else { fail NoGpu { what: "view" } }
+    Loaded { target: target, texture: texture, view: view, group: wgpu.Setup.texture_group(device, groups, sampler, view), width: width, height: height }
+}
+
+/// `pixels` は画像全体。`part` の範囲だけを送る。
+fn upload(queue: wgpu.Queue, to: Loaded, pixels: [u32], part: raster2d.Dirty) needs { wgpu.Frame } {
+    if part.x1 <= part.x0 || part.y1 <= part.y0 { return }
+    assert part.x1 <= to.width && part.y1 <= to.height && pixels.len() == to.width.to_u64() * to.height.to_u64()
+    wgpu.Frame.write_pixels(
+        queue, wgpu.TexelCopyTexture { texture: to.texture, mip_level: 0, origin: wgpu.Origin3D { x: part.x0, y: part.y0, z: 0 }, aspect: 1 },
+        pixels, std.ffi.CSize.from_u64(pixels.len() * 4),
+        wgpu.TexelCopyLayout { offset: (part.y0.to_u64() * to.width.to_u64() + part.x0.to_u64()) * 4, bytes_per_row: to.width * 4, rows_per_image: to.height },
+        wgpu.Extent3D { width: part.x1 - part.x0, height: part.y1 - part.y0, layers: 1 },
+    )
+}
+
+/// 画像を登録して番号を返す。
+pub fn Renderer.add(mut r: Renderer, image: raster2d.Image) -> u32 needs { wgpu.Setup, wgpu.Frame } fails { NoGpu } {
+    if !r.info.limits.fits(image.width, image.height) || image.pixels.len() != image.width.to_u64() * image.height.to_u64() {
+        fail NoGpu { what: "image size" }
+    }
+    let loaded = load(r.device, r.groups, if image.smooth { r.smooth_sampler } else { r.sampler }, image.width, image.height, false)?
+    upload(r.queue, loaded, image.pixels[..], raster2d.Dirty { x0: 0, y0: 0, x1: image.width, y1: image.height })
+    r.images.push(loaded)
+    (r.images.len() - 1).to_u32()
+}
+
+/// 描き込める画像を作る。`Canvas.draw_to` に番号を渡す。最初は透明。
+pub fn Renderer.add_target(mut r: Renderer, width: u32, height: u32) -> u32 needs { wgpu.Setup, wgpu.Frame } fails { NoGpu } {
+    if !r.info.limits.fits(width, height) { fail NoGpu { what: "target size" } }
+    r.images.push(load(r.device, r.groups, r.sampler, width, height, true)?)
+    (r.images.len() - 1).to_u32()
+}
+
+/// アトラスの書き換わった範囲だけを送る。`a.id` は `add` が返した番号。
+pub fn Renderer.sync(mut r: Renderer, mut a: raster2d.Atlas) needs { wgpu.Frame } fails { NoGpu } {
+    if a.id == 0 || a.id.to_u64() >= r.images.len() { fail NoGpu { what: "atlas image" } }
+    let image = r.images[a.id]
+    if image.target || image.width != a.page.width || image.height != a.page.height ||
+        a.page.pixels.len() != image.width.to_u64() * image.height.to_u64() ||
+        a.dirty.x1 > image.width || a.dirty.y1 > image.height {
+        fail NoGpu { what: "atlas size or target" }
+    }
+    upload(r.queue, image, a.page.pixels[..], a.dirty)
+    a.dirty = raster2d.CLEAN
+}
+
+// ---- 合成 ---------------------------------------------------------------
+
+/// kagura の係数の番号から `WGPUBlendFactor` へ。
+fn factor(kind: u32) -> u32 {
+    match kind & 15 { 0 => 1, 1 => 2, 2 => 5, 3 => 6, 4 => 9, 5 => 10, 6 => 3, 7 => 4, 8 => 7, _ => 8 }
+}
+
+/// 小さい方・大きい方を選ぶ演算は、WebGPU では係数が 1 でなければならない。
+fn component(key: u32) -> (u32, u32, u32) {
+    let op = (key >> 8) & 15;
+    (op + 1, if op >= raster2d.OP_MIN { 2 } else { factor(key) }, if op >= raster2d.OP_MIN { 2 } else { factor(key >> 4) })
+}
+
+fn blend_state(blend: raster2d.Blend) -> Option<wgpu.BlendState> {
+    if blend == raster2d.COPY { return .None }
+    let (op, src, dst) = component(blend.key)
+    let (op_a, src_a, dst_a) = component(blend.key >> 12)
+    .Some(wgpu.BlendState { color_op: op, color_src: src, color_dst: dst, alpha_op: op_a, alpha_src: src_a, alpha_dst: dst_a })
+}
+
+fn Renderer.pipeline(mut r: Renderer, format: u32, blend: raster2d.Blend) -> wgpu.RenderPipeline needs { wgpu.Setup } fails { NoGpu } {
+    for p in r.pipelines { if p.format == format && p.blend == blend { return p.handle } }
+    let .Some(handle) = wgpu.Setup.pipeline(r.device, r.layout, r.shader, wgpu.VERTICES_PACKED, c"vs_main", c"fs_main", format, blend_state(blend))
+        else { fail NoGpu { what: "pipeline" } }
+    r.pipelines.push(Pipeline { format: format, blend: blend, handle: handle })
+    handle
+}
+
+// ---- 1フレーム ----------------------------------------------------------
+
+/// 描く先の画面。
+@derive(Copy)
+pub struct Screen { device: wgpu.Device, view: wgpu.TextureView, format: u32, width: u32, height: u32 }
+
+/// 命令を全部描いて GPU に渡す。描き終わるのは待たない。
+pub fn Renderer.render(mut r: Renderer, c: raster2d.Canvas, screen: Screen) needs { wgpu.Setup, wgpu.Frame } fails { NoGpu } {
+    let encoder = wgpu.Frame.encoder(r.device, .None)
+    errdefer wgpu.Frame.release_encoder(encoder)
+    r.encode(encoder, c, screen, false)?
+    r.submit(encoder)
+}
+
+fn Renderer.submit(r: Renderer, encoder: wgpu.CommandEncoder) needs { wgpu.Frame } {
+    let commands = wgpu.Frame.finish(encoder, .None)
+    wgpu.Frame.submit(r.queue, std.ffi.CSize.from_u64(1), [commands])
+    wgpu.Frame.release_commands(commands)
+    wgpu.Frame.release_encoder(encoder)
+}
+
+/// `over` なら、画面にすでに描かれている絵に重ねる。
+fn Renderer.encode(mut r: Renderer, encoder: wgpu.CommandEncoder, c: raster2d.Canvas, screen: Screen, over: bool) needs { wgpu.Setup, wgpu.Frame } fails { NoGpu } {
+    if screen.device != r.device { fail NoGpu { what: "screen device" } }
+    let most = 0u32
+    if c.width == 0 || c.height == 0 || !r.info.limits.fits(screen.width, screen.height) {
+        fail NoGpu { what: "screen size" }
+    }
+    for b in c.batches {
+        if b.image.to_u64() >= r.images.len() || b.target.to_u64() >= r.images.len() {
+            fail NoGpu { what: "unknown image" }
+        }
+        if b.target != raster2d.SCREEN && !r.images[b.target.to_u64()].target {
+            fail NoGpu { what: "image is not a render target" }
+        }
+        if b.quads && b.count > most { most = b.count }
+    }
+    r.reserve_quads(most.to_u64() / 6)?
+    r.vertices.reserve(r.device, wgpu.BUFFER_VERTEX, c.used * 4, r.info.limits.max_buffer_size)?
+    if c.used > 0 { wgpu.Frame.write_u32(r.queue, r.vertices.buffer, 0, c.words[0..c.used], std.ffi.CSize.from_u64(c.used * 4)) }
+    let index_bytes = c.indices.len() * 4
+    r.indices.reserve(r.device, wgpu.BUFFER_INDEX, index_bytes, r.info.limits.max_buffer_size)?
+    if index_bytes > 0 { wgpu.Frame.write_u32(r.queue, r.indices.buffer, 0, c.indices[..], std.ffi.CSize.from_u64(index_bytes)) }
+
+    r.stats = Stats { vertices: c.vertex_count() }
+    let i = 0u64
+    let cleared = over
+    while i < c.batches.len() {
+        let target = c.batches[i].target
+        let end = i + 1
+        while end < c.batches.len() && c.batches[end].target == target { end += 1 }
+        let (to, first) = if target == raster2d.SCREEN { (screen, !cleared) } else {
+            let image = r.images[target.to_u64()];
+            (Screen { device: r.device, view: image.view, format: wgpu.FORMAT_RGBA8, width: image.width, height: image.height }, false)
+        }
+        r.pass(encoder, c, i, end, to, first)?
+        if target == raster2d.SCREEN { cleared = true }
+        i = end
+    }
+    // 画面に何も描かないフレームでも、前の絵は消す。
+    if !cleared { r.pass(encoder, c, 0, 0, screen, true)? }
+}
+
+/// 描画先が同じ `first..end` のまとまりを描く。
+fn Renderer.pass(mut r: Renderer, encoder: wgpu.CommandEncoder, c: raster2d.Canvas, first: u64, end: u64, to: Screen, clear: bool) needs { wgpu.Setup, wgpu.Frame } fails { NoGpu } {
+    // パスの途中で失敗しないよう、パイプラインは先にそろえておく。
+    for b in c.batches[first..end] { let _ = r.pipeline(to.format, b.blend)? }
+    let k = c.clear
+    let pass = wgpu.Frame.begin_pass(
+        encoder, to.view, if clear { 1 } else { 0 },
+        k.r().to_f32() / 255.0, k.g().to_f32() / 255.0, k.b().to_f32() / 255.0, k.a().to_f32() / 255.0,
+    )
+    let vertex_bytes = c.used * 4
+    if vertex_bytes > 0 { wgpu.Frame.set_vertex_buffer(pass, 0, r.vertices.buffer, 0, vertex_bytes) }
+    let whole = raster2d.Clip { x: 0, y: 0, width: to.width, height: to.height }
+    let clip = whole
+    let blend: Option<raster2d.Blend> = .None
+    let image: Option<u32> = .None
+    let quads: Option<bool> = .None
+    for b in c.batches[first..end] {
+        let part = inside(if b.target == raster2d.SCREEN { stretch(b.clip, c, to) } else { b.clip }, whole)
+        if part.width == 0 || part.height == 0 { continue }
+        if part != clip {
+            wgpu.Frame.set_scissor(pass, part.x, part.y, part.width, part.height)
+            clip = part
+        }
+        if blend != .Some(b.blend) {
+            wgpu.Frame.set_pipeline(pass, r.pipeline(to.format, b.blend)?)
+            blend = .Some(b.blend)
+        }
+        if image != .Some(b.image) {
+            let group = if b.image != raster2d.NO_IMAGE && b.image == b.target { r.blank.group } else { r.images[b.image.to_u64()].group }
+            wgpu.Frame.set_bind_group(pass, 0, group, std.ffi.CSize.from_u64(0), .None)
+            image = .Some(b.image)
+        }
+        if quads != .Some(b.quads) {
+            let (buffer, bytes) = if b.quads { (r.quads.buffer, r.quads.size) } else { (r.indices.buffer, c.indices.len() * 4) }
+            wgpu.Frame.set_index_buffer(pass, buffer, wgpu.INDEX_U32, 0, bytes)
+            quads = .Some(b.quads)
+        }
+        if b.quads { wgpu.Frame.draw_indexed(pass, b.count, 1, 0, b.first.to_i32(), 0) }
+        else { wgpu.Frame.draw_indexed(pass, b.count, 1, b.first, 0, 0) }
+        r.stats.draws += 1
+    }
+    wgpu.Frame.end_pass(pass)
+    wgpu.Frame.release_pass(pass)
+    r.stats.passes += 1
+}
+
+/// 窓の大きさが `Canvas` と違うとき、切り抜きも同じ比で伸ばす。中心が範囲に入る画素を残す。
+fn stretch(clip: raster2d.Clip, c: raster2d.Canvas, to: Screen) -> raster2d.Clip {
+    if to.width == c.width && to.height == c.height { return clip }
+    let x = scaled(clip.x, c.width, to.width)
+    let y = scaled(clip.y, c.height, to.height)
+    raster2d.Clip {
+        x: x, y: y, width: scaled(clip.x + clip.width, c.width, to.width) - x, height: scaled(clip.y + clip.height, c.height, to.height) - y
+    }
+}
+
+fn scaled(value: u32, from: u32, to: u32) -> u32 {
+    ((value.to_u64() * to.to_u64() * 2 + from.to_u64() - 1) / (from.to_u64() * 2)).to_u32()
+}
+
+fn inside(c: raster2d.Clip, whole: raster2d.Clip) -> raster2d.Clip {
+    let x = if c.x < whole.width { c.x } else { whole.width }
+    let y = if c.y < whole.height { c.y } else { whole.height }
+    raster2d.Clip {
+        x: x, y: y
+        width: if c.width < whole.width - x { c.width } else { whole.width - x }
+        height: if c.height < whole.height - y { c.height } else { whole.height - y }
+    }
+}
+
+// ---- 画面なし -----------------------------------------------------------
+
+/// 窓のない画面。描いた絵を読み戻せる。
+pub struct Offscreen { texture: wgpu.Texture, screen: Screen, readback: wgpu.Buffer, row: u32 }
+
+pub fn Renderer.make_offscreen(r: Renderer, width: u32, height: u32) -> Offscreen needs { wgpu.Setup } fails { NoGpu } {
+    if !r.info.limits.fits(width, height) { fail NoGpu { what: "offscreen size" } }
+    // GPU からのコピーは 256 バイト境界。パディングも含めて上限を調べる。
+    let row = (width.to_u64() * 4 + 255) / 256 * 256
+    if row > std.u32.MAX.to_u64() || row * height.to_u64() > r.info.limits.max_buffer_size {
+        fail NoGpu { what: "readback size" }
+    }
+    let .Some(texture) = wgpu.Setup.create_texture(r.device, wgpu.TextureDescriptor {
+        next: std.ffi.Ptr.null(), label: wgpu.StringView.empty(), usage: wgpu.TEXTURE_RENDER | wgpu.TEXTURE_COPY_SRC, dimension: 2
+        size: wgpu.Extent3D { width: width, height: height, layers: 1 }, format: wgpu.FORMAT_RGBA8
+        mip_level_count: 1, sample_count: 1, view_format_count: 0, view_formats: std.ffi.Ptr.null()
+    }) else { fail NoGpu { what: "texture" } }
+    errdefer wgpu.Setup.release_texture(texture)
+    let .Some(view) = wgpu.Setup.create_view(texture, .None) else { fail NoGpu { what: "view" } }
+    errdefer wgpu.Setup.release_view(view)
+    let .Some(readback) = wgpu.Setup.create_buffer(r.device, wgpu.BufferDescriptor {
+        next: std.ffi.Ptr.null(), label: wgpu.StringView.empty(), usage: wgpu.BUFFER_MAP_READ | wgpu.BUFFER_COPY_DST
+        size: row * height.to_u64(), mapped_at_creation: 0
+    }) else { fail NoGpu { what: "readback" } }
+    Offscreen { texture: texture, screen: Screen { device: r.device, view: view, format: wgpu.FORMAT_RGBA8, width: width, height: height }, readback: readback, row: row.to_u32() }
+}
+
+pub fn Offscreen.close(move o: Offscreen) needs { wgpu.Setup } {
+    wgpu.Setup.release_buffer(o.readback)
+    wgpu.Setup.release_view(o.screen.view)
+    wgpu.Setup.release_texture(o.texture)
+}
+
+/// 最後に描いた絵を読み戻す。GPU が描き終わるのを待つ。
+pub fn Offscreen.read(o: Offscreen, r: Renderer) -> raster2d.Image needs { wgpu.Setup, wgpu.Frame } fails { NoGpu } {
+    if o.screen.device != r.device { fail NoGpu { what: "readback device" } }
+    let width = o.screen.width
+    let height = o.screen.height
+    let encoder = wgpu.Frame.encoder(r.device, .None)
+    wgpu.Frame.copy_texture_to_buffer(
+        encoder, wgpu.TexelCopyTexture { texture: o.texture, mip_level: 0, origin: wgpu.Origin3D { x: 0, y: 0, z: 0 }, aspect: 1 },
+        wgpu.TexelCopyBuffer { layout: wgpu.TexelCopyLayout { offset: 0, bytes_per_row: o.row, rows_per_image: height }, buffer: o.readback },
+        wgpu.Extent3D { width: width, height: height, layers: 1 },
+    )
+    r.submit(encoder)
+    let size = o.row.to_u64() * height.to_u64()
+    let bytes: Vec<u8> = Vec.filled(size, 0u8)
+    if wgpu.Setup.read_buffer(r.device, o.readback, mut bytes.items.slice_mut(0, size)) == 0 { fail NoGpu { what: "readback" } }
+    let pixels: Vec<u32> = Vec.with_capacity(width.to_u64() * height.to_u64())
+    for y in 0..height.to_u64() {
+        for x in 0..width.to_u64() { pixels.push(std.bytes.load_u32_le(bytes[..], y * o.row.to_u64() + x * 4)) }
+    }
+    raster2d.Image.from_pixels(width, height, move pixels)
+}
+
+/// GPU が今までの仕事を終えるまで待つ。
+pub fn Renderer.wait(r: Renderer) needs { wgpu.Frame } { let _ = wgpu.Frame.poll(r.device, 1, .None) }

@@ -1,0 +1,193 @@
+/// webgpu.h v29 の関数と、薄い C（`shim.c`）の関数。名前は C 側に合わせる。
+///
+/// ハンドルは参照カウントつきのポインタで、`release` を呼ぶまで生きる。ここでは写せる値として
+/// 扱い、所有は上の層（`wgpu_render` の `Renderer`）が一つにまとめて持つ。
+namespace wgpu;
+
+@derive(Copy, Eq) @repr(transparent) pub struct Instance { priv raw: u64 }
+@derive(Copy, Eq) @repr(transparent) pub struct Adapter { priv raw: u64 }
+@derive(Copy, Eq) @repr(transparent) pub struct Device { priv raw: u64 }
+@derive(Copy, Eq) @repr(transparent) pub struct Queue { priv raw: u64 }
+@derive(Copy, Eq) @repr(transparent) pub struct Surface { priv raw: u64 }
+@derive(Copy, Eq) @repr(transparent) pub struct Buffer { priv raw: u64 }
+@derive(Copy, Eq) @repr(transparent) pub struct Texture { priv raw: u64 }
+@derive(Copy, Eq) @repr(transparent) pub struct TextureView { priv raw: u64 }
+@derive(Copy, Eq) @repr(transparent) pub struct Sampler { priv raw: u64 }
+@derive(Copy, Eq) @repr(transparent) pub struct ShaderModule { priv raw: u64 }
+@derive(Copy, Eq) @repr(transparent) pub struct BindGroupLayout { priv raw: u64 }
+@derive(Copy, Eq) @repr(transparent) pub struct PipelineLayout { priv raw: u64 }
+@derive(Copy, Eq) @repr(transparent) pub struct BindGroup { priv raw: u64 }
+@derive(Copy, Eq) @repr(transparent) pub struct RenderPipeline { priv raw: u64 }
+@derive(Copy, Eq) @repr(transparent) pub struct CommandEncoder { priv raw: u64 }
+@derive(Copy, Eq) @repr(transparent) pub struct CommandBuffer { priv raw: u64 }
+@derive(Copy, Eq) @repr(transparent) pub struct RenderPass { priv raw: u64 }
+/// `WGPUStringView`。`data` が NULL で `length` が 0 なら空。
+@repr(C) @derive(Copy)
+pub struct StringView { data: std.ffi.Ptr<u8>, length: u64 }
+pub fn StringView.empty() -> StringView { StringView { data: std.ffi.Ptr.null(), length: 0 } }
+
+@repr(C) @derive(Copy)
+pub struct BufferDescriptor {
+    next: std.ffi.Ptr<u8>
+    label: StringView
+    usage: u64
+    size: u64
+    mapped_at_creation: u32
+}
+
+@repr(C) @derive(Copy, Eq)
+pub struct Extent3D { width: u32, height: u32, layers: u32 }
+
+@repr(C)
+pub struct TextureDescriptor {
+    next: std.ffi.Ptr<u8>
+    label: StringView
+    usage: u64
+    dimension: u32
+    size: Extent3D
+    format: u32
+    mip_level_count: u32
+    sample_count: u32
+    view_format_count: u64
+    view_formats: std.ffi.Ptr<u32>
+}
+
+@repr(C) @derive(Copy)
+pub struct SamplerDescriptor {
+    next: std.ffi.Ptr<u8>
+    label: StringView
+    address_u: u32
+    address_v: u32
+    address_w: u32
+    mag_filter: u32
+    min_filter: u32
+    mipmap_filter: u32
+    lod_min: f32
+    lod_max: f32
+    compare: u32
+    max_anisotropy: u16
+}
+
+@repr(C) @derive(Copy)
+pub struct Origin3D { x: u32, y: u32, z: u32 }
+
+@repr(C) @derive(Copy)
+pub struct TexelCopyTexture {
+    texture: Texture
+    mip_level: u32
+    origin: Origin3D
+    aspect: u32
+}
+
+@repr(C) @derive(Copy)
+pub struct TexelCopyLayout { offset: u64, bytes_per_row: u32, rows_per_image: u32 }
+
+@repr(C) @derive(Copy)
+pub struct TexelCopyBuffer { layout: TexelCopyLayout, buffer: Buffer }
+
+/// 色とアルファの混ぜ方。並びは `kw_pipeline` の `blend` と同じ。
+@repr(C) @derive(Copy, Eq)
+pub struct BlendState {
+    color_op: u32
+    color_src: u32
+    color_dst: u32
+    alpha_op: u32
+    alpha_src: u32
+    alpha_dst: u32
+}
+
+pub const BUFFER_MAP_READ: u64 = 0x1
+pub const BUFFER_COPY_SRC: u64 = 0x4
+pub const BUFFER_COPY_DST: u64 = 0x8
+pub const BUFFER_INDEX: u64 = 0x10
+pub const BUFFER_VERTEX: u64 = 0x20
+pub const TEXTURE_COPY_SRC: u64 = 0x1
+pub const TEXTURE_COPY_DST: u64 = 0x2
+pub const TEXTURE_BINDING: u64 = 0x4
+pub const TEXTURE_RENDER: u64 = 0x10
+pub const FORMAT_RGBA8: u32 = 0x16
+pub const FORMAT_BGRA8: u32 = 0x1B
+pub const BUFFER_UNIFORM: u64 = 0x40
+pub const BUFFER_STORAGE: u64 = 0x80
+pub const INDEX_U32: u32 = 2
+pub const FILTER_NEAREST: u32 = 1
+pub const FILTER_LINEAR: u32 = 2
+/// 頂点なし、f32 が8個（32バイト）、x y u v と RGBA8（20バイト）。`shim.c` と同じ数字。
+pub const VERTICES_NONE: u32 = 0
+pub const VERTICES_F32: u32 = 1
+pub const VERTICES_PACKED: u32 = 2
+
+/// 3Dで描くものの種類。`shim.c` と同じ数字。
+pub const DRAW_MESH: u32 = 0
+pub const DRAW_SKINNED: u32 = 1
+pub const DRAW_SKY: u32 = 2
+pub const DRAW_SPARKS: u32 = 3
+
+/// 作成と読み戻し。毎フレームは呼ばない。
+pub extern service Setup {
+    fn error_count() -> u32 = "kw_error_count"
+    fn instance(backend: u32) -> Option<Instance> = "kw_instance"
+    fn adapter(instance: Instance, surface: Option<Surface>, power: u32, fallback: u32) -> Option<Adapter> = "kw_adapter"
+    fn device(instance: Instance, adapter: Adapter) -> Option<Device> = "kw_device"
+    fn info(adapter: Adapter, mut out: RawInfo, mut name: [u8]) -> u64 = "kw_info"
+    fn queue(device: Device) -> Queue = "wgpuDeviceGetQueue"
+    fn shader(device: Device, code: [u8]) -> Option<ShaderModule> = "kw_shader"
+    fn texture_layout(device: Device) -> BindGroupLayout = "kw_texture_layout"
+    fn pipeline_layout(device: Device, group: BindGroupLayout) -> PipelineLayout = "kw_pipeline_layout"
+    fn texture_group(device: Device, layout: BindGroupLayout, sampler: Sampler, view: TextureView) -> BindGroup = "kw_texture_group"
+    fn pipeline(device: Device, layout: PipelineLayout, shader: ShaderModule, vertices: u32, vs: std.ffi.CStr, fs: std.ffi.CStr, format: u32, blend: Option<BlendState>) -> Option<RenderPipeline> = "kw_pipeline"
+    fn create_buffer(device: Device, desc: BufferDescriptor) -> Option<Buffer> = "wgpuDeviceCreateBuffer"
+    fn create_texture(device: Device, desc: TextureDescriptor) -> Option<Texture> = "wgpuDeviceCreateTexture"
+    fn create_view(texture: Texture, desc: Option<std.ffi.Ptr<u8>>) -> Option<TextureView> = "wgpuTextureCreateView"
+    fn create_sampler(device: Device, desc: SamplerDescriptor) -> Option<Sampler> = "wgpuDeviceCreateSampler"
+    fn depth_texture(device: Device, width: u32, height: u32, samples: u32) -> Option<Texture> = "kw_depth_texture"
+    fn shadow_sampler(device: Device) -> Option<Sampler> = "kw_shadow_sampler"
+    fn scene_layout(device: Device, shadow: u32) -> BindGroupLayout = "kw_scene_layout"
+    fn scene_group(device: Device, layout: BindGroupLayout, frame: Buffer, joints: Buffer, shadow: Option<TextureView>, sampler: Option<Sampler>) -> BindGroup = "kw_scene_group"
+    fn scene_pipeline_layout(device: Device, scene: BindGroupLayout, image: Option<BindGroupLayout>) -> PipelineLayout = "kw_scene_pipeline_layout"
+    fn scene_pipeline(device: Device, layout: PipelineLayout, shader: ShaderModule, kind: u32, vs: std.ffi.CStr, fs: Option<std.ffi.CStr>, format: u32, samples: u32, blend: Option<BlendState>) -> Option<RenderPipeline> = "kw_scene_pipeline"
+    fn read_buffer(device: Device, buffer: Buffer, mut out: [u8]) -> u32 = "kw_read_buffer"
+    fn release_instance(h: Instance) = "wgpuInstanceRelease"
+    fn release_adapter(h: Adapter) = "wgpuAdapterRelease"
+    fn release_device(h: Device) = "wgpuDeviceRelease"
+    fn release_queue(h: Queue) = "wgpuQueueRelease"
+    fn release_surface(h: Surface) = "wgpuSurfaceRelease"
+    fn release_buffer(h: Buffer) = "wgpuBufferRelease"
+    fn release_texture(h: Texture) = "wgpuTextureRelease"
+    fn release_view(h: TextureView) = "wgpuTextureViewRelease"
+    fn release_sampler(h: Sampler) = "wgpuSamplerRelease"
+    fn release_shader(h: ShaderModule) = "wgpuShaderModuleRelease"
+    fn release_bind_group_layout(h: BindGroupLayout) = "wgpuBindGroupLayoutRelease"
+    fn release_pipeline_layout(h: PipelineLayout) = "wgpuPipelineLayoutRelease"
+    fn release_bind_group(h: BindGroup) = "wgpuBindGroupRelease"
+    fn release_pipeline(h: RenderPipeline) = "wgpuRenderPipelineRelease"
+}
+
+/// 毎フレーム呼ぶもの。`begin_pass` のほかは webgpu.h の関数を直接呼ぶ。
+pub extern service Frame {
+    fn write_f32(queue: Queue, buffer: Buffer, offset: u64, @ptr data: [f32], bytes: std.ffi.CSize) = "wgpuQueueWriteBuffer"
+    fn write_u32(queue: Queue, buffer: Buffer, offset: u64, @ptr data: [u32], bytes: std.ffi.CSize) = "wgpuQueueWriteBuffer"
+    fn write_things(queue: Queue, buffer: Buffer, offset: u64, @ptr data: [[u32; 16]], bytes: std.ffi.CSize) = "wgpuQueueWriteBuffer"
+    fn write_sparks(queue: Queue, buffer: Buffer, offset: u64, @ptr data: [[u32; 5]], bytes: std.ffi.CSize) = "wgpuQueueWriteBuffer"
+    fn write_joints(queue: Queue, buffer: Buffer, offset: u64, @ptr data: [[f32; 12]], bytes: std.ffi.CSize) = "wgpuQueueWriteBuffer"
+    fn write_texture(queue: Queue, to: TexelCopyTexture, @ptr data: [u8], bytes: std.ffi.CSize, layout: TexelCopyLayout, size: Extent3D) = "wgpuQueueWriteTexture"
+    fn write_pixels(queue: Queue, to: TexelCopyTexture, @ptr data: [u32], bytes: std.ffi.CSize, layout: TexelCopyLayout, size: Extent3D) = "wgpuQueueWriteTexture"
+    fn encoder(device: Device, desc: Option<std.ffi.Ptr<u8>>) -> CommandEncoder = "wgpuDeviceCreateCommandEncoder"
+    fn begin_pass(encoder: CommandEncoder, view: TextureView, clear: u32, r: f32, g: f32, b: f32, a: f32) -> RenderPass = "kw_begin_pass"
+    fn begin_scene(encoder: CommandEncoder, color: Option<TextureView>, resolve: Option<TextureView>, depth: TextureView, r: f32, g: f32, b: f32) -> RenderPass = "kw_begin_scene"
+    fn set_pipeline(pass: RenderPass, pipeline: RenderPipeline) = "wgpuRenderPassEncoderSetPipeline"
+    fn set_bind_group(pass: RenderPass, index: u32, group: BindGroup, count: std.ffi.CSize, offsets: Option<std.ffi.Ptr<u32>>) = "wgpuRenderPassEncoderSetBindGroup"
+    fn set_vertex_buffer(pass: RenderPass, slot: u32, buffer: Buffer, offset: u64, size: u64) = "wgpuRenderPassEncoderSetVertexBuffer"
+    fn set_index_buffer(pass: RenderPass, buffer: Buffer, format: u32, offset: u64, size: u64) = "wgpuRenderPassEncoderSetIndexBuffer"
+    fn set_scissor(pass: RenderPass, x: u32, y: u32, width: u32, height: u32) = "wgpuRenderPassEncoderSetScissorRect"
+    fn draw(pass: RenderPass, vertices: u32, instances: u32, first: u32, first_instance: u32) = "wgpuRenderPassEncoderDraw"
+    fn draw_indexed(pass: RenderPass, indices: u32, instances: u32, first: u32, base: i32, first_instance: u32) = "wgpuRenderPassEncoderDrawIndexed"
+    fn end_pass(pass: RenderPass) = "wgpuRenderPassEncoderEnd"
+    fn release_pass(pass: RenderPass) = "wgpuRenderPassEncoderRelease"
+    fn copy_texture_to_buffer(encoder: CommandEncoder, from: TexelCopyTexture, to: TexelCopyBuffer, size: Extent3D) = "wgpuCommandEncoderCopyTextureToBuffer"
+    fn finish(encoder: CommandEncoder, desc: Option<std.ffi.Ptr<u8>>) -> CommandBuffer = "wgpuCommandEncoderFinish"
+    fn release_encoder(encoder: CommandEncoder) = "wgpuCommandEncoderRelease"
+    fn submit(queue: Queue, count: std.ffi.CSize, @ptr commands: [CommandBuffer]) = "wgpuQueueSubmit"
+    fn release_commands(commands: CommandBuffer) = "wgpuCommandBufferRelease"
+    fn poll(device: Device, wait: u32, submission: Option<std.ffi.Ptr<u64>>) -> u32 = "wgpuDevicePoll"
+}

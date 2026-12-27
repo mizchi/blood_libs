@@ -18,7 +18,7 @@ assert reach.contains(4) && !reach.contains(5)
 ## Using the package
 
 ```sh
-blood pkg add github:mizchi/blood_libs@pathfinding-v0.1.0 --path pkgs/pathfinding
+blood pkg add github:mizchi/blood_libs@pathfinding-v0.1.1 --path pkgs/pathfinding
 ```
 
 In this workspace add `Dep { name: "pathfinding" }` to your package's `deps`. Run `blood test pkgs/pathfinding` from the repository root with Blood 0.0.25.

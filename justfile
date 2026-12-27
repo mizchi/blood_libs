@@ -44,6 +44,18 @@ crates-bench *args:
 ports-bench *args:
     python3 bench/ports.py "$@"
 
+wgpu-setup:
+    bash tools/setup-wgpu.sh
+
+wgpu-test:
+    bash tests/wgpu/run.sh headless
+
+wgpu-window-test:
+    bash tests/wgpu/run.sh window
+
+wgpu-demo:
+    bash tests/wgpu/run.sh demo
+
 physics-demo *args:
     blood run --release blood_libs.physdemo.main -- "$@"
 

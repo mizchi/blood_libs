@@ -1,0 +1,43 @@
+namespace wgpu_glfw
+
+test "X11 surface draws after resizing, changing vsync and reopening" {
+    provide { wgpu.Setup, wgpu.Frame, Glfw } {
+        let options = wgpu.AdapterOptions { backend: .Vulkan }
+        assert (try App.open(c"bad", 0, 48, false)) is .Err(_)
+        for _ in 0..2u32 {
+            let app = App.open_with(c"blood_libs", 96, 64, true, options)?
+            defer app.close()
+            let c = raster2d.Canvas.new()
+            c.begin(96, 64, raster2d.BLACK)
+            c.rect(4.0, 4.0, 20.0, 15.0, raster2d.WHITE)
+            assert app.poll()
+            assert app.present(c)?
+            assert app.renderer.stats.draws == 1
+            Glfw.set_window_size(app.window, 144, 72)
+            app.set_vsync(false)
+            assert app.poll()
+            assert app.present(c)?
+            assert app.width == 144 && app.height == 72
+            let scene = wgpu_render.Scenery.new(app.renderer, 64, 1)?
+            defer scene.close()
+            let stage = scene3d.Stage.new()
+            assert app.present_scene(mut scene, stage, c)?
+            app.renderer.wait()
+        }
+        assert wgpu.Setup.error_count() == 0
+    }
+}
+
+test "a failed frame drops its acquired surface texture" {
+    provide { wgpu.Setup, wgpu.Frame, Glfw } {
+        let app = App.open(c"retry", 64, 64, false)?
+        defer app.close()
+        let c = raster2d.Canvas.new()
+        c.begin(64, 64, raster2d.BLACK)
+        c.sprite(raster2d.Source.whole(9), 0.0, 0.0, 4.0, 4.0, raster2d.WHITE)
+        assert (try app.present(c)) is .Err(_)
+        c.begin(64, 64, raster2d.BLACK)
+        assert app.present(c)?
+        assert wgpu.Setup.error_count() == 0
+    }
+}

@@ -1,0 +1,138 @@
+namespace wgpu;
+
+const TRIANGLE: str = """
+@group(0) @binding(0) var smp: sampler;
+@group(0) @binding(1) var tex: texture_2d<f32>;
+struct Out { @builtin(position) position: vec4f, @location(0) color: vec4f }
+@vertex fn vs_main(@location(0) p: vec2f, @location(1) uv: vec2f, @location(2) c: vec4f) -> Out {
+  return Out(vec4f(p, 0.0, 1.0), c);
+}
+@fragment fn fs_main(in: Out) -> @location(0) vec4f { return textureSample(tex, smp, vec2f(0.5)) * in.color; }
+"""
+
+/// 記述子の大きさが C と同じか。ずれると GPU 側で原因の分かりにくい失敗になる。
+test "descriptors have the size webgpu.h gives them" {
+    assert std.mem.size_of<BufferDescriptor>() == 48
+    assert std.mem.size_of<TextureDescriptor>() == 80
+    assert std.mem.size_of<SamplerDescriptor>() == 64
+    assert std.mem.size_of<TexelCopyTexture>() == 32
+    assert std.mem.size_of<TexelCopyBuffer>() == 24
+    assert std.mem.size_of<Extent3D>() == 12
+}
+
+test "a triangle drawn without a window can be read back" {
+    provide { Setup, Frame } {
+        let opts = AdapterOptions {}
+        let .Some(instance) = opts.instance() else { fail NoGpu {} }
+        let .Some(adapter) = opts.request(instance, .None) else { fail NoGpu {} }
+        let .Some(device) = Setup.device(instance, adapter) else { fail NoGpu {} }
+        let queue = Setup.queue(device)
+        let .Some(shader) = Setup.shader(device, TRIANGLE) else { fail NoGpu {} }
+        let groups = Setup.texture_layout(device)
+        let layout = Setup.pipeline_layout(device, groups)
+        let .Some(pipeline) = Setup.pipeline(device, layout, shader, VERTICES_F32, c"vs_main", c"fs_main", FORMAT_RGBA8, .None) else { fail NoGpu {} }
+
+        let size: Extent3D = Extent3D { width: 64, height: 64, layers: 1 }
+        let .Some(texture) = Setup.create_texture(device, TextureDescriptor {
+            next: std.ffi.Ptr.null(), label: StringView.empty()
+            usage: TEXTURE_RENDER | TEXTURE_COPY_SRC, dimension: 2, size: size, format: FORMAT_RGBA8
+            mip_level_count: 1, sample_count: 1, view_format_count: 0, view_formats: std.ffi.Ptr.null()
+        }) else { fail NoGpu {} }
+        let .Some(view) = Setup.create_view(texture, .None) else { fail NoGpu {} }
+        // 左上の半分を赤で塗る。
+        let data: [f32; 24] = [
+            -1.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0,
+            1.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0,
+            -1.0, -1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0,
+        ]
+        let .Some(vertices) = Setup.create_buffer(device, BufferDescriptor {
+            next: std.ffi.Ptr.null(), label: StringView.empty()
+            usage: BUFFER_VERTEX | BUFFER_COPY_DST, size: 96, mapped_at_creation: 0
+        }) else { fail NoGpu {} }
+        let .Some(readback) = Setup.create_buffer(device, BufferDescriptor {
+            next: std.ffi.Ptr.null(), label: StringView.empty()
+            usage: BUFFER_MAP_READ | BUFFER_COPY_DST, size: 256 * 64, mapped_at_creation: 0
+        }) else { fail NoGpu {} }
+
+        Frame.write_f32(queue, vertices, 0, data, std.ffi.CSize.from_u64(96))
+        // 1x1 の白いテクスチャ。
+        let .Some(white) = Setup.create_texture(device, TextureDescriptor {
+            next: std.ffi.Ptr.null(), label: StringView.empty()
+            usage: TEXTURE_BINDING | TEXTURE_COPY_DST, dimension: 2, size: Extent3D { width: 1, height: 1, layers: 1 }, format: FORMAT_RGBA8
+            mip_level_count: 1, sample_count: 1, view_format_count: 0, view_formats: std.ffi.Ptr.null()
+        }) else { fail NoGpu {} }
+        let .Some(white_view) = Setup.create_view(white, .None) else { fail NoGpu {} }
+        let .Some(sampler) = Setup.create_sampler(device, SamplerDescriptor {
+            next: std.ffi.Ptr.null(), label: StringView.empty()
+            address_u: 1, address_v: 1, address_w: 1, mag_filter: FILTER_NEAREST, min_filter: FILTER_NEAREST, mipmap_filter: 1
+            lod_min: 0.0, lod_max: 0.0, compare: 0, max_anisotropy: 1
+        }) else { fail NoGpu {} }
+        Frame.write_texture(
+            queue, TexelCopyTexture { texture: white, mip_level: 0, origin: Origin3D { x: 0, y: 0, z: 0 }, aspect: 1 },
+            [255u8, 255u8, 255u8, 255u8], std.ffi.CSize.from_u64(4),
+            TexelCopyLayout { offset: 0, bytes_per_row: 4, rows_per_image: 1 }, Extent3D { width: 1, height: 1, layers: 1 },
+        )
+        let group = Setup.texture_group(device, groups, sampler, white_view)
+
+        let encoder = Frame.encoder(device, .None)
+        let pass = Frame.begin_pass(encoder, view, 1, 0.0, 0.0, 1.0, 1.0)
+        Frame.set_pipeline(pass, pipeline)
+        Frame.set_bind_group(pass, 0, group, std.ffi.CSize.from_u64(0), .None)
+        Frame.set_vertex_buffer(pass, 0, vertices, 0, 96)
+        Frame.draw(pass, 3, 1, 0, 0)
+        Frame.end_pass(pass)
+        Frame.release_pass(pass)
+        Frame.copy_texture_to_buffer(
+            encoder,
+            TexelCopyTexture { texture: texture, mip_level: 0, origin: Origin3D { x: 0, y: 0, z: 0 }, aspect: 1 },
+            TexelCopyBuffer { layout: TexelCopyLayout { offset: 0, bytes_per_row: 256, rows_per_image: 64 }, buffer: readback },
+            size,
+        )
+        let commands = Frame.finish(encoder, .None)
+        Frame.submit(queue, std.ffi.CSize.from_u64(1), [commands])
+
+        let pixels: Vec<u8> = Vec.filled(256 * 64, 0u8)
+        assert Setup.read_buffer(device, readback, mut pixels.items.slice_mut(0, 256 * 64)) == 1
+        assert pixels[0] == 255 && pixels[2] == 0
+        let last: u64 = 256 * 64 - 4
+        assert pixels[last] == 0 && pixels[last + 2] == 255
+        Frame.release_commands(commands)
+        Frame.release_encoder(encoder)
+        Setup.release_bind_group(group)
+        Setup.release_sampler(sampler)
+        Setup.release_view(white_view)
+        Setup.release_texture(white)
+        Setup.release_buffer(readback)
+        Setup.release_buffer(vertices)
+        Setup.release_view(view)
+        Setup.release_texture(texture)
+        Setup.release_pipeline(pipeline)
+        Setup.release_pipeline_layout(layout)
+        Setup.release_bind_group_layout(groups)
+        Setup.release_shader(shader)
+        Setup.release_queue(queue)
+        Setup.release_device(device)
+        Setup.release_adapter(adapter)
+        Setup.release_instance(instance)
+        assert Setup.error_count() == 0
+    }
+}
+
+struct NoGpu {}
+
+test "request a Vulkan adapter and retain its properties after release" {
+    provide { Setup } {
+        let options = AdapterOptions { backend: .Vulkan, power: .Low }
+        let .Some(instance) = options.instance() else { fail NoGpu {} }
+        defer Setup.release_instance(instance)
+        let .Some(adapter) = options.request(instance, .None) else { fail NoGpu {} }
+        let details = adapter.info()
+        Setup.release_adapter(adapter)
+        let .Some(info) = move details else { fail NoGpu {} }
+        assert info.backend == "Vulkan" && info.name != ""
+        assert info.limits.fits(256, 256) && !info.limits.fits(0, 1)
+        assert info.limits.max_buffer_size >= 65536
+        assert info.limits.max_storage_binding_size >= 12288
+        assert std.mem.size_of<RawInfo>() == 40
+    }
+}

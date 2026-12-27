@@ -1,0 +1,168 @@
+namespace wgpu_render
+
+/// 2枚の絵の違い。`off` は、どれかの色が2より大きく違う画素の数。
+@derive(Copy, Eq, Show)
+struct Gap { most: u32, off: u64 }
+
+fn gap(a: raster2d.Image, b: raster2d.Image) -> Gap {
+    let most = 0u32
+    let off = 0u64
+    for i in 0..a.pixels.len() {
+        let worst = 0u32
+        for shift in [0u32, 8u32, 16u32, 24u32] {
+            let x = (a.pixels[i] >> shift) & 255
+            let y = (b.pixels[i] >> shift) & 255
+            let d = if x > y { x - y } else { y - x }
+            if d > worst { worst = d }
+        }
+        if worst > most { most = worst }
+        if worst > 2 { off += 1 }
+    }
+    Gap { most: most, off: off }
+}
+
+fn compare(smooth: bool, scene: (mut raster2d.Canvas, u32) -> ()) -> Gap needs { wgpu.Setup, wgpu.Frame } fails { NoGpu } {
+    let r = Renderer.offscreen()?
+    let o = r.make_offscreen(128, 128)?
+    let sample = raster2d.Image { smooth: smooth, ..raster2d.Image.new(8, 8, raster2d.Color.rgba(60, 90, 120, 200)) }
+    let image = r.add(sample)?
+    let raster = raster2d.Raster.new(128, 128)
+    let _ = raster.add(move sample)
+    let c = raster2d.Canvas.new()
+    c.begin(128, 128, raster2d.Color.hex(0x203040))
+    scene(mut c, image)
+    r.render(c, o.screen)?
+    raster.render(c)
+    let g = gap(o.read(r)?, raster.screen)
+    assert wgpu.Setup.error_count() == 0
+    o.close()
+    r.close()
+    g
+}
+
+fn shapes(mut c: raster2d.Canvas, image: u32) {
+    c.outline(4.0, 4.0, 40.0, 24.0, 2.0, raster2d.WHITE)
+    c.text(8.0, 10.0, "score: 120", 1.0, raster2d.Color.hex(0xffcc00))
+    c.circle(80.2, 40.3, 20.0, raster2d.Color.rgba(255, 80, 40, 200))
+    c.line(10.1, 100.2, 110.3, 70.4, 3.0, raster2d.Color.hex(0x40c0ff))
+    c.sprite_with(raster2d.Source.whole(image), raster2d.Affine.placed(40.3, 60.1, 0.7), 24.0, 24.0, raster2d.WHITE)
+}
+
+test "the GPU paints shapes as the CPU does" {
+    provide { wgpu.Setup, wgpu.Frame } {
+        let g = compare(false, { c, image => shapes(mut c, image) })?
+        assert g.off <= 16
+    }
+}
+
+test "a target drawn into can be drawn from, and atlas changes reach the GPU" {
+    provide { wgpu.Setup, wgpu.Frame } {
+        let r = Renderer.offscreen()?
+        let o = r.make_offscreen(64, 64)?
+        let atlas = raster2d.Atlas.new(1, 32, 32)
+        assert r.add(atlas.page)? == atlas.id
+        let green = atlas.add(raster2d.Image.new(4, 4, raster2d.Color.rgba(0, 255, 0, 255))) ?? raster2d.Source.whole(0)
+        r.sync(mut atlas)?
+        assert atlas.dirty == raster2d.CLEAN
+        let target = r.add_target(32, 32)?
+        let c = raster2d.Canvas.new()
+        c.begin(64, 64, raster2d.BLACK)
+        c.draw_to(target, 32, 32)
+        c.sprite(green, 0.0, 0.0, 16.0, 16.0, raster2d.WHITE)
+        c.draw_to(raster2d.SCREEN, 64, 64)
+        c.sprite(raster2d.Source.whole(target), 32.0, 32.0, 32.0, 32.0, raster2d.WHITE)
+        r.render(c, o.screen)?
+        assert r.stats == Stats { passes: 2, draws: 2, vertices: 8 }
+        let image = o.read(r)?
+        assert image.pixels[40 * 64 + 40] == raster2d.Color.rgba(0, 255, 0, 255).bits
+        assert image.pixels[40 * 64 + 50] == raster2d.BLACK.bits
+        assert image.pixels[0] == raster2d.BLACK.bits
+        // 何も描かないフレームでは、前の絵が消える。
+        c.begin(64, 64, raster2d.WHITE)
+        r.render(c, o.screen)?
+        assert o.read(r)?.pixels[40 * 64 + 40] == raster2d.WHITE.bits
+        assert wgpu.Setup.error_count() == 0
+        o.close()
+        r.close()
+    }
+}
+
+test "a clip follows the size of the screen" {
+    provide { wgpu.Setup, wgpu.Frame } {
+        let r = Renderer.offscreen()?
+        let o = r.make_offscreen(80, 40)?
+        let c = raster2d.Canvas.new()
+        c.begin(40, 40, raster2d.BLACK)
+        c.set_clip(raster2d.Clip { x: 10, y: 10, width: 5, height: 5 })
+        c.rect(0.0, 0.0, 40.0, 40.0, raster2d.WHITE)
+        r.render(c, o.screen)?
+        let image = o.read(r)?
+        for y in 0..40u64 {
+            for x in 0..80u64 {
+                let inside = x >= 20 && x < 30 && y >= 10 && y < 15
+                assert (image.pixels[y * 80 + x] == raster2d.WHITE.bits) == inside
+            }
+        }
+        o.close()
+        r.close()
+    }
+}
+
+test "padded rows and recovery after invalid input" {
+    provide { wgpu.Setup, wgpu.Frame } {
+        let r = Renderer.offscreen_with(wgpu.AdapterOptions { backend: .Vulkan, power: .Default })?
+        defer r.close()
+        assert (try r.make_offscreen(0, 10)) is .Err(_)
+        assert (try r.make_offscreen(r.info.limits.max_texture_2d + 1, 1)) is .Err(_)
+        assert (try r.add_target(5, 0)) is .Err(_)
+        assert (try Scenery.new(r, 0, 1)) is .Err(_)
+        assert (try Scenery.new(r, 64, 3)) is .Err(_)
+        let o = r.make_offscreen(65, 7)?
+        defer o.close()
+        assert o.row == 512
+        let c = raster2d.Canvas.new()
+        c.begin(65, 7, raster2d.BLACK)
+        c.sprite(raster2d.Source.whole(42), 0.0, 0.0, 2.0, 2.0, raster2d.WHITE)
+        assert (try r.render(c, o.screen)) is .Err(_)
+        let image = r.add(raster2d.Image.new(4, 4, raster2d.WHITE))?
+        c.begin(65, 7, raster2d.BLACK)
+        c.draw_to(image, 4, 4)
+        c.rect(0.0, 0.0, 2.0, 2.0, raster2d.WHITE)
+        assert (try r.render(c, o.screen)) is .Err(_)
+        c.begin(65, 7, raster2d.BLACK)
+        c.rect(64.0, 6.0, 1.0, 1.0, raster2d.Color.hex(0xff6600))
+        r.render(c, o.screen)?
+        let frame = o.read(r)?
+        assert frame.pixels.len() == 455
+        assert frame.pixels[453] == raster2d.BLACK.bits
+        assert frame.pixels[454] == raster2d.Color.hex(0xff6600).bits
+        assert wgpu.Setup.error_count() == 0
+    }
+}
+
+test "foreign screens and incompatible atlas pages fail before submission" {
+    provide { wgpu.Setup, wgpu.Frame } {
+        let r = Renderer.offscreen()?
+        defer r.close()
+        let other = Renderer.offscreen()?
+        defer other.close()
+        let o = r.make_offscreen(8, 8)?
+        defer o.close()
+        let c = raster2d.Canvas.new()
+        c.begin(8, 8, raster2d.WHITE)
+        assert (try other.render(c, o.screen)) is .Err(_)
+        assert (try o.read(other)) is .Err(_)
+        let atlas = raster2d.Atlas.new(1, 8, 8)
+        let _ = atlas.add(raster2d.Image.new(2, 2, raster2d.BLACK))
+        assert (try r.sync(mut atlas)) is .Err(_)
+        assert r.add(raster2d.Image.new(4, 4, raster2d.BLACK))? == atlas.id
+        assert (try r.sync(mut atlas)) is .Err(_)
+        assert atlas.dirty != raster2d.CLEAN
+        assert other.add(atlas.page)? == atlas.id
+        other.sync(mut atlas)?
+        assert atlas.dirty == raster2d.CLEAN
+        r.render(c, o.screen)?
+        assert o.read(r)?.pixels[0] == raster2d.WHITE.bits
+        assert wgpu.Setup.error_count() == 0
+    }
+}

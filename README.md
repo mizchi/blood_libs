@@ -4,7 +4,7 @@ My personal collection of libraries for [Blood](https://blood-lang.org/) 0.0.25.
 
 | | [My picks](#my-picks) | [Ports of the top crates](#ports-of-the-top-crates) |
 |---|---|---|
-| What is in it | 23 packages | 182 crates from crates.io, as 157 packages |
+| What is in it | 26 packages | 182 crates from crates.io, as 157 packages |
 | How they were chosen | By hand: libraries I keep reaching for, and that seemed to suit Blood | By rank: from the most downloaded crates, those that Blood does not already cover |
 | How they were made | Ported from my MoonBit libraries, or written here | Ported mechanically, going down the ranking |
 
@@ -57,8 +57,21 @@ The libraries I reach for out of habit, as far as they seemed to suit Blood.
 | [`geom3d`](pkgs/geom3d) | 3D vectors, quaternions, matrices, transforms, cameras and frustum tests | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/kagura) |
 | [`scene3d`](pkgs/scene3d) | Procedural meshes, skeletal animation, inverse kinematics, particles and scene culling | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/kagura) |
 | [`game_audio`](pkgs/game_audio) | WAV decoding, stereo mixing, resampling, effects, crossfades and spatial audio | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/kagura) |
+| [`wgpu`](pkgs/wgpu) | Native WebGPU bindings, adapter selection and device limits | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/wgpu) |
+| [`wgpu_render`](pkgs/wgpu_render) | 2D batches, 3D scenes, shadows, skinning, MSAA and image readback | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/native) |
+| [`wgpu_glfw`](pkgs/wgpu_glfw) | X11 window, input and presentation for the GPU renderer | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/native) |
 
-The Kagura packages work without a window, GPU or audio device. They come from the [Blood port](https://github.com/mizchi/gamedesign/tree/main/experiments/blood) of [mizchi/kagura](https://github.com/mizchi/kagura). The tests include reference results from the MoonBit engine. To run the pathfinding tests alone, use `blood test pkgs/pathfinding`.
+### Kagura
+
+The nine packages from `game_loop` through `game_audio` work without a window, GPU or audio device. They come from the [Blood port](https://github.com/mizchi/gamedesign/tree/main/experiments/blood) of [mizchi/kagura](https://github.com/mizchi/kagura). The tests include reference results from the MoonBit engine. To run the pathfinding tests alone, use `blood test pkgs/pathfinding`.
+
+The native renderer reuses `raster2d.Canvas` and `scene3d.Stage`. Native tests run separately so the default workspace tests need no graphics SDK or display. See [setup](pkgs/wgpu) for Linux x86_64 dependencies and the [lighthouse demo](tests/wgpu/demo.blood) for an example.
+
+```sh
+just wgpu-test          # offscreen Vulkan tests, including comparison with CPU rendering
+just wgpu-window-test   # GLFW and X11, with Xvfb when DISPLAY is unset
+just wgpu-demo          # write dist/wgpu/beacon.png without opening a window
+```
 
 ### Ported from MoonBit
 

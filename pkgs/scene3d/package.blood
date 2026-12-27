@@ -1,6 +1,6 @@
 Package {
     name: "scene3d"
-    version: "0.1.0"
+    version: "0.1.1"
     caps: []
     deps: [
         Dep { name: "geom3d" }

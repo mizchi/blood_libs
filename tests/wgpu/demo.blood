@@ -1,0 +1,81 @@
+/// 影つきの立体に Canvas を重ね、画面を開かずに PNG を標準出力に書く。
+namespace wgpu_demo
+
+const WIDTH: u32 = 960
+const HEIGHT: u32 = 600
+
+fn draw() -> raster2d.Image needs { wgpu.Setup, wgpu.Frame, std.sys.Stdio } fails { wgpu_render.NoGpu } {
+    let r = wgpu_render.Renderer.offscreen()?
+    defer r.close()
+    std.sys.Stdio.eprintln("${r.info.name} (${r.info.backend})")
+    let out = r.make_offscreen(WIDTH, HEIGHT)?
+    defer out.close()
+    let gpu = wgpu_render.Scenery.new(r, 2048, 4)?
+    defer gpu.close()
+    let stage = scene3d.Stage.new()
+    let tile = gpu.add(r, mut stage, scene3d.mesh.cube(1.0), 0)?
+    let base = gpu.add(r, mut stage, scene3d.mesh.cylinder(0.65, 0.3, 48, 0.65), 0)?
+    let tower = gpu.add(r, mut stage, scene3d.mesh.cylinder(0.51, 0.5, 48, 0.47), 0)?
+    let roof = gpu.add(r, mut stage, scene3d.mesh.cylinder(0.65, 0.45, 48, 0.04), 0)?
+    let lamp = gpu.add(r, mut stage, scene3d.mesh.cylinder(0.34, 0.5, 24, 0.34), 0)?
+    stage.sun = scene3d.Sun {
+        direction: geom3d.Vec3.new(0.45, -0.8, -0.45).normalize(), ambient_intensity: 0.48
+        ambient: geom3d.Vec3.new(0.72, 0.85, 1.0), intensity: 0.82, ..scene3d.Sun.new()
+    }
+    stage.clear = raster2d.Color.hex(0x12213e)
+    stage.shade = .Some(scene3d.Shade { center: geom3d.Vec3.zero(), half_extent: 7.0, distance: 12.0, near: 0.1, far: 25.0, bias: 0.001 })
+    stage.begin(geom3d.Camera3d {
+        at: geom3d.Vec3.new(6.0, 7.0, 9.0), target: geom3d.Vec3.new(0.0, 0.65, 0.0)
+        up: geom3d.Vec3.unit_y(), lens: .Orthographic { left: -6.96, right: 6.96, bottom: -4.7, top: 4.0 }, near: 0.1, far: 40.0
+    })
+    for z in -3..4i32 {
+        for x in -3..4i32 {
+            let d = x * x + z * z
+            if d > 15 { continue }
+            let y = if d <= 2 { -0.4 } else { -1.0 + 0.13 * (x.to_f64() * 2.1 + z.to_f64() * 1.3).sin() }
+            let color: u32 = if d <= 2 { 0xffdc91 } else if d <= 6 { 0x61dfcb } else { 0x209fbd }
+            stage.put(tile, geom3d.Mat4.translation(x.to_f64(), y, z.to_f64()), raster2d.Color.hex(color), scene3d.MATTE)
+        }
+    }
+    let ink = raster2d.Color.hex(0x384261)
+    let red = raster2d.Color.hex(0xf64b3b)
+    stage.put(base, geom3d.Mat4.translation(0.0, 0.25, 0.0), ink, scene3d.MATTE)
+    for k in 0..4u32 {
+        stage.put(tower, geom3d.Mat4.translation(0.0, 0.65 + 0.5 * k.to_f64(), 0.0), if k % 2 == 0 { raster2d.WHITE } else { red }, scene3d.MATTE)
+    }
+    stage.put(base, geom3d.Mat4.translation(0.0, 2.55, 0.0), ink, scene3d.MATTE)
+    stage.put(lamp, geom3d.Mat4.translation(0.0, 2.95, 0.0), raster2d.Color.hex(0xffca53), scene3d.Material.new(0.0, 0.65, 0.8))
+    for x in [-0.27f64, 0.27] {
+        for z in [-0.27f64, 0.27] {
+            let post = geom3d.Mat4.translation(x, 2.95, z).multiply(geom3d.Mat4.scaling(0.06, 0.5, 0.06))
+            stage.put(tile, post, ink, scene3d.MATTE)
+        }
+    }
+    stage.put(roof, geom3d.Mat4.translation(0.0, 3.425, 0.0), red, scene3d.MATTE)
+    let c = raster2d.Canvas.new()
+    c.begin(WIDTH, HEIGHT, raster2d.CLEAR)
+    c.rect(36.0, 36.0, 6.0, 50.0, raster2d.Color.hex(0x61dfcb))
+    c.text(58.0, 36.0, "BLOOD", 4.0, raster2d.WHITE)
+    c.text(58.0, 72.0, "WGPU / 4X MSAA", 2.0, raster2d.Color.hex(0xb0c7e5))
+    r.render_scene(mut gpu, stage, c, out.screen)?
+    out.read(r)?
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    try {
+        provide { wgpu.Setup, wgpu.Frame, std.tasks.PoolTasks } {
+            let image = draw()?
+            let rgba: Vec<u8> = Vec.with_capacity(image.pixels.len() * 4)
+            for p in image.pixels {
+                for shift in [0u32, 8, 16, 24] { rgba.push(((p >> shift) & 255).to_u8()) }
+            }
+            let bytes = png.encode(png.Image { width: WIDTH.to_u64(), height: HEIGHT.to_u64(), rgba: move rgba }, .Parallel)?
+            std.sys.Stdio.write_out(bytes.view_of())?
+            0
+        }
+    } catch {
+        wgpu_render.NoGpu { what } => { std.sys.Stdio.eprintln("wgpu failed at $what"); 1 }
+        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln(kind.message()); 1 }
+        e => { std.sys.Stdio.eprintln("PNG output failed: $e"); 1 }
+    }
+}

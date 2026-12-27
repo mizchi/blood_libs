@@ -1,0 +1,12 @@
+Package {
+    name: "wgpu_render"
+    version: "0.1.1"
+    caps: []
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "wgpu", allow_ffi: true }
+        Dep { name: "raster2d" }
+        Dep { name: "geom3d" }
+        Dep { name: "scene3d" }
+    ]
+}

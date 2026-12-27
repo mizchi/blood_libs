@@ -1,0 +1,149 @@
+/// GLFW の窓、サーフェス、キーとマウス。
+namespace wgpu_glfw
+
+const GLFW_CLIENT_API: i32 = 0x22001
+const GLFW_NO_API: i32 = 0
+const GLFW_STICKY_KEYS: i32 = 0x33002
+const GLFW_STICKY_MOUSE_BUTTONS: i32 = 0x33003
+
+/// よく使うキーの番号（GLFW と同じ）。英字と数字は ASCII の大文字。
+pub const KEY_SPACE: u32 = 32
+pub const KEY_ESCAPE: u32 = 256
+pub const KEY_RIGHT: u32 = 262
+pub const KEY_LEFT: u32 = 263
+pub const KEY_DOWN: u32 = 264
+pub const KEY_UP: u32 = 265
+pub const MOUSE_LEFT: u32 = 0
+pub const MOUSE_RIGHT: u32 = 1
+pub const MOUSE_MIDDLE: u32 = 2
+
+pub struct App {
+    window: Window
+    surface: wgpu.Surface
+    renderer: wgpu_render.Renderer
+    format: u32
+    width: u32
+    height: u32
+    vsync: bool
+    keys: game_loop.Buttons
+    mouse: game_loop.Buttons
+    /// 画素での位置。
+    mouse_x: f32
+    mouse_y: f32
+}
+
+pub fn App.open(title: std.ffi.CStr, width: u32, height: u32, vsync: bool) -> App needs { wgpu.Setup, wgpu.Frame, Glfw } fails { wgpu_render.NoGpu } {
+    App.open_with(title, width, height, vsync, wgpu.AdapterOptions {})?
+}
+
+pub fn App.open_with(title: std.ffi.CStr, width: u32, height: u32, vsync: bool, options: wgpu.AdapterOptions) -> App needs { wgpu.Setup, wgpu.Frame, Glfw } fails { wgpu_render.NoGpu } {
+    if width == 0 || height == 0 || width > 0x7fffffff || height > 0x7fffffff { fail wgpu_render.NoGpu { what: "window size" } }
+    if Glfw.init() == 0 { fail wgpu_render.NoGpu { what: "glfw" } }
+    errdefer Glfw.terminate()
+    Glfw.hint(GLFW_CLIENT_API, GLFW_NO_API)
+    let .Some(window) = Glfw.create_window(width.to_i32(), height.to_i32(), title, .None, .None) else { fail wgpu_render.NoGpu { what: "window" } }
+    errdefer Glfw.destroy_window(window)
+    // 1フレームの間に押して離しても、次に読むときまでは押したことにする。
+    for mode in [GLFW_STICKY_KEYS, GLFW_STICKY_MOUSE_BUTTONS] { Glfw.set_input_mode(window, mode, 1) }
+    let (surface, renderer) = connect(window, options)?
+    let app = App {
+        window: window, surface: surface, renderer: move renderer, format: 0, width: 0, height: 0, vsync: vsync
+        keys: game_loop.Buttons.new(), mouse: game_loop.Buttons.new(), mouse_x: 0.0, mouse_y: 0.0
+    }
+    app.resize() catch { wgpu_render.NoGpu { what } => {
+        wgpu.Setup.release_surface(surface)
+        app.renderer.close()
+        fail wgpu_render.NoGpu { what: what.clone() }
+    } }
+    app
+}
+
+fn connect(window: Window, options: wgpu.AdapterOptions) -> (wgpu.Surface, wgpu_render.Renderer) needs { wgpu.Setup, wgpu.Frame, Glfw } fails { wgpu_render.NoGpu } {
+    let .Some(instance) = options.instance() else { fail wgpu_render.NoGpu { what: "instance" } }
+    errdefer wgpu.Setup.release_instance(instance)
+    let .Some(surface) = Glfw.surface(instance, window) else { fail wgpu_render.NoGpu { what: "surface" } }
+    errdefer wgpu.Setup.release_surface(surface)
+    let .Some(adapter) = options.request(instance, .Some(surface)) else { fail wgpu_render.NoGpu { what: "adapter" } }
+    errdefer wgpu.Setup.release_adapter(adapter);
+    (surface, wgpu_render.Renderer.new(instance, adapter)?)
+}
+
+pub fn App.close(move a: App) needs { wgpu.Setup, Glfw } {
+    wgpu.Setup.release_surface(a.surface)
+    a.renderer.close()
+    Glfw.destroy_window(a.window)
+    Glfw.terminate()
+}
+
+pub fn App.set_vsync(mut a: App, enabled: bool) {
+    if a.vsync != enabled { a.vsync = enabled; a.format = 0 }
+}
+
+/// 表示直前に確認する。最小化した窓には描かず、復元時に再設定する。
+fn App.resize(mut a: App) needs { Glfw } fails { wgpu_render.NoGpu } {
+    let width = 0i32
+    let height = 0i32
+    Glfw.framebuffer_size(a.window, mut width, mut height)
+    if width <= 0 || height <= 0 { a.width = 0; a.height = 0; a.format = 0; return }
+    if a.format != 0 && a.width == width.to_u32() && a.height == height.to_u32() { return }
+    a.width = width.to_u32()
+    a.height = height.to_u32()
+    a.format = 0
+    if !a.renderer.info.limits.fits(a.width, a.height) { fail wgpu_render.NoGpu { what: "surface size" } }
+    a.format = Glfw.configure(a.surface, a.renderer.adapter, a.renderer.device, a.width, a.height, if a.vsync { 1 } else { 0 })
+    if a.format == 0 { fail wgpu_render.NoGpu { what: "surface format" } }
+}
+
+/// 入力を読む。窓が閉じられたら false。1フレームに1回呼ぶ。
+pub fn App.poll(mut a: App) -> bool needs { Glfw } {
+    Glfw.poll_events()
+    a.keys.begin()
+    for key in 32..97i32 { if Glfw.key(a.window, key) == 1 { a.keys.press(key.to_u32()) } }
+    for key in 256..349i32 { if Glfw.key(a.window, key) == 1 { a.keys.press(key.to_u32()) } }
+    a.keys.finish()
+    let at: [f64; 2] = [0.0; 2]
+    let held = 0u32
+    Glfw.mouse(a.window, mut at, mut held)
+    a.mouse_x = at[0].to_f32()
+    a.mouse_y = at[1].to_f32()
+    a.mouse.begin()
+    for button in 0..3u32 { if (held >> button) & 1 == 1 { a.mouse.press(button) } }
+    a.mouse.finish()
+    Glfw.should_close(a.window) == 0
+}
+
+/// 描いて窓に出す。窓の大きさが変わった直後などで出せなければ、そのフレームは飛ばして false。
+pub fn App.present(mut a: App, c: raster2d.Canvas) -> bool needs { wgpu.Setup, wgpu.Frame, Glfw } fails { wgpu_render.NoGpu } {
+    let .Some((texture, screen)) = a.acquire()? else { return false }
+    defer wgpu.Setup.release_texture(texture)
+    defer wgpu.Setup.release_view(screen.view)
+    a.renderer.render(c, screen)?
+    a.show()
+}
+
+/// 3Dの場面の上に `c` を重ねて窓に出す。
+pub fn App.present_scene(mut a: App, mut s: wgpu_render.Scenery, stage: scene3d.Stage, c: raster2d.Canvas) -> bool needs { wgpu.Setup, wgpu.Frame, Glfw } fails { wgpu_render.NoGpu } {
+    let .Some((texture, screen)) = a.acquire()? else { return false }
+    defer wgpu.Setup.release_texture(texture)
+    defer wgpu.Setup.release_view(screen.view)
+    a.renderer.render_scene(mut s, stage, c, screen)?
+    a.show()
+}
+
+fn App.acquire(mut a: App) -> Option<(wgpu.Texture, wgpu_render.Screen)> needs { wgpu.Setup, Glfw } fails { wgpu_render.NoGpu } {
+    a.resize()?
+    if a.format == 0 { return .None }
+    let .Some(texture) = Glfw.acquire(a.surface) else {
+        a.format = 0
+        return .None
+    }
+    errdefer wgpu.Setup.release_texture(texture)
+    let .Some(view) = wgpu.Setup.create_view(texture, .None) else { fail wgpu_render.NoGpu { what: "view" } };
+    .Some((texture, wgpu_render.Screen { device: a.renderer.device, view: view, format: a.format, width: a.width, height: a.height }))
+}
+
+fn App.show(mut a: App) -> bool needs { Glfw } {
+    if Glfw.present(a.surface) == 1 { return true }
+    a.format = 0
+    false
+}
