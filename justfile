@@ -98,6 +98,9 @@ physics-test:
 physics-bench *args:
     python3 bench/physics.py "$@"
 
+physics-wasm-bench *args:
+    python3 bench/physics_wasm.py "$@"
+
 sqlite *args:
     blood run --release blood_libs.sqlite.main -- "$@"
 
