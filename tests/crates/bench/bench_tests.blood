@@ -4,8 +4,9 @@ namespace oracle.bench
 test "time returns the last pass" {
     for passes in 0..6 {
         let calls = [std.sync.Atomic.new(0u64)]
-        let c = Clock { passes }
+        let c = Clock { passes, ns: 1 }
         let last = time(mut c, calls, |n| n.fetch_add(1, .Relaxed) + 1)
         assert last == c.passes + 2
+        if passes == 0 { assert c.ns == 0 }
     }
 }

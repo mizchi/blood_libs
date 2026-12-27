@@ -13,14 +13,14 @@ struct Input {
 
 struct Clock { passes: u64, ns: u64 = 0 }
 
-// `work` を何周もして時間を測り、最後の周の結果を返す。0 周なら、測る前に用意した結果を返す。harness.rs の Clock::time と同じ形にする。
+// `work` を何周もして時間を測り、最後の周の結果を返す。0 周なら、測る前に用意した結果と 0 ns を返す。harness.rs の Clock::time と同じ形にする。
 fn time<P, T>(mut c: Clock, held: [P], work: |P| -> T fails E) -> T fails E {
     let zero = 0u64
     let kept: Vec<T> = [work(held[zero.black_box()])?, work(held[zero.black_box()])?]
     let from = std.perf.now_ns()
     // 読む場所と書く場所を隠し、計算をループの外へ出させない。
     for i in 0..c.passes { kept[(i & 1).black_box()] = work(held[zero.black_box()])? }
-    c.ns = std.perf.now_ns() - from
+    c.ns = if c.passes == 0 { 0 } else { std.perf.now_ns() - from }
     if c.passes % 2 == 1 { kept.truncate(1) }
     kept.pop() ?? work(held[0])?
 }

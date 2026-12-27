@@ -27,7 +27,7 @@ impl Clock {
             // 書き込む先を隠し、使われない周の計算を消させない。
             kept[black_box(i & 1) as usize] = work(black_box(held));
         }
-        self.ns = start.elapsed().as_nanos() as u64;
+        self.ns = if self.passes == 0 { 0 } else { start.elapsed().as_nanos() as u64 };
         let [even, odd] = kept;
         if self.passes % 2 == 1 { even } else { odd }
     }
