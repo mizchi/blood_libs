@@ -12,5 +12,10 @@ Package {
             c_flags: ["-O2", "-std=c11"]
             libs: ["m", "dl", "pthread"]
         }
+        macos: Link {
+            c_sources: ["shim.c"]
+            include_dirs: ["vendor"]
+            c_flags: ["-O2", "-std=c11"]
+        }
     }
 }
