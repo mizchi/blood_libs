@@ -92,7 +92,10 @@ priv fn repeated(b_rows: u64, b_cols: u64, i: u64, j: u64) -> u64 { (if b_rows =
 pub fn Tape.add(mut t: Tape, a: Var, b: Var) -> Var requires repeats(t.values[a.id], t.values[b.id]) {
     let out = t.values[a.id].clone()
     let y = t.values[b.id]
-    for i in 0..out.rows { for j in 0..out.cols { out.data[i * out.cols + j] += y.data[repeated(y.rows, y.cols, i, j)] } }
+    for i in 0..out.rows {
+        let from = if y.rows == 1 { 0u64 } else { i * y.cols }
+        for c in 0..out.cols / y.cols { axpy(1.0, y.data[from..from + y.cols], mut out.data.items.slice_mut((i * out.cols / y.cols + c) * y.cols, (i * out.cols / y.cols + c + 1) * y.cols)) }
+    }
     record(mut t, .Add { a: a.id, b: b.id }, out)
 }
 
@@ -100,7 +103,10 @@ pub fn Tape.add(mut t: Tape, a: Var, b: Var) -> Var requires repeats(t.values[a.
 pub fn Tape.mul(mut t: Tape, a: Var, b: Var) -> Var requires repeats(t.values[a.id], t.values[b.id]) {
     let out = t.values[a.id].clone()
     let y = t.values[b.id]
-    for i in 0..out.rows { for j in 0..out.cols { out.data[i * out.cols + j] *= y.data[repeated(y.rows, y.cols, i, j)] } }
+    for i in 0..out.rows {
+        let from = if y.rows == 1 { 0u64 } else { i * y.cols }
+        for c in 0..out.cols / y.cols { mul_in(y.data[from..from + y.cols], mut out.data.items.slice_mut((i * out.cols / y.cols + c) * y.cols, (i * out.cols / y.cols + c + 1) * y.cols)) }
+    }
     record(mut t, .Mul { a: a.id, b: b.id }, out)
 }
 
@@ -112,7 +118,7 @@ pub fn Tape.scale(mut t: Tape, x: Var, by: f32) -> Var {
 
 pub fn Tape.exp(mut t: Tape, x: Var) -> Var {
     let out = t.values[x.id].clone()
-    for y in mut out.data { y = std.f32.exp(y) }
+    exps(mut out.data[..])
     record(mut t, .Exp { x: x.id }, out)
 }
 
@@ -121,14 +127,15 @@ priv fn logistic(x: f32) -> f32 { 1.0 / (1.0 + std.f32.exp(-x)) }
 
 pub fn Tape.sigmoid(mut t: Tape, x: Var) -> Var {
     let out = t.values[x.id].clone()
-    for y in mut out.data { y = logistic(y) }
+    logistics(t.values[x.id].data, mut out.data[..])
     record(mut t, .Sigmoid { x: x.id }, out)
 }
 
 /// x · sigmoid(x), also called swish.
 pub fn Tape.silu(mut t: Tape, x: Var) -> Var {
     let out = t.values[x.id].clone()
-    for y in mut out.data { y *= logistic(y) }
+    logistics(t.values[x.id].data, mut out.data[..])
+    mul_in(t.values[x.id].data, mut out.data[..])
     record(mut t, .Silu { x: x.id }, out)
 }
 
@@ -193,9 +200,11 @@ pub fn Tape.causal_conv(mut t: Tape, x: Var, w: Var, steps: u64) -> Var
     let a = t.values[x.id]
     let k = t.values[w.id]
     let out = Tensor.filled(a.rows, a.cols, 0.0)
-    for i in 0..a.rows {
-        for back in 0..std.num.min(k.cols, i % steps + 1) {
-            for j in 0..a.cols { out.data[i * a.cols + j] += a.data[(i - back) * a.cols + j] * k.data[(j + 1) * k.cols - 1 - back] }
+    let weights = Vec.filled(a.cols, 0.0f32)
+    for back in 0..k.cols {
+        for j in 0..a.cols { weights[j] = k.data[(j + 1) * k.cols - 1 - back] }
+        for i in 0..a.rows {
+            if i % steps >= back { mul_add(a.data[(i - back) * a.cols..(i - back + 1) * a.cols], weights, mut out.data.items.slice_mut(i * a.cols, (i + 1) * a.cols)) }
         }
     }
     record(mut t, .Conv { x: x.id, w: w.id, steps }, out)
