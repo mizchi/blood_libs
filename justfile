@@ -32,6 +32,7 @@ crates-test:
     BLOOD_NO_VERDICT_CACHE=1 blood test pkgs
     python3 tests/crates/examples.py
     python3 tests/crates/check.py
+    cargo test --locked --manifest-path tests/crates/Cargo.toml --features harness --test harness
     python3 bench/crates.py --check 1000
 
 crates-tables *args:

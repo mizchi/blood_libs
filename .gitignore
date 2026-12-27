@@ -58,3 +58,4 @@ __pycache__/
 /dist/tidegate.zip
 /dist/recall.safetensors
 /dist/charlm-*.safetensors
+tests/crates/target/
