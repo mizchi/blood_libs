@@ -106,9 +106,12 @@ pub const TEXTURE_COPY_SRC: u64 = 0x1
 pub const TEXTURE_COPY_DST: u64 = 0x2
 pub const TEXTURE_BINDING: u64 = 0x4
 pub const TEXTURE_RENDER: u64 = 0x10
+pub const FORMAT_R32_FLOAT: u32 = 0x0E
 pub const FORMAT_RGBA8: u32 = 0x16
 pub const FORMAT_BGRA8: u32 = 0x1B
 pub const FORMAT_RGBA16_FLOAT: u32 = 0x28
+/// `post_layout` に渡すと、深度の代わりに R32Float の画像を読む。
+pub const POST_NEAREST: u32 = 2
 pub const BUFFER_UNIFORM: u64 = 0x40
 pub const BUFFER_STORAGE: u64 = 0x80
 pub const INDEX_U32: u32 = 2

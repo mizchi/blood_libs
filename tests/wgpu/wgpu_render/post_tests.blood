@@ -141,6 +141,7 @@ test "fog and SSAO use the camera depth with one or four samples" {
             assert pixel(foggy, 4, 4) == raster2d.Color.hex(0x0000ff)
             t.r.post_fx = .Some(PostFx { ssao: .Some(Ssao { radius: 5.0 }), ..fx })
             let shadow = t.draw()?
+            assert t.r.post_passes() == if samples == 1 { 2 } else { 3 }
             assert pixel(shadow, 32, 32) == raster2d.WHITE
             assert pixel(shadow, 4, 4) == raster2d.WHITE
             assert pixel(shadow, 23, 32).r() < 255
