@@ -95,7 +95,8 @@ def check(exe, count, names):
             print(f"{row['name']:28}{row['cases']:>6} 個一致 {row['bytes']:>12,} バイト")
         else:
             print(f"{row['name']}: {row['cases']} 個中 {row['wrong']} 個で出力が違う\n  入力       {row['input']}\n"
-                  f"  元の crate {row['rust']!r}\n  移植       {row['blood']!r}")
+                  f"  元の crate {row['expected']!r}\n  移植       {row['actual']!r}\n"
+                  f"  判定       {row['status']}{'' if row['reproduced'] else ' (もう一度比べると再現しない)'}")
     if not rows:
         sys.exit("その名前の照合はない")
     if any(row["status"] != "matched" for row in rows):
@@ -112,7 +113,9 @@ def show(row):
         rust, blood = medians(row)
         print(f"{row['name']:28}{time(rust):>12}{time(blood):>12}{ratio(row['speedup']):>12}")
     else:
-        print(f"{row['name']}: 出力が違う\n  元の crate {row['rust']!r}\n  移植       {row['blood']!r}")
+        why = "出力が違う" if row["status"] == "mismatch" else f"比べられない ({row['status']})"
+        at = "" if row["sample"] is None else f"、{row['sample']} 回目の計測"
+        print(f"{row['name']}: {row['implementation']} の{why} ({row['phase']}{at})\n  基準 {row['expected']!r}\n  実際 {row['actual']!r}")
 
 
 def originals():
@@ -238,7 +241,7 @@ def main():
         show(row)
     REPORT.write_text(json.dumps(rows, ensure_ascii=False, indent=1))
     if wrong:
-        sys.exit(f"{len({row['name'] for row in wrong})} 件で出力が違う")
+        sys.exit(f"{len({row['name'] for row in wrong})} 件で失敗した")
     print(f"{len(rows)} 件すべてで出力が一致")
     if args.write:
         write(rows)

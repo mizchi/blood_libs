@@ -10,8 +10,14 @@ name = "bench"
 path = "src/bin/bench/main.rs"
 required-features = ["bench"]
 
+[[test]]
+name = "harness"
+required-features = ["harness"]
+
 [features]
-bench = ["dep:roracle"]
+bench = ["harness"]
+# 移植のライブラリなしで試せる部分。
+harness = ["dep:roracle"]
 
 [dependencies]
 roracle = { version = "0.0.1", optional = true }
