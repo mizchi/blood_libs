@@ -116,6 +116,51 @@ Mean per step (ms). The number of threads is set with `BLOOD_THREADS` for the Bl
 
 Dividing into bands does not change how things stack. The top of `pyramid100` is at 98.79 m in 2D and 98.83 m in 3D. The deepest overlap in `pile5000` in 2D is 0.279 m and 0.251 m (without and with resting). In `pile5000` in 3D it is 0.187 m and 0.225 m, deeper than 0.156 m and 0.131 m with 1 thread.
 
+## As Wasm
+
+```sh
+just physics-wasm-bench --quick        # only the pyramid of 820 boxes, without other engines
+just physics-wasm-bench --box2d ../box2d --box3d ../box3d --wasm-opt wasm-opt \
+    --add rigid2:lyren=flat.wasm --add rigid3:lyren=solid.wasm
+```
+
+[The script](physics_wasm.py) builds the rigid bodies, Box2D and Box3D for Wasm and runs them on 1 thread of Node.js. Box2D and Box3D need `zig` (or `ZIG`) as their C compiler. `--add` takes any Wasm file or component that exports the same `measure` function. Lyren is [a port of `rigid` to that language](https://github.com/ubugeeei-prod/lyren/tree/main/lyren/examples/realworld/physics), without SIMD and without threads.
+
+Mean per step (ms), with Node.js 22.24, Zig 0.17.1 and Blood 0.0.23 on an Intel Xeon with AVX-512 (virtual machine, 4 cores). The time to build the scene is subtracted.
+
+| 2D | Steps | Blood | Blood, `fma` split | Box2D | Box2D, SIMD | Lyren | Lyren, `wasm-opt -O3` |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| pyramid40 | 600 | 1.582 | 0.182 | 0.760 | 0.422 | 0.914 | 0.850 |
+| pyramid100 | 200 | 9.870 | 1.233 | 5.564 | 3.196 | 6.090 | 5.615 |
+| pile5000 | 300 | 4.623 | 1.097 | 3.967 | 2.653 | 3.452 | 3.167 |
+| pyramid40+rest | 600 | 0.183 | 0.024 | 0.137 | 0.075 | 0.103 | 0.095 |
+| pile5000+rest | 300 | 4.750 | 1.032 | 3.999 | 2.682 | 3.525 | 3.204 |
+
+| 3D | Steps | Blood | Blood, `fma` split | Box3D | Box3D, SIMD | Lyren | Lyren, `wasm-opt -O3` |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| pyramid40 | 200 | 6.211 | 0.578 | 2.675 | 1.274 | 3.383 | 3.138 |
+| pyramid100 | 60 | 39.765 | 4.436 | 19.637 | 10.484 | 23.178 | 21.271 |
+| pile5000 | 200 | 18.451 | 3.496 | 13.562 | 8.704 | 11.543 | 10.739 |
+| pyramid40+rest | 600 | 0.711 | 0.069 | 0.466 | 0.223 | 0.466 | 0.427 |
+| pile5000+rest | 200 | 18.750 | 3.653 | 13.986 | 9.773 | 11.734 | 10.986 |
+
+| Size in bytes | For speed | Smallest | Smallest, gzip |
+|---|---:|---:|---:|
+| Blood, 2D | 216,381 | 96,099 | 42,132 |
+| Blood, 2D, `fma` split | 165,853 | 79,028 | 34,626 |
+| Box2D | 215,263 | 179,230 | 80,601 |
+| Lyren, 2D | 67,194 | 35,341 | 9,457 |
+| Blood, 3D | 566,604 | 193,274 | 76,786 |
+| Blood, 3D, `fma` split | 328,653 | 142,816 | 58,410 |
+| Box3D | 543,020 | 471,024 | 211,792 |
+| Lyren, 3D | 134,256 | 71,795 | 18,617 |
+
+- **`fma` makes the Blood version 4–11 times as slow as it has to be.** Wasm has no instruction for it, so `f32x8.fma` becomes a call to a function in software for each lane. In 3D there are 12,752 such calls. With `a * b + c` in its place, the Blood version is 2.2–3.2 times as fast as Box2D and Box3D with SIMD. As it is, it is slower than both without SIMD.
+- The column "`fma` split" is not what the package does. The script changes a copy before it builds it. On x86-64 `fma` is 1 instruction, so the package keeps it.
+- Sizes do not compare like with like. Box2D and Box3D also hold joints, more shapes and continuous collision. The smallest version is built with `--opt z` or `-Oz` and then goes through `wasm-opt -Oz`.
+- Box2D and Box3D have no SIMD of their own for Wasm. They use their SSE2 code with [a header](physics/sse2/emmintrin.h) that maps it to Wasm.
+- Heavy scenes run for fewer steps than in the tables for x86-64, so `pyramid100` and `pile5000` cannot be compared with the numbers above.
+
 ## Falling particles
 
 Mean per tick (ms).

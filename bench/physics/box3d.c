@@ -25,18 +25,21 @@ static b3BodyId body(b3WorldId w, float x, float y, float z, float half)
 	return b3CreateBody(w, &d);
 }
 
-int main(int argc, char** argv)
+static b3WorldId world(bool rests, int threads)
 {
-	if (argc < 5 || argc > 6) return 2;
-	int n = atoi(argv[2]), steps = atoi(argv[3]);
 	b3WorldDef d = b3DefaultWorldDef();
 	d.gravity = (b3Vec3){0, -10, 0};
-	d.enableSleep = argc == 6;
-	d.workerCount = atoi(argv[4]);
-	b3WorldId w = b3CreateWorld(&d);
+	d.enableSleep = rests;
+	d.workerCount = threads;
+	return b3CreateWorld(&d);
+}
+
+// 場面を作り、最後に置いた物体を返す。
+static b3BodyId scene(b3WorldId w, bool pyramid, int n)
+{
 	b3ShapeDef s = b3DefaultShapeDef();
 	b3BodyId last = b3_nullBodyId;
-	if (strcmp(argv[1], "pyramid") == 0)
+	if (pyramid)
 	{
 		b3BoxHull box = b3MakeBoxHull(0.5f, 0.5f, 0.5f);
 		fixed(w, 0, -1, 0, 100, 1, 100);
@@ -63,6 +66,28 @@ int main(int argc, char** argv)
 			else b3CreateHullShape(last, &s, &box.base);
 		}
 	}
+	return last;
+}
+
+#ifdef __wasm__
+// bench/physics/wasm.mjs が呼ぶ。kind は 0 がピラミッド、which は 0 が最後の物体の高さ、2 が接触の数。
+__attribute__((export_name("measure"))) float measure(int kind, int n, int steps, int rests, int which)
+{
+	b3WorldId w = world(rests, 1);
+	b3BodyId last = scene(w, kind == 0, n);
+	for (int i = 0; i < steps; i++) b3World_Step(w, 1.0f / 60, 4);
+	float y = b3Body_GetPosition(last).y;
+	int contacts = b3World_GetCounters(w).contactCount;
+	b3DestroyWorld(w);
+	return which == 0 ? y : which == 2 ? contacts : 0;
+}
+#else
+int main(int argc, char** argv)
+{
+	if (argc < 5 || argc > 6) return 2;
+	int n = atoi(argv[2]), steps = atoi(argv[3]);
+	b3WorldId w = world(argc == 6, atoi(argv[4]));
+	b3BodyId last = scene(w, strcmp(argv[1], "pyramid") == 0, n);
 	double* ns = malloc(steps * sizeof *ns);
 	for (int i = 0; i < steps; i++)
 	{
@@ -74,3 +99,4 @@ int main(int argc, char** argv)
 	snprintf(name, sizeof name, "rigid3.%s%d%s", argv[1], n, argc == 6 ? "+rest" : "");
 	report(name, ns, steps, b3Body_GetPosition(last).y);
 }
+#endif

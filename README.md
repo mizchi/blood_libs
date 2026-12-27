@@ -118,6 +118,7 @@ just wit-bind-bench                    # compare with wit-bindgen
 just physics-demo voxel > voxel.png  # sand and rigid2 are there too
 just physics-test                    # 4 kinds of tests
 just physics-bench                   # measure; arguments add Box2D, Box3D, Rapier and others to the comparison
+just physics-wasm-bench              # measure the rigid bodies as Wasm
 ```
 
 [Measurement conditions and results](bench/PHYSICS.md) compares the speed with existing engines, and says what reached 10 times their speed and what did not.
