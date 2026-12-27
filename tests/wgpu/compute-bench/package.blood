@@ -4,7 +4,7 @@ Package {
     ffi: Ffi {}
     deps: [
         Dep { name: "wgpu", allow_ffi: true }
-        Dep { name: "blas_wgpu", allow_ffi: true }
-        Dep { name: "blas" }
+        Dep { name: "blas_wgpu", caps: [.Scheduler], allow_ffi: true }
+        Dep { name: "blas", caps: [.Scheduler] }
     ]
 }

@@ -4,7 +4,7 @@ Optional native FP64 kernel for [blas](../blas) and [lapack](../lapack). The pac
 
 ## Use
 
-Add `Dep { name: "blas_avx512", allow_ffi: true }` alongside `blas` in the calling package. Declare `.Scheduler` and provide the layers at `main` or a test.
+Add `Dep { name: "blas_avx512", caps: [.Scheduler], allow_ffi: true }` alongside `Dep { name: "blas", caps: [.Scheduler] }` in the calling package. Declare `.Scheduler` and provide the layers at `main` or a test.
 
 ```blood
 let s = blas.Layout.row_major(128, 128)

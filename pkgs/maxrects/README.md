@@ -14,7 +14,7 @@ assert bin.insert(2, 4) == .Some((6, 0))
 ## Using the package
 
 ```sh
-blood pkg add github:mizchi/blood_libs@maxrects-v0.1.2 --path pkgs/maxrects
+blood pkg add github:mizchi/blood_libs@maxrects-v0.1.3 --path pkgs/maxrects
 ```
 
 In this workspace add `Dep { name: "maxrects" }` to your package's `deps`. Run `blood test pkgs/maxrects` from the repository root with Blood 0.0.25.

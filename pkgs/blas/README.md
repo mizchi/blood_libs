@@ -2,6 +2,8 @@
 
 Dense, real BLAS operations in Blood 0.0.25. The serial and parallel kernels have no native library dependencies. The [playground DGEMM experiment](https://github.com/mizchi/playground/tree/main/2026-12-20-linalg-lib-design/dgemm) informed the packing and layout design.
 
+When adding this package with `blood pkg add`, pass `--caps Scheduler` so Blood can check the parallel kernels. Use the same version and capability for `lapack`, `blas_avx512` and `blas_wgpu`. Only calls to parallel routines need a running task pool.
+
 ## Matrices
 
 A layout describes a rectangular view in elements. A read-only input pairs a layout with a borrowed slice. An output uses a mutable slice and a layout so the same buffer can be reused. Transpose and submatrix operations only change metadata.
@@ -41,7 +43,7 @@ By default the packed path blocks M, K and N at 24, 128 and 512 and accumulates 
 
 ## Parallel products
 
-Provide `std.tasks.PoolTasks` in `main` or a test and declare `.Scheduler` in the calling package. Functions that accept an existing pool declare `needs { std.tasks.Tasks }`. The serial APIs need neither. This example reuses the inputs above with a fresh output buffer.
+Provide `std.tasks.PoolTasks` in `main` or a test and declare `.Scheduler` in the calling package. Functions that accept an existing pool declare `needs { std.tasks.Tasks }`. Serial calls run without a pool. This example reuses the inputs above with a fresh output buffer.
 
 ```blood
 let work = blas.Workspace.new()

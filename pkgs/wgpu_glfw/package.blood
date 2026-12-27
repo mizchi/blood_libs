@@ -1,6 +1,6 @@
 Package {
     name: "wgpu_glfw"
-    version: "0.1.2"
+    version: "0.1.3"
     caps: []
     deps: [
         Dep { name: "wgpu", allow_ffi: true }

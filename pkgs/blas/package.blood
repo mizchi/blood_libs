@@ -1,6 +1,5 @@
 Package {
     name: "blas"
-    version: "0.1.2"
-    caps: []
-    test_caps: [.Scheduler]
+    version: "0.1.3"
+    caps: [.Scheduler]
 }

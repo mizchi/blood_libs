@@ -6,7 +6,7 @@ Package {
         Dep { name: "metal", allow_ffi: true }
         Dep { name: "metal_mps", allow_ffi: true }
         Dep { name: "wgpu", allow_ffi: true }
-        Dep { name: "blas_wgpu", allow_ffi: true }
-        Dep { name: "blas" }
+        Dep { name: "blas_wgpu", caps: [.Scheduler], allow_ffi: true }
+        Dep { name: "blas", caps: [.Scheduler] }
     ]
 }

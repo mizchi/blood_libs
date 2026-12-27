@@ -1,6 +1,6 @@
 Package {
     name: "ttf"
-    version: "0.1.2"
+    version: "0.1.3"
     deps: [
         Dep { name: "cff" }
         Dep { name: "outline" }

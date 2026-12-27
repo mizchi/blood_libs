@@ -2,6 +2,8 @@
 
 Real dense factorization and solving in Blood 0.0.25, built on [blas](../blas). Inspired by the [playground LU experiment](https://github.com/mizchi/playground/tree/main/2026-12-20-linalg-lib-design/lu). All indices, including pivots and error positions, start at zero.
 
+Add `blas` and `lapack` at the same version with `--caps Scheduler`. This allows Blood to check the parallel routines. Serial calls run without a task pool.
+
 ## Solve AX = B
 
 ```blood

@@ -1,6 +1,6 @@
 # blas_wgpu
 
-Synchronous FP32 matrix multiplication for large dense matrices using [wgpu-native](../wgpu). The [CPU BLAS](../blas) package has no dependency on this adapter. Add both `blas_wgpu` and `wgpu` with `allow_ffi: true` and add `blas` to the caller's dependencies. See the [benchmark package](../../tests/wgpu/compute-bench).
+Synchronous FP32 matrix multiplication for large dense matrices using [wgpu-native](../wgpu). The [CPU BLAS](../blas) package has no dependency on this adapter. Add both `blas_wgpu` and `wgpu` with `allow_ffi: true` and add `blas` to the caller's dependencies. Pass `--caps Scheduler` for both `blas` and `blas_wgpu` so Blood can check the CPU kernels. See the [benchmark package](../../tests/wgpu/compute-bench).
 
 ```blood
 provide { wgpu.Setup, wgpu.Frame } {

@@ -1,5 +1,5 @@
 Package {
     name: "compare_linalg"
     caps: [.Stdio, .Env, .Scheduler]
-    deps: [Dep { name: "blas" }, Dep { name: "lapack" }, Dep { name: "blas_avx512", allow_ffi: true }]
+    deps: [Dep { name: "blas", caps: [.Scheduler] }, Dep { name: "lapack", caps: [.Scheduler] }, Dep { name: "blas_avx512", caps: [.Scheduler], allow_ffi: true }]
 }

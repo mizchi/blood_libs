@@ -5,7 +5,7 @@ A macOS window to draw in with [`metal`](../metal), with keyboard, mouse and whe
 Covers what the Rust crate [`raw-window-metal`](https://crates.io/crates/raw-window-metal) does, and the small part of a window library that a game or a viewer needs. Written for [Blood](https://blood-lang.org/) 0.0.25.
 
 ```sh
-blood pkg add github:mizchi/blood_libs@metal_window-v0.1.2 --path pkgs/metal_window
+blood pkg add github:mizchi/blood_libs@metal_window-v0.1.3 --path pkgs/metal_window
 ```
 
 Add both `metal` and `metal_window` with `allow_ffi: true`, and [`game_loop`](../game_loop) for the button states.
