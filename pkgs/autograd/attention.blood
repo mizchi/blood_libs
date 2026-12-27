@@ -2,7 +2,8 @@ namespace autograd
 
 /// Softmax attention of each step over itself and the steps before it, scaled by 1/√(width of a head).
 /// `k` and `v` may have fewer heads than `q`. Each of theirs then serves several neighbouring heads of `q`.
-pub fn Tape.attention(mut t: Tape, q: Var, k: Var, v: Var, heads: u64, kv_heads: u64, steps: u64) -> Var
+/// With `window`, a step sees only itself and the `window − 1` steps before it.
+pub fn Tape.attention(mut t: Tape, q: Var, k: Var, v: Var, heads: u64, kv_heads: u64, steps: u64, window: u64 = 0) -> Var
     needs { Products } requires kv_heads > 0 && heads > 0 && heads % kv_heads == 0 && steps > 0 && t.values[q.id].rows % steps == 0
         && t.values[q.id].cols * kv_heads == t.values[k.id].cols * heads {
     let n = steps
@@ -25,7 +26,9 @@ pub fn Tape.attention(mut t: Tape, q: Var, k: Var, v: Var, heads: u64, kv_heads:
             let base = (b * heads + h) * n * n
             product(qh, false, kg, true, 0.0, mut weights.items.slice_mut(base, base + n * n), n, dk, n)
             for i in 0..n {
-                let row = weights.items.slice_mut(base + i * n, base + i * n + i + 1)
+                let first = if window > 0 && i + 1 > window { i + 1 - window } else { 0u64 }
+                std.slice.fill(mut weights.items.slice_mut(base + i * n, base + i * n + first), 0.0f32)
+                let row = weights.items.slice_mut(base + i * n + first, base + i * n + i + 1)
                 for x in mut row { x *= by }
                 softmax(mut row)
                 std.slice.fill(mut weights.items.slice_mut(base + i * n + i + 1, base + (i + 1) * n), 0.0f32)
@@ -142,7 +145,8 @@ priv fn rotate(mut data: [f32], cols: u64, width: u64, rotary: u64, theta: f32, 
 
 /// The attention of a layer. `heads × head_dim` does not have to equal the columns of the model.
 @derive(Copy, Eq, Show)
-pub struct AttentionSize { heads: u64, kv_heads: u64, head_dim: u64, rotary: u64, theta: f32 = 10000000.0 }
+/// With `window`, a step sees only itself and the `window − 1` steps before it, and `AttentionState` keeps no more.
+pub struct AttentionSize { heads: u64, kv_heads: u64, head_dim: u64, rotary: u64, theta: f32 = 10000000.0, window: u64 = 0 }
 
 /// The parameters of `Tape.attention_layer`, with the names of the checkpoints.
 pub fn attention_params(s: LayerSize, a: AttentionSize) -> Vec<(str, u64, u64)> {
@@ -174,7 +178,7 @@ pub fn Tape.attention_layer(mut t: Tape, s: LayerSize, a: AttentionSize, p: [Var
     let k = t.head_norm(s, a, k, p[5])
     let k = t.rope(k, a.head_dim, a.rotary, a.theta, steps)
     let v = t.linear(h, p[10])
-    let y = t.attention(q, k, v, a.heads, a.kv_heads, steps)
+    let y = t.attention(q, k, v, a.heads, a.kv_heads, steps, a.window)
     let open = t.sigmoid(gate)
     let y = t.mul(y, open)
     let y = t.linear(y, p[7])
