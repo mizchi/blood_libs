@@ -29,3 +29,11 @@ just linalg-gpu-bench
 ```
 
 The benchmark prints the adapter name, backend and kind. It compares all outputs with serial CPU SGEMM using small integers whose products and sums are exact in FP32. Timings are medians of five calls after one warm-up per size. They include transfers and readback. Software Vulkan drivers are useful for correctness checks. Measure on the target device before selecting this backend.
+
+## TODO — Verify SGEMM on a physical GPU
+
+The initial Vulkan run used Mesa llvmpipe (`Kind.Cpu`). It passed the correctness checks. Hardware performance remains unverified.
+
+- [ ] Run `just linalg-gpu-test` and `just linalg-gpu-bench` on a discrete or integrated GPU. Confirm the benchmark reports `Kind.Discrete` or `Kind.Integrated` and record the adapter name, backend and driver version.
+- [ ] Check that the tests pass and the benchmark matches CPU SGEMM at all three sizes (128, 257 and 512), including the partial tiles at 257.
+- [ ] Record the median CPU and GPU times including transfers and readback. Extend the [benchmark](../../tests/wgpu/compute-bench/main.blood) to 1024 and 2048 and report the smallest tested size where the GPU wins, if any.
