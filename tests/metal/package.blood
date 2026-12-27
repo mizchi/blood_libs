@@ -1,0 +1,12 @@
+Package {
+    name: "metal_bench"
+    caps: [.Stdio, .Scheduler]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "metal", allow_ffi: true }
+        Dep { name: "metal_mps", allow_ffi: true }
+        Dep { name: "wgpu", allow_ffi: true }
+        Dep { name: "blas_wgpu", allow_ffi: true }
+        Dep { name: "blas" }
+    ]
+}

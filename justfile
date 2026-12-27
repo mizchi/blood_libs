@@ -56,6 +56,12 @@ linalg-gpu-test:
 linalg-gpu-bench:
     bash tests/wgpu/run.sh compute-bench
 
+metal-test:
+    bash tests/metal/run.sh test
+
+metal-bench:
+    bash tests/metal/run.sh bench
+
 wgpu-setup:
     bash tools/setup-wgpu.sh
 

@@ -1,0 +1,114 @@
+/// 2D の画像とサンプラー。
+namespace metal
+
+@repr(transparent) pub linear struct Texture { priv raw: u64 }
+@repr(transparent) pub linear struct Sampler { priv raw: u64 }
+
+@derive(Copy, Eq, Show)
+pub enum Format { R8, Rgba8, Rgba8Srgb, Bgra8, Bgra8Srgb, R32Uint, R32Float, Rgba16Float, Rgba32Float, Depth32 }
+
+fn Format.code(f: Format) -> u32 {
+    match f {
+        .R8 => 10, .Rgba8 => 70, .Rgba8Srgb => 71, .Bgra8 => 80, .Bgra8Srgb => 81, .R32Uint => 53, .R32Float => 55
+        .Rgba16Float => 115, .Rgba32Float => 125, .Depth32 => 252
+    }
+}
+
+/// 1 画素のバイト数。
+pub fn Format.bytes(f: Format) -> u64 {
+    match f { .R8 => 1, .Rgba16Float => 8, .Rgba32Float => 16, _ => 4 }
+}
+
+const READ: u32 = 1
+const WRITE: u32 = 2
+const TARGET: u32 = 4
+
+/// `write` はカーネルから書くとき、`target` は描く先にするときに立てる。
+@derive(Copy, Eq, Show)
+pub struct TextureDesc {
+    format: Format
+    width: u32
+    height: u32
+    mipmapped: bool = false
+    samples: u32 = 1
+    write: bool = false
+    target: bool = false
+    storage: Storage = .Shared
+}
+
+pub fn Device.texture(d: Device, t: TextureDesc) -> Texture needs { Gpu } fails { Error } {
+    if t.width == 0 || t.height == 0 || t.width > 16384 || t.height > 16384 { fail Error.Bounds }
+    if t.samples != 1 && t.samples != 2 && t.samples != 4 { fail Error.Bounds }
+    if t.samples > 1 && t.mipmapped { fail Error.Bounds }
+    // 深度と、ならす前の画像は、CPU から触れる置き場に作れない。
+    let hidden = t.storage == .Private || t.samples > 1 || t.format == .Depth32
+    let raw = Gpu.texture(d.raw, RawTexture {
+        format: t.format.code(), width: t.width, height: t.height, mipmaps: if t.mipmapped { 1 } else { 0 }, samples: t.samples
+        usage: READ | if t.write { WRITE } else { 0 } | if t.target { TARGET } else { 0 }, hidden: if hidden { 1 } else { 0 }
+    })
+    Texture { raw: made(raw, "texture")? }
+}
+
+pub fn Texture.close(move t: Texture) needs { Gpu } { let Texture { raw } = t; Gpu.release(raw) }
+
+fn Texture.desc(t: Texture) -> RawTexture needs { Gpu } {
+    let out = RawTexture {}
+    Gpu.texture_info(t.raw, mut out)
+    out
+}
+
+/// 幅、高さ、縮小した段の数。
+pub fn Texture.size(t: Texture) -> (u32, u32, u32) needs { Gpu } { let d = t.desc(); (d.width, d.height, d.mipmaps) }
+
+fn pixel_bytes(code: u32) -> u64 {
+    match code { 10 => 1, 115 => 8, 125 => 16, _ => 4 }
+}
+
+fn RawTexture.at(d: RawTexture, level: u32) -> (u32, u32) { (std.num.max(d.width >> level, 1), std.num.max(d.height >> level, 1)) }
+
+fn Texture.placed(t: Texture, b: Buffer, offset: u64, row: u64, level: u32) -> bool needs { Gpu } {
+    let d = t.desc()
+    if level >= d.mipmaps || d.samples > 1 { return false }
+    let (w, h) = d.at(level)
+    let pixel = pixel_bytes(d.format)
+    let have = Gpu.buffer_length(b.raw)
+    row >= w.to_u64() * pixel && row <= have && row % pixel == 0 && offset % pixel == 0 && inside(offset, row * (h.to_u64() - 1) + w.to_u64() * pixel, have)
+}
+
+fn Texture.host(t: Texture, level: u32) -> (u32, u32, u64) needs { Gpu } fails { Error } {
+    let d = t.desc()
+    if d.hidden != 0 { fail Error.NotShared }
+    if level >= d.mipmaps { fail Error.Bounds }
+    let (w, h) = d.at(level)
+    (w, h, w.to_u64() * pixel_bytes(d.format))
+}
+
+/// 段 `level` の全体。行の間に隙間はない。
+pub fn Texture.write(t: Texture, data: [u8], level: u32 = 0) needs { Gpu } fails { Error } {
+    let (w, h, row) = t.host(level)?
+    if data.len() != row * h.to_u64() { fail Error.Bounds }
+    Gpu.texture_write(t.raw, level, w, h, row, data)
+}
+
+pub fn Texture.read(t: Texture, level: u32 = 0) -> Vec<u8> needs { Gpu } fails { Error } {
+    let (w, h, row) = t.host(level)?
+    let out = Vec.filled(row * h.to_u64(), 0u8)
+    Gpu.texture_read(t.raw, level, w, h, row, mut out)
+    out
+}
+
+@derive(Copy, Eq, Show)
+pub enum Filter { Nearest, Linear }
+@derive(Copy, Eq, Show)
+pub enum Address { ClampToEdge, Repeat, MirrorRepeat }
+
+/// `mip` を渡さなければ、いちばん大きい段だけを読む。
+pub fn Device.sampler(d: Device, filter: Filter, address: Address = .ClampToEdge, mip: Option<Filter> = .None) -> Sampler needs { Gpu } fails { Error } {
+    let level: u32 = match mip { .None => 0, .Some(m) => if m == .Nearest { 1 } else { 2 } }
+    let edge: u32 = match address { .ClampToEdge => 0, .Repeat => 2, .MirrorRepeat => 3 }
+    Sampler { raw: made(Gpu.sampler(d.raw, if filter == .Linear { 1 } else { 0 }, level, edge), "sampler")? }
+}
+pub fn Sampler.close(move s: Sampler) needs { Gpu } { let Sampler { raw } = s; Gpu.release(raw) }
+
+/// カーネルから書けるか。
+pub fn Texture.writable(t: Texture) -> bool needs { Gpu } { t.desc().usage & WRITE != 0 }

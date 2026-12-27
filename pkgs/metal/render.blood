@@ -1,0 +1,132 @@
+/// 三角形を画像に描く。
+namespace metal
+
+pub linear struct RenderPipeline { priv raw: u64, priv to: Target }
+@repr(transparent) pub linear struct DepthState { priv raw: u64 }
+/// 描く先。`Commands.render` に渡すと消える。
+pub linear struct Pass { priv raw: u64, priv width: u32, priv height: u32, priv format: u32, priv samples: u32, priv depth: bool, priv bad: Option<Error> }
+pub linear struct Render { priv raw: u64, priv commands: u64, priv width: u32, priv height: u32, priv format: u32, priv samples: u32, priv depth: bool, priv bad: Option<Error> }
+
+@derive(Copy, Eq, Show)
+pub enum Blend { Replace, Alpha, Add, Premultiplied }
+@derive(Copy, Eq, Show)
+pub enum Compare { Never, Less, Equal, LessEqual, Greater, NotEqual, GreaterEqual, Always }
+@derive(Copy, Eq, Show)
+pub enum Primitive { Point, Line, LineStrip, Triangle, TriangleStrip }
+@derive(Copy, Eq, Show)
+pub enum Cull { None, Front, Back }
+@derive(Copy, Eq, Show)
+pub enum Stage { Vertex, Fragment }
+
+/// 描く先の画像の形式と数が、`Pass` に付けるものと同じでなければならない。
+@derive(Copy, Eq, Show)
+pub struct Target { color: Format, depth: bool = false, samples: u32 = 1, blend: Blend = .Replace }
+
+/// 頂点は `[[vertex_id]]` とバッファから読む。
+pub fn Device.render_pipeline(d: Device, vertex: Function, fragment: Function, to: Target) -> RenderPipeline needs { Gpu } fails { Error } {
+    let blend: u32 = match to.blend { .Replace => 0, .Alpha => 1, .Add => 2, .Premultiplied => 3 }
+    let raw = Gpu.render_pipeline(d.raw, vertex.raw, fragment.raw, to.color.code(), if to.depth { Format.code(.Depth32) } else { 0 }, to.samples, blend)
+    if raw == 0 { fail Error.Compile { log: last_error() } }
+    RenderPipeline { raw: raw, to: to }
+}
+pub fn RenderPipeline.close(move p: RenderPipeline) needs { Gpu } { let RenderPipeline { raw, .. } = p; Gpu.release(raw) }
+
+pub fn Device.depth_state(d: Device, compare: Compare, write: bool = true) -> DepthState needs { Gpu } fails { Error } {
+    let code: u32 = match compare { .Never => 0, .Less => 1, .Equal => 2, .LessEqual => 3, .Greater => 4, .NotEqual => 5, .GreaterEqual => 6, .Always => 7 }
+    DepthState { raw: made(Gpu.depth_state(d.raw, code, if write { 1 } else { 0 }), "depth state")? }
+}
+pub fn DepthState.close(move s: DepthState) needs { Gpu } { let DepthState { raw } = s; Gpu.release(raw) }
+
+/// `clear` が `.None` なら、前の絵に重ねる。`t` は `target: true` で作った色の画像。
+pub fn Pass.color(t: Texture, clear: Option<[f64; 4]>) -> Pass needs { Gpu } {
+    let d = t.desc()
+    let bad: Option<Error> = .None
+    let raw = Gpu.pass()
+    if note(mut bad, d.usage & TARGET != 0 && d.format != Format.code(.Depth32), "Pass.color", "not a colour target") {
+        let k = clear ?? [0.0, 0.0, 0.0, 0.0]
+        Gpu.pass_color(raw, t.raw, if clear.is_some() { 1 } else { 0 }, k[0], k[1], k[2], k[3])
+    }
+    Pass { raw: raw, width: d.width, height: d.height, format: d.format, samples: d.samples, depth: false, bad: bad }
+}
+
+fn Pass.matches(p: Pass, d: RawTexture) -> bool { d.usage & TARGET != 0 && d.width == p.width && d.height == p.height }
+
+/// 複数のサンプルをならした結果の行き先。
+pub fn Pass.resolve(mut p: Pass, t: Texture) needs { Gpu } {
+    let d = t.desc()
+    let ok = p.matches(d) && p.samples > 1 && d.samples == 1 && d.format == p.format
+    if note(mut p.bad, ok, "Pass.resolve", MISMATCH) { Gpu.pass_resolve(p.raw, t.raw) }
+}
+
+/// `keep` なら、終わった後も深度を読める。
+pub fn Pass.depth(mut p: Pass, t: Texture, clear: f64 = 1.0, keep: bool = false) needs { Gpu } {
+    let d = t.desc()
+    let ok = p.matches(d) && d.format == Format.code(.Depth32) && d.samples == p.samples
+    if note(mut p.bad, ok, "Pass.depth", MISMATCH) {
+        Gpu.pass_depth(p.raw, t.raw, clear, if keep { 1 } else { 0 })
+        p.depth = true
+    }
+}
+
+const MISMATCH: str = "format, size, sample count or depth differs from the target"
+
+/// `pass` に誤りがあれば何も描かず、`commit` がその誤りを返す。
+pub fn Commands.render(move c: Commands, move pass: Pass) -> Render needs { Gpu } {
+    let Commands { raw: commands, bad: before } = c
+    let Pass { raw: descriptor, width, height, format, samples, depth, bad } = pass
+    // 色の画像のない記述子でエンコーダーを開くと異常終了する。
+    let raw = if bad.is_none() { Gpu.render(commands, descriptor) } else { 0 }
+    Gpu.release(descriptor)
+    Render { raw: raw, commands: commands, width: width, height: height, format: format, samples: samples, depth: depth, bad: if before.is_some() { before } else { bad } }
+}
+
+pub fn Render.end(move e: Render) -> Commands needs { Gpu } {
+    let Render { raw, commands, bad, .. } = e
+    if raw != 0 { Gpu.end(raw) }
+    Gpu.release(raw)
+    Commands { raw: commands, bad: bad }
+}
+
+pub fn Render.depth(e: Render, s: DepthState) needs { Gpu } { Gpu.render_depth(e.raw, s.raw) }
+
+pub fn Render.cull(e: Render, side: Cull, front_ccw: bool = false) needs { Gpu } {
+    Gpu.render_cull(e.raw, match side { .None => 0, .Front => 1, .Back => 2 }, if front_ccw { 1 } else { 0 })
+}
+
+pub fn Render.scissor(mut e: Render, x: u32, y: u32, width: u32, height: u32) needs { Gpu } {
+    let ok = x <= e.width && y <= e.height && width <= e.width - x && height <= e.height - y
+    if note(mut e.bad, ok, "Render.scissor", RANGE) { Gpu.render_scissor(e.raw, x, y, width, height) }
+}
+
+fn Stage.code(s: Stage) -> u32 { if s == .Fragment { 1 } else { 0 } }
+
+pub fn Render.buffer(mut e: Render, stage: Stage, index: u32, b: Buffer, offset: u64 = 0) needs { Gpu } {
+    if note(mut e.bad, index < 31 && offset < Gpu.buffer_length(b.raw), "Render.buffer", RANGE) { Gpu.render_buffer(e.raw, stage.code(), b.raw, offset, index) }
+}
+/// 4096 バイトまでの小さな値を、バッファを作らずに渡す。
+pub fn Render.f32s(mut e: Render, stage: Stage, index: u32, data: [f32]) needs { Gpu } { if note(mut e.bad, small(index, data.len() * 4), "Render.f32s", RANGE) { Gpu.render_f32(e.raw, stage.code(), index, 4, data) } }
+pub fn Render.u32s(mut e: Render, stage: Stage, index: u32, data: [u32]) needs { Gpu } { if note(mut e.bad, small(index, data.len() * 4), "Render.u32s", RANGE) { Gpu.render_u32(e.raw, stage.code(), index, 4, data) } }
+/// 画素のシェーダーに渡す。
+pub fn Render.texture(mut e: Render, index: u32, t: Texture) needs { Gpu } { if note(mut e.bad, index < 128, "Render.texture", RANGE) { Gpu.render_texture(e.raw, t.raw, index) } }
+pub fn Render.sampler(mut e: Render, index: u32, s: Sampler) needs { Gpu } { if note(mut e.bad, index < 16, "Render.sampler", RANGE) { Gpu.render_sampler(e.raw, s.raw, index) } }
+
+fn Primitive.code(p: Primitive) -> u32 { match p { .Point => 0, .Line => 1, .LineStrip => 2, .Triangle => 3, .TriangleStrip => 4 } }
+
+fn Render.accepts(mut e: Render, p: RenderPipeline, call: str) -> bool needs { Gpu } {
+    let ok = p.to.color.code() == e.format && p.to.samples == e.samples && p.to.depth == e.depth
+    if !note(mut e.bad, ok, call, MISMATCH) { return false }
+    Gpu.render_pipeline_set(e.raw, p.raw)
+    true
+}
+
+pub fn Render.draw(mut e: Render, p: RenderPipeline, kind: Primitive, count: u32, first: u32 = 0, instances: u32 = 1) needs { Gpu } {
+    if e.accepts(p, "Render.draw") && count > 0 && instances > 0 { Gpu.draw(e.raw, kind.code(), first, count, instances) }
+}
+
+/// `indices` は u32 の並び。`offset` はバイト数。
+pub fn Render.draw_indexed(mut e: Render, p: RenderPipeline, kind: Primitive, indices: Buffer, count: u32, offset: u64 = 0, instances: u32 = 1) needs { Gpu } {
+    let ok = offset % 4 == 0 && inside(offset, count.to_u64() * 4, Gpu.buffer_length(indices.raw))
+    if note(mut e.bad, ok, "Render.draw_indexed", RANGE) && e.accepts(p, "Render.draw_indexed") && count > 0 && instances > 0 {
+        Gpu.draw_indexed(e.raw, kind.code(), count, indices.raw, offset, instances)
+    }
+}

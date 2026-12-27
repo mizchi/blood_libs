@@ -1,0 +1,413 @@
+namespace metal
+
+const KERNELS: str = """
+#include <metal_stdlib>
+using namespace metal;
+kernel void twice(device uint* v [[buffer(0)]], constant uint& add [[buffer(1)]], uint i [[thread_position_in_grid]]) { v[i] = v[i] * 2 + add; }
+constant int shift [[function_constant(0)]];
+constant bool negate [[function_constant(1)]];
+constant float scale [[function_constant(2)]];
+kernel void special(device float* v [[buffer(0)]], uint i [[thread_position_in_grid]]) { float x = v[i] * scale + float(shift); v[i] = negate ? -x : x; }
+kernel void total(device const uint* v [[buffer(0)]], device uint* out [[buffer(1)]], threadgroup uint* local [[threadgroup(0)]],
+                  uint i [[thread_position_in_threadgroup]], uint g [[threadgroup_position_in_grid]], uint n [[threads_per_threadgroup]]) {
+  local[i] = v[g * n + i];
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  if (i == 0) { uint s = 0; for (uint k = 0; k < n; k++) s += local[k]; out[g] = s; }
+}
+kernel void paint(texture2d<float, access::write> t [[texture(0)]], uint2 p [[thread_position_in_grid]]) { t.write(float4(float2(p) / 255.0, 0.0, 1.0), p); }
+"""
+
+const DRAW: str = """
+#include <metal_stdlib>
+using namespace metal;
+struct Out { float4 position [[position]]; float4 color; };
+vertex Out vs(uint i [[vertex_id]], device const float4* at [[buffer(0)]], constant float4& color [[buffer(1)]]) { return { at[i], color }; }
+fragment float4 fs(Out in [[stage_in]]) { return in.color; }
+fragment float4 sampled(Out in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]]) { return t.sample(s, in.position.xy / 8.0); }
+"""
+
+test "device reports its name and limits" {
+    provide { Gpu } {
+        let d = Device.system_default()?
+        defer d.close()
+        let info = d.info()
+        assert d.name().len() > 0 && info.max_buffer_length > 0 && info.max_threads_per_threadgroup.w >= 512
+        let b = d.buffer(1 << 20)?
+        assert d.allocated_size() >= 1 << 20 && b.len() == 1 << 20
+        b.close()
+    }
+}
+
+test "a kernel reads and writes a shared buffer, with a grid that the group does not divide" {
+    provide { Gpu } {
+        let d = Device.system_default()?
+        defer d.close()
+        let q = d.queue()?
+        defer q.close()
+        let p = d.kernel(KERNELS, "twice")?
+        defer p.close()
+        let input: Vec<u32> = []
+        for i in 0..1003u32 { input.push(i) }
+        let b = d.buffer_u32(input[..])?
+        defer b.close()
+        let e = q.commands()?.compute()
+        e.buffer(0, b)
+        e.u32s(1, [7u32])
+        e.dispatch(p, Size { w: 1000 }, Size { w: 64 })
+        assert e.end().run()? >= 0.0
+        let out = Vec.filled(1003, 0u32)
+        b.read_u32(0, mut out)?
+        for i in 0..1000u32 { assert out[i.to_u64()] == i * 2 + 7 }
+        assert out[1000] == 1000 && out[1002] == 1002
+    }
+}
+
+test "compile errors carry the log, and missing functions are reported" {
+    provide { Gpu } {
+        let d = Device.system_default()?
+        defer d.close()
+        let log = try { d.kernel("kernel void f() { nope(); }", "f")?.close(); "" } catch { Error.Compile { log } => log, _ => "other" }
+        assert log.contains("nope")
+        let missing = try { d.kernel(KERNELS, "absent")?.close(); "" } catch { Error.Compile { log } => log, _ => "other" }
+        assert missing == "absent: function not found"
+        let l = d.library(KERNELS)?
+        defer l.close()
+        assert l.function_names().contains("twice") && l.function_names().len() == 4
+        let l2 = d.library(DRAW)?
+        defer l2.close()
+        let vs = l2.function("vs")?
+        defer vs.close()
+        assert try { d.compute_pipeline(vs)?.close(); false } catch { Error.Compile { .. } => true, _ => false }
+    }
+}
+
+test "function constants of each type specialise a kernel" {
+    provide { Gpu } {
+        let d = Device.system_default()?
+        defer d.close()
+        let q = d.queue()?
+        defer q.close()
+        let l = d.library(KERNELS)?
+        defer l.close()
+        let f = l.function("special", [(0u32, Constant.Int(-3)), (1u32, Constant.Bool(true)), (2u32, Constant.Float(0.5))])?
+        defer f.close()
+        let p = d.compute_pipeline(f)?
+        defer p.close()
+        let b = d.buffer_f32([8.0f32, -2.0])?
+        defer b.close()
+        let e = q.commands()?.compute()
+        e.buffer(0, b)
+        e.dispatch(p, Size { w: 2 }, Size { w: 1 })
+        let _ = e.end().run()?
+        let out = [0.0f32, 0.0]
+        b.read_f32(0, mut out)?
+        assert out == [-1.0f32, 4.0]
+    }
+}
+
+test "threadgroup memory and indirect dispatch" {
+    provide { Gpu } {
+        let d = Device.system_default()?
+        defer d.close()
+        let q = d.queue()?
+        defer q.close()
+        let p = d.kernel(KERNELS, "total")?
+        defer p.close()
+        let v: Vec<u32> = []
+        for i in 0..128u32 { v.push(i) }
+        let a = d.buffer_u32(v[..])?
+        defer a.close()
+        let out = d.buffer_u32([0u32, 0, 0, 0])?
+        defer out.close()
+        let groups = d.buffer_u32([9u32, 3, 1, 1])?
+        defer groups.close()
+        let e = q.commands()?.compute()
+        e.buffer(0, a)
+        e.buffer(1, out)
+        e.threadgroup_memory(0, 128)
+        e.dispatch_indirect(p, groups, 4, Size { w: 32 })
+        let _ = e.end().run()?
+        let sums = [0u32, 0, 0, 0]
+        out.read_u32(0, mut sums)?
+        assert sums == [496u32, 1520, 2544, 0]
+    }
+}
+
+test "private buffers are reached by blits only" {
+    provide { Gpu } {
+        let d = Device.system_default()?
+        defer d.close()
+        let q = d.queue()?
+        defer q.close()
+        let hidden = d.buffer(64, .Private)?
+        defer hidden.close()
+        let host = d.buffer_u32([1u32, 2, 3, 4])?
+        defer host.close()
+        let word = [0u32]
+        assert try { hidden.read_u32(0, mut word)?; false } catch { Error.NotShared => true, _ => false }
+        let e = q.commands()?.blit()
+        e.fill(hidden, 0, 64, 0xab)
+        e.copy_buffer(host, 4, hidden, 8, 8)
+        e.copy_buffer(hidden, 4, host, 0, 16)
+        let _ = e.end().run()?
+        let out = [0u32, 0, 0, 0]
+        host.read_u32(0, mut out)?
+        assert out == [0xababababu32, 2, 3, 0xabababab]
+    }
+}
+
+test "ranges outside a buffer and oversized groups are refused" {
+    provide { Gpu } {
+        let d = Device.system_default()?
+        defer d.close()
+        let q = d.queue()?
+        defer q.close()
+        let p = d.kernel(KERNELS, "twice")?
+        defer p.close()
+        let b = d.buffer(16)?
+        defer b.close()
+        let two = [0u32, 0]
+        assert try { b.read_u32(12, mut two)?; false } catch { Error.Bounds => true, _ => false }
+        assert try { b.write_u32(std.u64.MAX, two)?; false } catch { Error.Bounds => true, _ => false }
+        assert try { d.buffer(0)?.close(); false } catch { Error.Bounds => true, _ => false }
+        for (case, call) in [(0u32, "Compute.buffer"), (1, "Compute.dispatch"), (2, "Compute.dispatch"), (3, "Compute.u32s"), (4, "Compute.dispatch_indirect")] {
+            b.write_u32(0, [1u32, 1, 1, 1])?
+            let e = q.commands()?.compute()
+            e.buffer(0, b)
+            e.u32s(1, [7u32])
+            if case == 0 { e.buffer(0, b, 16) }
+            if case == 1 { e.dispatch(p, Size { w: 1 }, Size { w: 0 }) }
+            if case == 2 { e.dispatch(p, Size { w: 1 }, Size { w: 4096, h: 4 }) }
+            if case == 3 { e.u32s(1, Vec.filled(1025, 0u32)) }
+            if case == 4 { e.dispatch_indirect(p, b, 8, Size { w: 1 }) }
+            // 断られた後の正しいコマンドも送られない。
+            e.dispatch(p, Size { w: 1 }, Size { w: 1 })
+            let refused = try { let _ = e.end().run()?; "" } catch { Error.Encode { call: at, .. } => at, _ => "other" }
+            assert refused == call
+            b.read_u32(0, mut two)?
+            assert two[0] == 1
+        }
+    }
+}
+
+test "render passes and pipelines that do not match are refused" {
+    provide { Gpu } {
+        let d = Device.system_default()?
+        defer d.close()
+        let q = d.queue()?
+        defer q.close()
+        let l = d.library(DRAW)?
+        defer l.close()
+        let vs = l.function("vs")?
+        defer vs.close()
+        let fs = l.function("fs")?
+        defer fs.close()
+        let p = d.render_pipeline(vs, fs, Target { color: .Rgba8 })?
+        defer p.close()
+        let to = d.texture(TextureDesc { format: .Rgba8, width: 8, height: 8, target: true })?
+        defer to.close()
+        let other = d.texture(TextureDesc { format: .Bgra8, width: 8, height: 8, target: true })?
+        defer other.close()
+        let plain = d.texture(TextureDesc { format: .Rgba8, width: 8, height: 8 })?
+        defer plain.close()
+        let z = d.texture(TextureDesc { format: .Depth32, width: 4, height: 8, target: true })?
+        defer z.close()
+        for (case, call) in [(0u32, "Pass.color"), (1, "Pass.depth"), (2, "Pass.resolve"), (3, "Render.draw"), (4, "Render.scissor")] {
+            let c = q.commands()?
+            let pass = if case == 0 { Pass.color(plain, .None) } else if case == 3 { Pass.color(other, .None) } else { Pass.color(to, .None) }
+            if case == 1 { pass.depth(z) }
+            if case == 2 { pass.resolve(other) }
+            let e = c.render(move pass)
+            if case == 4 { e.scissor(1, 0, 8, 8) }
+            e.f32s(.Vertex, 0, [0.0f32, 0.0, 0.0, 1.0])
+            e.f32s(.Vertex, 1, [0.0f32, 0.0, 0.0, 0.0])
+            e.draw(p, .Point, 1)
+            let refused = try { let _ = e.end().run()?; "" } catch { Error.Encode { call: at, .. } => at, _ => "other" }
+            assert refused == call
+        }
+    }
+}
+
+test "textures: kernel writes, host copies, mipmaps and buffer copies" {
+    provide { Gpu } {
+        let d = Device.system_default()?
+        defer d.close()
+        let q = d.queue()?
+        defer q.close()
+        let p = d.kernel(KERNELS, "paint")?
+        defer p.close()
+        let t = d.texture(TextureDesc { format: .Rgba8, width: 5, height: 3, write: true })?
+        defer t.close()
+        let packed = d.buffer(256 * 3)?
+        defer packed.close()
+        let e = q.commands()?.compute()
+        e.texture(0, t)
+        e.dispatch(p, Size { w: 5, h: 3 }, Size { w: 4, h: 4 })
+        let b = e.end().blit()
+        b.texture_to_buffer(t, packed, 0, 256)
+        let _ = b.end().run()?
+        let out = t.read()?
+        assert out.len() == 60 && out[(2 * 5 + 4) * 4..] == [4u8, 2, 0, 255]
+        let row = Vec.filled(20, 0u8)
+        packed.read_bytes(512, mut row)?
+        assert row[..] == out[40..]
+        assert try { t.write([0u8])?; false } catch { Error.Bounds => true, _ => false }
+
+        let m = d.texture(TextureDesc { format: .R8, width: 4, height: 2, mipmapped: true })?
+        defer m.close()
+        m.write([0u8, 0, 100, 100, 0, 0, 100, 100])?
+        let g = q.commands()?.blit()
+        g.mipmaps(m)
+        let _ = g.end().run()?
+        assert m.size() == (4, 2, 3) && m.read(1)? == [0u8, 100] && m.read(2)? == [50u8]
+    }
+}
+
+test "drawing: depth, blending, scissor, indices and MSAA" {
+    provide { Gpu } {
+        let d = Device.system_default()?
+        defer d.close()
+        let q = d.queue()?
+        defer q.close()
+        let l = d.library(DRAW)?
+        defer l.close()
+        let vs = l.function("vs")?
+        defer vs.close()
+        let fs = l.function("fs")?
+        defer fs.close()
+        let to = d.texture(TextureDesc { format: .Rgba8, width: 8, height: 8, target: true })?
+        defer to.close()
+        let z = d.texture(TextureDesc { format: .Depth32, width: 8, height: 8, target: true })?
+        defer z.close()
+        let solid = d.render_pipeline(vs, fs, Target { color: .Rgba8, depth: true })?
+        defer solid.close()
+        let half = d.render_pipeline(vs, fs, Target { color: .Rgba8, depth: true, blend: .Alpha })?
+        defer half.close()
+        let nearer = d.depth_state(.Less)?
+        defer nearer.close()
+        // 画面全体の四角形を、奥行き 0.5 と 0.9 で。
+        let quad: Vec<f32> = []
+        for depth in [0.5f32, 0.9] {
+            for (x, y) in [(-1.0f32, -1.0f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] { for c in [x, y, depth, 1.0] { quad.push(c) } }
+        }
+        let points = d.buffer_f32(quad[..])?
+        defer points.close()
+        let order = d.buffer_u32([0u32, 1, 2, 2, 1, 3])?
+        defer order.close()
+        let c = q.commands()?
+        let pass = Pass.color(to, .Some([0.0, 0.0, 1.0, 1.0]))
+        pass.depth(z)
+        let e = c.render(move pass)
+        e.depth(nearer)
+        e.buffer(.Vertex, 0, points)
+        e.f32s(.Vertex, 1, [1.0f32, 0.0, 0.0, 1.0])
+        e.scissor(0, 0, 4, 8)
+        e.draw_indexed(solid, .Triangle, order, 6)
+        // 奥にあるので隠れる。右半分には出る。
+        e.scissor(0, 0, 8, 8)
+        e.buffer(.Vertex, 0, points, 64)
+        e.f32s(.Vertex, 1, [0.0f32, 1.0, 0.0, 0.5])
+        e.draw(half, .TriangleStrip, 4)
+        let _ = e.end().run()?
+        let out = to.read()?
+        assert out[0..4] == [255u8, 0, 0, 255]
+        let right = out[4 * 4..5 * 4]
+        assert right[0] == 0 && right[1] >= 127 && right[1] <= 128 && right[2] >= 127 && right[2] <= 128
+
+        let many = d.texture(TextureDesc { format: .Rgba8, width: 8, height: 8, target: true, samples: 4 })?
+        defer many.close()
+        let smooth = d.render_pipeline(vs, fs, Target { color: .Rgba8, samples: 4 })?
+        defer smooth.close()
+        let edge = d.buffer_f32([-1.0f32, -1.0, 0.0, 1.0, 1.0, -1.0, 0.0, 1.0, -1.0, 1.0, 0.0, 1.0])?
+        defer edge.close()
+        let c2 = q.commands()?
+        let pass2 = Pass.color(many, .Some([0.0, 0.0, 0.0, 1.0]))
+        pass2.resolve(to)
+        let r = c2.render(move pass2)
+        r.buffer(.Vertex, 0, edge)
+        r.f32s(.Vertex, 1, [1.0f32, 1.0, 1.0, 1.0])
+        r.draw(smooth, .Triangle, 3)
+        let _ = r.end().run()?
+        let aa = to.read()?
+        let mixed: u64 = 0
+        for i in 0..64u64 { if aa[i * 4] > 0 && aa[i * 4] < 255 { mixed += 1 } }
+        assert mixed == 8 && aa[7 * 32] == 255 && aa[7 * 4] == 0
+    }
+}
+
+test "a sampler filters a texture in a fragment shader" {
+    provide { Gpu } {
+        let d = Device.system_default()?
+        defer d.close()
+        let q = d.queue()?
+        defer q.close()
+        let l = d.library(DRAW)?
+        defer l.close()
+        let vs = l.function("vs")?
+        defer vs.close()
+        let fs = l.function("sampled")?
+        defer fs.close()
+        let to = d.texture(TextureDesc { format: .R32Float, width: 8, height: 1, target: true })?
+        defer to.close()
+        let p = d.render_pipeline(vs, fs, Target { color: .R32Float })?
+        defer p.close()
+        let src = d.texture(TextureDesc { format: .R8, width: 2, height: 1 })?
+        defer src.close()
+        src.write([0u8, 255])?
+        for (filter, middle) in [(Filter.Nearest, 0.0f32), (Filter.Linear, 0.375)] {
+            let s = d.sampler(filter)?
+            defer s.close()
+            let e = q.commands()?.render(Pass.color(to, .Some([9.0, 9.0, 9.0, 9.0])))
+            e.f32s(.Vertex, 0, [-1.0f32, -1.0, 0.0, 1.0, 3.0, -1.0, 0.0, 1.0, -1.0, 3.0, 0.0, 1.0])
+            e.f32s(.Vertex, 1, [0.0f32, 0.0, 0.0, 0.0])
+            e.texture(0, src)
+            e.sampler(0, s)
+            e.draw(p, .Triangle, 3)
+            let _ = e.end().run()?
+            let out = to.read()?
+            let x = std.f32.from_bits(std.bytes.load_u32_le(out[..], 12))
+            assert (x - middle).abs() < 0.01
+        }
+    }
+}
+
+test "events order two queues and are visible to the host" {
+    provide { Gpu } {
+        let d = Device.system_default()?
+        defer d.close()
+        let q1 = d.queue()?
+        defer q1.close()
+        let q2 = d.queue()?
+        defer q2.close()
+        let p = d.kernel(KERNELS, "twice")?
+        defer p.close()
+        let b = d.buffer_u32([5u32])?
+        defer b.close()
+        let event = d.event()?
+        defer event.close()
+        // 2 番目の列は、1 番目が進めた番号を待つ。
+        let late = q2.commands()?
+        late.wait_for(event, 2)
+        let e2 = late.compute()
+        e2.buffer(0, b)
+        e2.u32s(1, [100u32])
+        e2.dispatch(p, Size { w: 1 }, Size { w: 1 })
+        e2.end().commit()?.detach()
+        let early = q1.commands()?
+        early.wait_for(event, 1)
+        let e1 = early.compute()
+        e1.buffer(0, b)
+        e1.u32s(1, [1u32])
+        e1.dispatch(p, Size { w: 1 }, Size { w: 1 })
+        let c1 = e1.end()
+        c1.signal(event, 2)
+        c1.commit()?.detach()
+        assert event.value() == 0
+        event.set(1)
+        // 同じ列の後ろに積んだものが終われば、前のものも終わっている。
+        let _ = q2.commands()?.run()?
+        let out = [0u32]
+        b.read_u32(0, mut out)?
+        assert out[0] == 122 && event.value() == 2
+    }
+}

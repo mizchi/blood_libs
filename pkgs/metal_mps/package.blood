@@ -1,0 +1,14 @@
+Package {
+    name: "metal_mps"
+    version: "0.1.0"
+    caps: []
+    ffi: Ffi {
+        symbols: ["bmps_*"]
+        macos: Link {
+            c_sources: ["shim.m"]
+            c_flags: ["-O2", "-fobjc-arc"]
+            frameworks: ["Foundation", "Metal", "MetalPerformanceShaders"]
+        }
+    }
+    deps: [Dep { name: "metal", allow_ffi: true }]
+}

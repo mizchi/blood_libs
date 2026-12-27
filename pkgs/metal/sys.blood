@@ -1,0 +1,98 @@
+/// `shim.m` の関数。ハンドルは +1 の参照を持つポインタで、0 は失敗。
+namespace metal
+
+@repr(C) @derive(Copy)
+struct RawInfo {
+    registry_id: u64 = 0, max_buffer_length: u64 = 0, working_set: u64 = 0, threadgroup_memory: u64 = 0
+    threads_w: u64 = 0, threads_h: u64 = 0, threads_d: u64 = 0, unified: u32 = 0, family: u32 = 0
+}
+
+@repr(C) @derive(Copy)
+struct RawTexture { format: u32 = 0, width: u32 = 0, height: u32 = 0, mipmaps: u32 = 0, samples: u32 = 0, usage: u32 = 0, hidden: u32 = 0 }
+
+/// Metal を呼ぶ権限。`provide { metal.Gpu }` で渡す。
+pub extern service Gpu {
+    priv fn error(mut out: [u8]) -> u64 = "bmtl_error"
+    priv fn release(h: u64) = "bmtl_release"
+    priv fn device() -> u64 = "bmtl_device"
+    priv fn device_name(d: u64, mut out: [u8]) -> u64 = "bmtl_device_name"
+    priv fn device_info(d: u64, mut out: RawInfo) = "bmtl_device_info"
+    priv fn allocated(d: u64) -> u64 = "bmtl_allocated"
+    priv fn queue(d: u64) -> u64 = "bmtl_queue"
+
+    priv fn buffer(d: u64, length: u64, hidden: u32) -> u64 = "bmtl_buffer"
+    priv fn buffer_length(b: u64) -> u64 = "bmtl_buffer_length"
+    priv fn buffer_shared(b: u64) -> u32 = "bmtl_buffer_shared"
+    priv fn write_bytes(b: u64, offset: u64, size: u64, data: [u8]) = "bmtl_buffer_write"
+    priv fn write_u32(b: u64, offset: u64, size: u64, data: [u32]) = "bmtl_buffer_write"
+    priv fn write_f32(b: u64, offset: u64, size: u64, data: [f32]) = "bmtl_buffer_write"
+    priv fn read_bytes(b: u64, offset: u64, size: u64, mut out: [u8]) = "bmtl_buffer_read"
+    priv fn read_u32(b: u64, offset: u64, size: u64, mut out: [u32]) = "bmtl_buffer_read"
+    priv fn read_f32(b: u64, offset: u64, size: u64, mut out: [f32]) = "bmtl_buffer_read"
+
+    priv fn library(d: u64, fast_math: u32, source: [u8]) -> u64 = "bmtl_library"
+    priv fn function_names(l: u64, mut out: [u8]) -> u64 = "bmtl_function_names"
+    priv fn function(l: u64, name: [u8], constants: [u32]) -> u64 = "bmtl_function"
+    priv fn compute_pipeline(d: u64, f: u64) -> u64 = "bmtl_compute_pipeline"
+    priv fn pipeline_width(p: u64) -> u64 = "bmtl_pipeline_width"
+    priv fn pipeline_max(p: u64) -> u64 = "bmtl_pipeline_max"
+
+    priv fn commands(q: u64) -> u64 = "bmtl_commands"
+    priv fn commit(c: u64) = "bmtl_commit"
+    priv fn wait(c: u64, mut times: [f64]) -> u32 = "bmtl_wait"
+
+    priv fn compute(c: u64, concurrent: u32) -> u64 = "bmtl_compute"
+    priv fn end(e: u64) = "bmtl_end"
+    priv fn compute_buffer(e: u64, b: u64, offset: u64, i: u32) = "bmtl_compute_buffer"
+    priv fn compute_bytes(e: u64, i: u32, size: u64, data: [u8]) = "bmtl_compute_bytes"
+    priv fn compute_u32(e: u64, i: u32, size: u64, data: [u32]) = "bmtl_compute_bytes"
+    priv fn compute_f32(e: u64, i: u32, size: u64, data: [f32]) = "bmtl_compute_bytes"
+    priv fn compute_texture(e: u64, t: u64, i: u32) = "bmtl_compute_texture"
+    priv fn compute_sampler(e: u64, s: u64, i: u32) = "bmtl_compute_sampler"
+    priv fn compute_local(e: u64, length: u64, i: u32) = "bmtl_compute_local"
+    priv fn compute_barrier(e: u64) = "bmtl_compute_barrier"
+    priv fn dispatch(e: u64, p: u64, groups: u32, w: u32, h: u32, d: u32, gw: u32, gh: u32, gd: u32) = "bmtl_dispatch"
+    priv fn dispatch_indirect(e: u64, p: u64, b: u64, offset: u64, gw: u32, gh: u32, gd: u32) = "bmtl_dispatch_indirect"
+
+    priv fn blit(c: u64) -> u64 = "bmtl_blit"
+    priv fn blit_copy(e: u64, a: u64, from: u64, b: u64, to: u64, size: u64) = "bmtl_blit_copy"
+    priv fn blit_fill(e: u64, b: u64, offset: u64, size: u64, value: u32) = "bmtl_blit_fill"
+    priv fn blit_mipmaps(e: u64, t: u64) = "bmtl_blit_mipmaps"
+    priv fn blit_texture(e: u64, t: u64, b: u64, offset: u64, row: u64, level: u32, w: u32, h: u32, to_buffer: u32) = "bmtl_blit_texture"
+
+    priv fn texture(d: u64, desc: RawTexture) -> u64 = "bmtl_texture"
+    priv fn texture_info(t: u64, mut out: RawTexture) = "bmtl_texture_info"
+    priv fn texture_write(t: u64, level: u32, w: u32, h: u32, row: u64, data: [u8]) = "bmtl_texture_write"
+    priv fn texture_read(t: u64, level: u32, w: u32, h: u32, row: u64, mut out: [u8]) = "bmtl_texture_read"
+    priv fn sampler(d: u64, linear: u32, mip: u32, address: u32) -> u64 = "bmtl_sampler"
+
+    priv fn render_pipeline(d: u64, vs: u64, fs: u64, color: u32, depth: u32, samples: u32, blend: u32) -> u64 = "bmtl_render_pipeline"
+    priv fn depth_state(d: u64, compare: u32, write: u32) -> u64 = "bmtl_depth_state"
+    priv fn pass() -> u64 = "bmtl_pass"
+    priv fn pass_color(p: u64, t: u64, clear: u32, r: f64, g: f64, b: f64, a: f64) = "bmtl_pass_color"
+    priv fn pass_resolve(p: u64, t: u64) = "bmtl_pass_resolve"
+    priv fn pass_depth(p: u64, t: u64, clear: f64, keep: u32) = "bmtl_pass_depth"
+    priv fn render(c: u64, p: u64) -> u64 = "bmtl_render"
+    priv fn render_pipeline_set(e: u64, p: u64) = "bmtl_render_pipeline_set"
+    priv fn render_depth(e: u64, s: u64) = "bmtl_render_depth"
+    priv fn render_cull(e: u64, mode: u32, ccw: u32) = "bmtl_render_cull"
+    priv fn render_scissor(e: u64, x: u32, y: u32, w: u32, h: u32) = "bmtl_render_scissor"
+    priv fn render_buffer(e: u64, fragment: u32, b: u64, offset: u64, i: u32) = "bmtl_render_buffer"
+    priv fn render_u32(e: u64, fragment: u32, i: u32, size: u64, data: [u32]) = "bmtl_render_bytes"
+    priv fn render_f32(e: u64, fragment: u32, i: u32, size: u64, data: [f32]) = "bmtl_render_bytes"
+    priv fn render_texture(e: u64, t: u64, i: u32) = "bmtl_render_texture"
+    priv fn render_sampler(e: u64, s: u64, i: u32) = "bmtl_render_sampler"
+    priv fn draw(e: u64, kind: u32, first: u32, count: u32, instances: u32) = "bmtl_draw"
+    priv fn draw_indexed(e: u64, kind: u32, count: u32, b: u64, offset: u64, instances: u32) = "bmtl_draw_indexed"
+
+    priv fn event(d: u64) -> u64 = "bmtl_event"
+    priv fn event_value(e: u64) -> u64 = "bmtl_event_value"
+    priv fn event_set(e: u64, value: u64) = "bmtl_event_set"
+    priv fn event_encode(c: u64, e: u64, value: u64, signal: u32) = "bmtl_event_encode"
+}
+
+fn last_error() -> str needs { Gpu } {
+    let bytes = Vec.filled(8192, 0u8)
+    bytes.truncate(Gpu.error(mut bytes))
+    std.text.from_utf8(bytes) ?? "unreadable error text"
+}

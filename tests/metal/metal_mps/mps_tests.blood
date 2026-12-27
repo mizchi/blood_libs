@@ -1,0 +1,108 @@
+namespace metal_mps
+
+test "matrix products match the CPU with strides, offsets, transposes and beta" {
+    provide { metal.Gpu, Mps } {
+        let d = metal.Device.system_default()?
+        defer d.close()
+        let q = d.queue()?
+        defer q.close()
+        let (m, n, k) = (37u64, 29u64, 19u64)
+        for case in 0..4u32 {
+            let (ta, tb) = (case % 2 == 1, case / 2 == 1)
+            let la = if ta { Layout { rows: k, cols: m, stride: m + 3, offset: 4 } } else { Layout.dense(m, k) }
+            let lb = if tb { Layout { rows: n, cols: k, stride: k + 5, offset: 8 } } else { Layout.dense(k, n) }
+            let lc = Layout { rows: m, cols: n, stride: n + 3, offset: 4 }
+            let a = Vec.filled(la.offset + la.rows * la.stride, 0.0f32)
+            let b = Vec.filled(lb.offset + lb.rows * lb.stride, 0.0f32)
+            for i in 0..a.len() { a[i] = (i % 13).to_f32() - 6.0 }
+            for i in 0..b.len() { b[i] = (i % 7).to_f32() - 3.0 }
+            let c = Vec.filled(lc.offset + m * lc.stride, 2.0f32)
+            let expected = c.clone()
+            for i in 0..m { for j in 0..n {
+                let s = 0.0f32
+                for p in 0..k {
+                    let x = if ta { a[la.offset + p * la.stride + i] } else { a[la.offset + i * la.stride + p] }
+                    let y = if tb { b[lb.offset + j * lb.stride + p] } else { b[lb.offset + p * lb.stride + j] }
+                    s += x * y
+                }
+                let at = lc.offset + i * lc.stride + j
+                expected[at] = 0.5 * s - 2.0 * expected[at]
+            } }
+            let ba = d.buffer_f32(a[..])?
+            defer ba.close()
+            let bb = d.buffer_f32(b[..])?
+            defer bb.close()
+            let bc = d.buffer_f32(c[..])?
+            defer bc.close()
+            let p = MatMul.new(d, m, n, k, ta, tb, 0.5, -2.0)?
+            defer p.close()
+            let commands = q.commands()?
+            p.encode(mut commands, ba, la, bb, lb, bc, lc)
+            let _ = commands.run()?
+            bc.read_f32(0, mut c)?
+            assert c == expected
+        }
+    }
+}
+
+test "shapes that do not match or do not fit are refused" {
+    provide { metal.Gpu, Mps } {
+        let d = metal.Device.system_default()?
+        defer d.close()
+        let q = d.queue()?
+        defer q.close()
+        let p = MatMul.new(d, 4, 4, 4)?
+        defer p.close()
+        let b = d.buffer(64)?
+        defer b.close()
+        let ok = Layout.dense(4, 4)
+        for bad in [Layout.dense(4, 3), Layout { offset: 1, ..ok }, Layout { stride: 5, ..ok }, Layout { stride: 3, ..ok }, Layout { offset: std.u64.MAX, ..ok }] {
+            let c = q.commands()?
+            p.encode(mut c, b, ok, b, bad, b, ok)
+            assert try { let _ = c.run()?; false } catch { metal.Error.Encode { .. } => true, _ => false }
+        }
+    }
+}
+
+test "blur keeps flat images and spreads a point evenly; resize halves" {
+    provide { metal.Gpu, Mps } {
+        let d = metal.Device.system_default()?
+        defer d.close()
+        let q = d.queue()?
+        defer q.close()
+        let src = d.texture(metal.TextureDesc { format: .R8, width: 33, height: 33 })?
+        defer src.close()
+        let dst = d.texture(metal.TextureDesc { format: .R8, width: 33, height: 33, write: true })?
+        defer dst.close()
+        let blur = ImageFilter.gaussian_blur(d, 2.0)?
+        defer blur.close()
+        src.write(Vec.filled(33 * 33, 90u8))?
+        let c = q.commands()?
+        blur.encode(mut c, src, dst)
+        let _ = c.run()?
+        for x in dst.read()? { assert x >= 89 && x <= 91 }
+        let dot = Vec.filled(33 * 33, 0u8)
+        for y in 15..18u64 { for x in 15..18u64 { dot[y * 33 + x] = 255 } }
+        src.write(dot)?
+        let c2 = q.commands()?
+        blur.encode(mut c2, src, dst)
+        let _ = c2.run()?
+        let out = dst.read()?
+        let mid: u64 = 16 * 33 + 16
+        assert out[mid] > 30 && out[mid] < 120 && out[mid] > out[mid + 3] && out[mid + 3] > out[mid + 6]
+        for k in 1..6u64 { assert out[mid + k] == out[mid - k] && out[mid + k] == out[mid + k * 33] }
+        let c3 = q.commands()?
+        blur.encode(mut c3, dst, src)
+        assert try { let _ = c3.run()?; false } catch { metal.Error.Encode { .. } => true, _ => false }
+
+        let small = d.texture(metal.TextureDesc { format: .R8, width: 11, height: 11, write: true })?
+        defer small.close()
+        src.write(Vec.filled(33 * 33, 200u8))?
+        let resize = ImageFilter.resize(d)?
+        defer resize.close()
+        let c4 = q.commands()?
+        resize.encode(mut c4, src, small)
+        let _ = c4.run()?
+        for x in small.read()? { assert x >= 199 && x <= 201 }
+    }
+}
