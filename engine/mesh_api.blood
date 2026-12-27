@@ -1,0 +1,52 @@
+namespace engine
+
+// One reusable Wasm scratch buffer. XYZ triples precede four indices per
+// face. The two counts are updated only after a successful operation.
+@export("tide_edit")
+pub fn tide_edit(op: u32, index: u32, distance: f64, mut buf: [f64]) -> u32 {
+    if buf.len() < 2 || !(buf[0] >= 1.0 && buf[0] <= 4096.0 && buf[1] >= 1.0 && buf[1] <= 4096.0) { return 0 }
+    let nv = buf[0].to_u64()
+    let nf = buf[1].to_u64()
+    if nv.to_f64() != buf[0] || nf.to_f64() != buf[1] || buf.len() < 2+3*nv+4*nf { return 0 }
+    let input = mesh_edit.Mesh { points: [], faces: [] }
+    let at = 2u64
+    for _ in 0..nv {
+        input.points.push(v(buf[at],buf[at+1],buf[at+2]))
+        at += 3
+    }
+    for _ in 0..nf {
+        let f = [0u64; 4]
+        for j in 0..4u64 {
+            let x = buf[at+j]
+            if !(x >= 0.0 && x < buf[0]) || x.to_u64().to_f64() != x { return 0 }
+            f[j] = x.to_u64()
+        }
+        input.faces.push(f)
+        at += 4
+    }
+    let action: mesh_edit.Operation = match op {
+        0 => .Check
+        1 => .Extrude(index.to_u64(), distance)
+        2 => .Split(index.to_u64())
+        3 => .MirrorX
+        _ => return 0
+    }
+    let .Some(m) = mesh_edit.edit(move input, action) else { return 0 }
+    if m.points.len() > 4096 || m.faces.len() > 4096 || buf.len() < 2+3*m.points.len()+4*m.faces.len() { return 0 }
+    buf[0] = m.points.len().to_f64()
+    buf[1] = m.faces.len().to_f64()
+    at = 2
+    for p in m.points {
+        buf[at] = p.x
+        buf[at+1] = p.y
+        buf[at+2] = p.z
+        at += 3
+    }
+    for f in m.faces {
+        for i in f {
+            buf[at] = i.to_f64()
+            at += 1
+        }
+    }
+    1
+}

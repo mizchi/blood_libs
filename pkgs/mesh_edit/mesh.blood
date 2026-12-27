@@ -1,0 +1,87 @@
+namespace mesh_edit
+
+/// Indexed triangles and quads in counterclockwise order. A triangle
+/// repeats its third corner in slot 3. No renderer or host dependencies.
+pub struct Mesh { points: Vec<geom3d.Vec3>, faces: Vec<[u64; 4]> }
+pub enum Operation { Check, Extrude(u64, f64), Split(u64), MirrorX }
+
+fn corners(f: [u64; 4]) -> u64 { if f[2] == f[3] { 3 } else { 4 } }
+
+fn Mesh.cross(m: Mesh, f: [u64; 4]) -> geom3d.Vec3 {
+    let a = m.points[f[0]]
+    m.points[f[1]].sub(a).cross(m.points[f[2]].sub(a))
+}
+
+pub fn Mesh.valid(m: Mesh) -> bool {
+    if m.points.is_empty() || m.faces.is_empty() { return false }
+    for p in m.points {
+        if !p.x.is_finite() || !p.y.is_finite() || !p.z.is_finite() { return false }
+    }
+    for f in m.faces {
+        for k in f { if k >= m.points.len() { return false } }
+        let n = m.cross(f)
+        if !n.length_squared().is_finite() || n.length_squared() < 1e-16 { return false }
+        if corners(f) == 4 {
+            let b = m.cross([f[0], f[2], f[3], f[3]])
+            if !b.length_squared().is_finite() || b.length_squared() < 1e-16 || n.dot(b) <= 0.0 { return false }
+        }
+    }
+    true
+}
+
+fn Mesh.extrude(mut m: Mesh, face: u64, distance: f64) {
+    let f = m.faces[face]
+    let delta = m.cross(f).normalize().scale(distance)
+    let n = corners(f)
+    let cap = [0u64; 4]
+    for i in 0..n {
+        cap[i] = m.points.len()
+        let p = m.points[f[i]].add(delta)
+        m.points.push(p)
+    }
+    if n == 3 { cap[3] = cap[2] }
+    m.faces[face] = cap
+    for i in 0..n {
+        let j = (i+1)%n
+        m.faces.push([f[i], f[j], cap[j], cap[i]])
+    }
+}
+
+fn Mesh.split(mut m: Mesh, face: u64) {
+    let f = m.faces[face]
+    let n = corners(f)
+    let center = geom3d.Vec3.zero()
+    for i in 0..n { center = center.add(m.points[f[i]]) }
+    let k = m.points.len()
+    m.points.push(center.scale(1.0/n.to_f64()))
+    for i in 0..n {
+        let tri = [f[i], f[(i+1)%n], k, k]
+        if i == 0 { m.faces[face] = tri } else { m.faces.push(tri) }
+    }
+}
+
+/// Consume a candidate copy. Callers can keep their last valid edit on failure.
+pub fn edit(move m: Mesh, op: Operation) -> Option<Mesh> {
+    if !m.valid() { return .None }
+    match op {
+        .Check => {}
+        .Extrude(i, d) => {
+            if i >= m.faces.len() || !d.is_finite() || d <= 0.0 { return .None }
+            m.extrude(i, d)
+        }
+        .Split(i) => {
+            if i >= m.faces.len() { return .None }
+            m.split(i)
+        }
+        .MirrorX => {
+            for p in mut m.points { p.x = -p.x }
+            for i in 0..m.faces.len() {
+                let f = m.faces[i]
+                // Keep the same diagonal when reversing a quad.
+                m.faces[i] = if corners(f) == 4 { [f[0],f[3],f[2],f[1]] } else { [f[0],f[2],f[1],f[1]] }
+            }
+        }
+    }
+    if !m.valid() { return .None }
+    .Some(move m)
+}

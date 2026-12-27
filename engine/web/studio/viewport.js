@@ -1,16 +1,18 @@
+import { normal } from './geometry.js'
+import { dot, sub } from './scene.js'
 import { faces, N, pick, rgb } from './mesh.js'
 
 const vert = `#version 300 es
 layout(location=0) in vec3 point;
 layout(location=1) in vec3 normal;
 layout(location=2) in vec3 color;
-uniform vec3 rightDir, upDir, eye;
+uniform vec3 rightDir, upDir, eye, pivot;
 uniform vec2 scale, offset;
 out vec3 world, norm, tint;
 void main(){
-  vec3 p = point - vec3(10.,8.,10.);
+  vec3 p = point - pivot;
   vec2 xy = vec2(dot(p,rightDir), dot(p,upDir));
-  gl_Position = vec4(xy*scale + offset, -dot(p,eye)/48., 1.);
+  gl_Position = vec4(xy*scale + offset, -dot(p,eye)/512., 1.);
   world = point;
   norm = normal;
   tint = color;
@@ -19,6 +21,7 @@ const frag = `#version 300 es
 precision highp float;
 precision highp sampler3D;
 uniform sampler3D volume;
+uniform bool voxels;
 in vec3 world, norm, tint;
 out vec4 pixel;
 bool blocked(vec3 p){
@@ -29,7 +32,7 @@ void main(){
   vec3 light = normalize(vec3(-.55,1.,.45));
   vec3 p = world + norm * .01;
   float sun = max(0.,dot(norm,light));
-  if(sun>0.) {
+  if(voxels && sun>0.) {
     for(int i=0; i<36; i++){
       p+=light*.65;
       if(p.y>20.) break;
@@ -86,7 +89,24 @@ function renderer(canvas) {
       gl.bufferData(gl.ARRAY_BUFFER,coords,gl.DYNAMIC_DRAW)
       gl.texSubImage3D(tex,0,0,0,0,N,N,N,gl.RED,gl.UNSIGNED_BYTE,project.cells)
     },
-    render({r,u,e},sx,sy,ox,oy) {
+    uploadScene(tris){
+      const vertices=new Float32Array(tris.length*27)
+      let i=0
+      for(const {points,color} of tris){
+        const n=normal(points), c=rgb(color)
+        for(const v of points){
+          vertices.set(v,i)
+          vertices.set(n,i+3)
+          vertices.set(c,i+6)
+          i+=9
+        }
+      }
+      count=vertices.length/9
+      gl.bufferData(gl.ARRAY_BUFFER,vertices,gl.DYNAMIC_DRAW)
+    },
+    render({r,u,e},sx,sy,ox,oy,center,voxels) {
+      gl.uniform1i(loc('voxels'),voxels?1:0)
+      gl.uniform3fv(loc('pivot'),center)
       gl.viewport(0,0,canvas.width,canvas.height)
       gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT)
       for(const [name,v] of [['rightDir',r],['upDir',u],['eye',e]]) gl.uniform3fv(loc(name),v)
@@ -101,11 +121,12 @@ export function viewport(area, onZoom) {
   const [ground,canvas,cursor]=area.querySelectorAll('canvas')
   const bg=ground.getContext('2d'), fg=cursor.getContext('2d')
   const gpu=renderer(canvas)
-  const center=[10,8,10]
+  let center=[10,8,10], layer=null
   let size=1, width=0, height=0, cx, cy, yaw, pitch, zoom, dx, dy
   let basis, bytes=new Uint8Array(), grid=true, scheduled=false
   function home() {
-    yaw=.62; pitch=.49; zoom=1; dx=0; dy=0
+    center=layer?.center||[10,8,10]
+    yaw=.62; pitch=layer?.mode==='scene' ? .66 : .49; zoom=1; dx=0; dy=0
     redraw()
   }
   function project(p) {
@@ -138,7 +159,9 @@ export function viewport(area, onZoom) {
     bg.clearRect(0,0,width,height)
     const s=Math.sin(yaw), c=Math.cos(yaw), h=Math.sin(pitch), t=Math.cos(pitch)
     basis={r:[c,0,-s],u:[-s*h,t,-c*h],e:[s*t,h,c*t]}
-    size=Math.min(width/32,height/30)*zoom
+    if(!width || !height) return
+    const span=layer?.span||30
+    size=Math.min(width/1.06,height)/span*zoom
     cx=width/2+dx
     cy=height/2+dy
     onZoom(Math.round(zoom*100))
@@ -148,12 +171,12 @@ export function viewport(area, onZoom) {
         line(bg,project([i,0,-64]),project([i,0,84]),ink)
         line(bg,project([-64,0,i]),project([84,0,i]),ink)
       }
-      for (const i of [0,N]) {
+      if(!layer) for (const i of [0,N]) {
         line(bg,project([i,0,0]),project([i,0,N]),'#66719099',1.5)
         line(bg,project([0,0,i]),project([N,0,i]),'#66719099',1.5)
       }
     }
-    if(bytes.length && h>0) {
+    if(!layer && bytes.length && h>0) {
       bg.save()
       bg.translate(...project([10,0,10]))
       bg.scale(size,size*h)
@@ -164,7 +187,7 @@ export function viewport(area, onZoom) {
       bg.fillRect(-14,-14,28,28)
       bg.restore()
     }
-    gpu.render(basis,2*size/width,2*size/height,2*dx/width,-2*dy/height)
+    gpu.render(basis,2*size/width,2*size/height,2*dx/width,-2*dy/height,center,!layer)
     // Positive world axes in screen coordinates.
     const origin=[width-60,60]
     for(const i of [0,1,2].sort((a,b)=>basis.e[a]-basis.e[b])) {
@@ -176,6 +199,7 @@ export function viewport(area, onZoom) {
       bg.font='bold 10px system-ui'; bg.textAlign='center'; bg.fillStyle='white'
       bg.fillText('XYZ'[i],end[0],end[1]+3.5)
     }
+    layer?.overlay(fg,project,basis,size)
   }
   function redraw() {
     if(!scheduled){ scheduled=true; requestAnimationFrame(draw) }
@@ -185,7 +209,35 @@ export function viewport(area, onZoom) {
   return {
     home,
     setGrid(show){ grid=show; redraw() },
-    update(v,project){ bytes=v; gpu.upload(v,project); redraw() },
+    update(v,project){
+      if(layer){ layer=null; home() }
+      bytes=v
+      gpu.upload(v,project)
+      redraw()
+    },
+    display(next){
+      const reset=next.mode!==layer?.mode
+      layer=next
+      if(reset) home()
+      gpu.uploadScene(layer.tris)
+      redraw()
+    },
+    focus(p){ center=p; dx=dy=0; redraw() },
+    project, redraw,
+    select(x,y){
+      let hit=null, best=-Infinity
+      for(const tri of layer.tris) {
+        const [a,b,c]=tri.points.map(project)
+        const det=(b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0])
+        if(det>=-1e-8) continue
+        const u=((x-a[0])*(c[1]-a[1])-(y-a[1])*(c[0]-a[0]))/det
+        const v=((b[0]-a[0])*(y-a[1])-(b[1]-a[1])*(x-a[0]))/det
+        if(u<0 || v<0 || u+v>1) continue
+        const t=tri.points.reduce((z,p,i)=>z+[1-u-v,u,v][i]*dot(sub(p,center),basis.e),0)
+        if(t>best){ best=t; hit=tri }
+      }
+      return hit
+    },
     orbit(x,y){ yaw-=x*.009; pitch=Math.max(-1.55,Math.min(1.55,pitch+y*.009)); redraw() },
     pan(x,y){ dx+=x; dy+=y; redraw() },
     zoom(factor){ zoom=Math.min(4,Math.max(.45,zoom*factor)); redraw() },

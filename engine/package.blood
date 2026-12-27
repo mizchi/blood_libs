@@ -1,9 +1,10 @@
 Package {
     name: "engine"
     caps: [.Fs, .Env, .Stdio, .Scheduler]
-    ffi: Ffi { symbols: ["tide_open", "tide_frame", "tide_draw", "tide_mesh", "tide_solids"] }
+    ffi: Ffi { symbols: ["tide_open", "tide_frame", "tide_draw", "tide_mesh", "tide_solids", "tide_edit"] }
     deps: [
         Dep { name: "voxel_mesh" }
+        Dep { name: "mesh_edit" }
         Dep { name: "character3d" }
         Dep { name: "collision3d" }
         Dep { name: "trigger" }

@@ -37,12 +37,13 @@ async function play() {
   if (preview) {
     const back = document.createElement('a')
     back.className = 'glass studio-link'
-    back.href = './studio.html'
+    back.href = './studio.html?resume'
     back.textContent = tr('← Studio','← 編集に戻る')
     document.querySelector('nav').prepend(back)
   }
   const [binary, glb, surface] = await Promise.all([wasm, level, openSurface($('world'), fail)])
-  const {frame,draw} = await openGame(binary,glb,surface.gpu)
+  const {profile}=surface
+  const {frame,draw,memoryBytes} = await openGame(binary,glb,surface.gpu)
   if (failed) return
   const layout = new Map([
     ['KeyA',LEFT], ['KeyD',RIGHT], ['KeyW',FORWARD], ['KeyS',BACK],
@@ -51,7 +52,10 @@ async function play() {
   let current = frame(0,0)
   let last = performance.now(), accumulator = 0
   let mode = 'play', stick = 0, stickId = null, jumping = false, pending = 0
-  const held = new Set(), pad = $('pad'), dots = document.querySelectorAll('.progress i')
+  const bar=document.querySelector('.progress')
+  bar.replaceChildren(...Array.from({length:current.total<=5?current.total:0},()=>document.createElement('i')))
+  bar.hidden=!bar.childElementCount
+  const held = new Set(), pad = $('pad'), dots = bar.children
   function releasePad() {
     stick = 0
     stickId = null
@@ -71,8 +75,8 @@ async function play() {
     if (mode === 'play') return
     const won = mode === 'won'
     $('message').textContent = won ? tr('Gate crossed!', 'クリア！') : tr('Paused','一時停止')
-    $('detail').textContent = won ? tr('All three sunstones recovered.', '3つの太陽石を集めて門を抜けました。')
-      : tr('Collect the sunstones and pass through the gate.', '太陽石を3つ集めて門を抜けよう。')
+    $('detail').textContent = won ? tr('You reached the exit.', 'ゴールに到着しました。')
+      : $('goal').textContent
     $('resume').hidden = false
     $('resume').textContent = won ? tr('Play again','もう一度遊ぶ') : tr('Resume','再開')
     $('resume').focus({preventScroll:true})
@@ -80,8 +84,8 @@ async function play() {
   function updateGoal() {
     const n = current.collected, total = current.total
     $('count').textContent = n + ' / ' + total
-    dots.forEach((dot,i) => dot.classList.toggle('lit', i < n))
-    $('goal').textContent = n < total ? tr('Gather the three sunstones','太陽石を3つ集めよう') : tr('Cross the gate!','門を抜けよう！')
+    Array.from(dots).forEach((dot,i) => dot.classList.toggle('lit', i < n))
+    $('goal').textContent = n < total ? tr('Gather the sunstones','太陽石を集めよう') : tr('Reach the exit!','ゴールを目指そう！')
   }
   function restart() {
     current = frame(RESET)
@@ -148,9 +152,11 @@ async function play() {
     try { tick(now) } catch (error) { fail(error) }
   }
   function tick(now) {
-    const elapsed = Math.max(0, Math.min((now - last)/1000, 5/60))
+    const frameMs=Math.max(0,now-last)
+    const elapsed=Math.min(frameMs/1000,5/60)
     last = now
     if (mode === 'play') {
+      const start=profile.active?performance.now():0
       accumulator += elapsed * 60
       let mask = stick | (jumping ? JUMP : 0)
       for (const code of held) mask |= layout.get(code)
@@ -162,7 +168,10 @@ async function play() {
         if (previous.collected !== current.collected) updateGoal()
         if (current.won) { changeMode('won'); break }
       }
+      const submit=profile.active?performance.now():0
+      if(profile.active) profile.start()
       surface.render(draw,current.won ? 1 : accumulator)
+      if(profile.active) profile.show(frameMs,submit-start,performance.now()-submit,memoryBytes())
     }
     requestAnimationFrame(animate)
   }

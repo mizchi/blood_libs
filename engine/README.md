@@ -45,7 +45,7 @@ After authenticating Wrangler for the intended account, run `just engine-deploy`
 
 ## Tidegate Studio
 
-Build a voxel model in the browser, export it as GLB and walk around it with the Tidegate character. Use the same build prerequisites as [the game](#browser-and-cloudflare-workers) plus Python 3 for the local server.
+Model objects, arrange a playable level and test it in the browser. Use the same build prerequisites as [the game](#browser-and-cloudflare-workers) plus Python 3 for the local server.
 
 ```sh
 npm --prefix engine/web ci
@@ -63,13 +63,32 @@ Open [Studio on localhost](http://127.0.0.1:8787/studio.html). The editor uses W
 | Undo or redo | Ctrl/Cmd Z or Ctrl/Cmd Shift Z. Up to 80 edits in the current page. |
 | Change a material | Select one of 24 swatches and use Edit color. This changes every voxel using the swatch. |
 
-The editor starts with a lighthouse. **File → New empty model** clears the grid. Each edit saves the 20 × 20 × 20 project to local browser storage. Save and reopen JSON projects through File to keep multiple models. The editor reads its own JSON format. Use Blender or another mesh editor to edit arbitrary GLBs.
+The editor starts with a lighthouse. Each voxel is 25 cm wide. All voxel objects share the grid in **Voxels**. **File → New empty model** starts a fresh grid with the default course. **File → New level** starts with just a floor, spawn and exit.
 
-- **Export GLB** writes just the model. Each cell is 25 cm on a side. The origin is at the center of the grid floor.
-- **Playtest** places the model in a test level. Follow the three gold pickups on the left to open the gate. Use the Studio link to return.
-- **File → Export playable GLB** includes a floor, collision proxies, spawn, pickups, gate and exit. Run `just engine /path/to/level.glb` to play it natively.
+### Build a course
 
-`just engine-web` tests a generated level and the original replay. To exercise editing, saving, GLB export, WebGPU play and return in Chromium, use the Playwright setup above and run `node .e2e/studio.mjs http://127.0.0.1:8787/`.
+1. In **Scene**, choose an object type and click **+ Add**. Add a Sunstone, Gate and Enemy. Touching the stationary enemy resets the run. A level needs exactly one Spawn and at least one Exit. With no sunstones the gate starts open.
+2. Pick an object in the viewport or tree. Ctrl/Cmd-click to select several. Press G, R or S and drag an axis to move, rotate or scale. Snap steps are 0.25 m, 15° and 0.1. Hold Alt for free movement. Escape cancels a drag. Undo treats a drag as one edit.
+3. Set names, colors, types and local transforms in the inspector. Use **Parent** to put objects under a Group. Children inherit their parent's transform. Use uniform scale above rotated colliders to avoid shear.
+4. **Save selection** stores a prefab including descendants. **Place** creates an independent copy. Each project supports up to 32 prefabs and 256 scene objects.
+5. Choose **Playtest** to play the current layout. Collect all the sunstones and reach the exit. Follow the **Studio** link to resume editing.
+
+### Edit polygons
+
+Choose **Mesh → + Add** to create a cube, or select a Polygon in Scene and choose **Edit mesh**. Choose Vertex, Edge or Face, then click a visible surface. Drag an axis or enter a new local center. **Extrude** moves the selected face outward and adds sides. **Split face** builds a fan of triangles. **Mirror mesh on X** reflects the entire object. The [mesh_edit package](../pkgs/mesh_edit) validates these operations. Polygon objects are decorative. Add a Platform for collision.
+
+### Save and export
+
+Edits save to local browser storage. **File → Save project** writes JSON with the grid, palette, scene and prefabs. **Open project** also accepts version 1 voxel projects and adds the default course. Use Blender to edit arbitrary GLBs.
+
+- **Export GLB** writes the voxel model in Voxels, the selected polygon in local coordinates in Mesh or the scene hierarchy without game tags in Scene.
+- **File → Export playable GLB** writes the same level used for Playtest, including tagged objects and voxel collision boxes. Run `just engine /path/to/level.glb` to play it natively.
+
+`just engine-web` tests hierarchy, saved projects, mesh operations and game replays. For browser coverage, use the Playwright setup above and run `node .e2e/studio.mjs http://127.0.0.1:8787/`.
+
+### Profile the browser game
+
+Press F3 or use the performance button to toggle frame time, CPU update time, CPU rendering and submission time, draw calls and submitted triangles. Counts include shadow and main passes. GPU time sums the sampled render passes using WebGPU `timestamp-query`. Readback is asynchronous and skips samples while busy. Unsupported devices show `unsupported`. Wasm memory is the current linear memory size of the game instance. JavaScript and GPU allocations are excluded.
 
 ## Timing fixed updates
 
@@ -87,6 +106,7 @@ Use a single GLB with a default scene, triangle meshes and embedded PNG base col
 | `solid` | Walkable floor, step, slope or wall. |
 | `pickup` | Disappears when touched. All pickups count toward the gate. |
 | `door` | Blocks movement until all pickups are collected. |
+| `enemy` | Stationary trigger that resets the run on contact. |
 | `exit` | Ends the level when the player enters with all pickups. |
 
 The game uses the union of each tagged mesh's local primitive bounds, transformed with its parent hierarchy. An empty marker represents a centered unit cube before scaling. Use a scaled empty as a separate collision proxy for complex geometry. Put the tag directly on a pickup or door mesh to hide it on activation. Child meshes have their own visibility. Avoid shear and zero thickness. Collision shapes in this demo are built from the rest pose. Unknown tags fail loading.

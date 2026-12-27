@@ -70,3 +70,12 @@ h2 { margin: 14px 0 6px; font-size: 28px; font-weight: 900; letter-spacing: .06e
 @media (max-width: 479px) { .keys { font-size: 11px; gap:4px; } kbd:not(:first-child) { margin-left: 2px; } }
 .studio-link { border-radius:12px; min-height:40px; display:flex; align-items:center; padding:0 12px; color:white; text-decoration:none; font-size:14px; pointer-events:auto }
 @media(max-width:540px) { .studio-link { position:absolute; right:12px; top:72px; height:36px } }
+#profile { position:absolute; top:calc(var(--top) + 102px); left:var(--left); padding:13px; font:12px/1.65 ui-monospace,monospace; background:#081c2bea; color:#d5f6ee; border-radius:10px; pointer-events:none }
+#monitor[aria-pressed=true] { color:#82e6cb; border-color:currentColor }
+@media(max-width:670px) {
+  #monitor { position:absolute; top:59px; right:0; width:37px; height:37px }
+  .studio-link { top:59px; right:44px }
+  .progress { display:none }
+  #goal { max-width:48vw }
+  #profile { top:calc(var(--top) + 115px) }
+}

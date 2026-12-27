@@ -44,6 +44,11 @@ try {
   page.on('pageerror', error => errors.push(error.message))
   page.on('console', line => { if (line.type() === 'error') errors.push(line.text()) })
   await page.addInitScript(() => {
+    // Simulate a device without timestamp-query to cover the fallback.
+    const request = GPUAdapter.prototype.requestDevice
+    GPUAdapter.prototype.requestDevice = function(descriptor) {
+      return request.call(this,{...descriptor,requiredFeatures:[]})
+    }
     // Count real GPU calls and advance time independently of GPU speed.
     window.stats = {pipelines:0,buffers:0,textures:0,passes:0,draws:0,submits:0}
     for (const [api, method, key] of [
@@ -80,6 +85,9 @@ try {
   assert.deepEqual(await status(), ['play','0 / 3'])
   if (process.argv[3]) await compareScene(await page.screenshot(), process.argv[3])
   await page.evaluate(() => window.advance(5))
+  await page.keyboard.press('F3')
+  await page.evaluate(() => window.advance(5))
+  assert.match(await page.locator('#profile').textContent(),/GPU passes +unsupported/)
   const start = await page.evaluate(() => window.stats)
   assert.ok(start.pipelines && start.buffers && start.textures && start.draws)
   for (const [key,n] of [['a',24],['w',24],['d',48],['w',25],['a',24],['w',105]]) {

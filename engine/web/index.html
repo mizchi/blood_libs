@@ -20,11 +20,13 @@
         <output id="count">0 / 3</output>
       </div>
       <nav>
+        <button class="glass" id="monitor" title="Performance (F3)" aria-pressed="false" aria-label="Performance"><svg viewBox="0 0 24 24"><path d="M2 13h4l4-9 4 16 4-10 2 3h2"/></svg></button>
         <button class="glass" id="reset" title="Restart" aria-label="Restart"><svg viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 3 8M4 4v6h6"/></svg></button>
         <button class="glass" id="pause" title="Pause" aria-label="Pause"><svg viewBox="0 0 24 24"><path d="M8 5v14m8-14v14"/></svg></button>
         <button class="glass" id="expand" title="Full screen" aria-label="Full screen"><svg viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></svg></button>
       </nav>
     </header>
+    <pre id="profile" class="glass" hidden></pre>
     <p id="goal" role="status"></p>
     <aside class="glass keys">
       <kbd>W A S D</kbd><span id="move-label">Move</span>

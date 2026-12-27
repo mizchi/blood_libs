@@ -1,0 +1,31 @@
+namespace mesh_edit
+
+fn square() -> Mesh {
+    Mesh { points: [geom3d.Vec3.zero(), geom3d.Vec3.unit_x(), geom3d.Vec3.new(1.0,1.0,0.0),
+        geom3d.Vec3.unit_y()], faces: [[0,1,2,3]] }
+}
+
+test "extrusion leaves a cap with outward winding, and splits share a center" {
+    let .Some(m) = edit(square(), .Extrude(0, 2.0)) else { assert false; return }
+    assert m.faces.len() == 5 && m.points.len() == 8 && m.points[4].z == 2.0
+    assert m.cross(m.faces[1]).y < 0.0
+    let .Some(s) = edit(move m, .Split(0)) else { assert false; return }
+    assert s.faces.len() == 8 && s.points[8] == geom3d.Vec3.new(0.5,0.5,2.0)
+    let .Some(t) = edit(move s, .MirrorX) else { assert false; return }
+    assert t.points[8].x == -0.5 && t.cross(t.faces[0]).z > 0.0
+    let .Some(u) = edit(move t, .Extrude(0, 0.5)) else { assert false; return }
+    assert u.points.len() == 12 && u.faces.len() == 11
+}
+
+test "reject invalid indices, collapsed triangles, nonfinite points and bad distances" {
+    assert edit(square(), .Split(1)).is_none()
+    assert edit(square(), .Extrude(0, 0.0)).is_none()
+    let m = square()
+    m.faces[0][2] = 4
+    assert !m.valid()
+    m.faces[0][2] = 1
+    assert !m.valid()
+    m.faces[0][2] = 2
+    m.points[0].x = std.f64.NAN
+    assert !m.valid()
+}

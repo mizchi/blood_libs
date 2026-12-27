@@ -1,12 +1,14 @@
-import { N, faces, rgb } from './mesh.js'
+import { N, rgb } from './mesh.js'
+import { local, node, defaultScene, playable, validate } from './scene.js'
+import { cellSize as unit, normal, triangles } from './geometry.js'
 
-const unit = 0.25
-const triangles = [0,1,2,0,2,3]
 const linear = x => x <= 0.04045 ? x/12.92 : ((x+0.055)/1.055)**2.4
 
 // One primitive per palette entry. All views are four-byte aligned.
-export function glb(bytes, palette, boxes) {
-  if (!bytes.length) throw Error('Add a block before exporting')
+export function glb(bytes, palette, boxes, nodes) {
+  nodes ??= boxes ? defaultScene() : [node(1,'voxel',[0,0,0])]
+  if (boxes) playable(nodes)
+  else validate(nodes)
   const doc = {
     asset:{version:'2.0',generator:'Tidegate Studio'}, scene:0, scenes:[{nodes:[]}],
     nodes:[], meshes:[], materials:[], buffers:[], bufferViews:[], accessors:[]
@@ -22,52 +24,61 @@ export function glb(bytes, palette, boxes) {
     return doc.accessors.push({bufferView,type,componentType:vertex?5126:5125,
       count:array.length/(vertex?3:1),...bounds})-1
   }
-  function mesh(data, colors, center, scale) {
+  function mesh(n) {
     const groups=new Map()
-    faces(data,(color,n,points) => {
-      if (!groups.has(color)) groups.set(color,{positions:[],normals:[],indices:[]})
-      const g=groups.get(color), base=g.positions.length/3
-      for (const p of points) {
-        g.positions.push(...p.map((v,i) => (v-center[i])*scale))
-        g.normals.push(...n)
+    triangles(n,bytes,palette,(points,color)=>{
+      if (!groups.has(color)) groups.set(color,{positions:[],normals:[],indices:[],vertices:new Map()})
+      const g=groups.get(color), face=normal(points)
+      if (!face.some(Boolean)) throw Error('Degenerate face')
+      for(const p of points) {
+        const key=p.join(',')+'/'+face.join(',')
+        if(!g.vertices.has(key)) {
+          g.vertices.set(key,g.positions.length/3)
+          g.positions.push(...p)
+          g.normals.push(...face)
+        }
+        g.indices.push(g.vertices.get(key))
       }
-      for (const i of triangles) g.indices.push(base+i)
     })
     const primitives=[]
-    for (const [id,g] of groups) {
+    for (const [color,g] of groups) {
       const min=[Infinity,Infinity,Infinity], max=[-Infinity,-Infinity,-Infinity]
-      g.positions.forEach((v,i) => { min[i%3]=Math.min(min[i%3],v); max[i%3]=Math.max(max[i%3],v) })
+      const positions=new Float32Array(g.positions)
+      positions.forEach((v,i) => { min[i%3]=Math.min(min[i%3],v); max[i%3]=Math.max(max[i%3],v) })
       const material=doc.materials.push({pbrMetallicRoughness:{
-        baseColorFactor:[...rgb(colors[id-1]).map(linear),1],metallicFactor:0,roughnessFactor:0.85
+        baseColorFactor:[...rgb(color).map(linear),1],metallicFactor:0,roughnessFactor:0.85
       }})-1
-      const POSITION=accessor(new Float32Array(g.positions),'VEC3',{min,max})
+      const POSITION=accessor(positions,'VEC3',{min,max})
       const NORMAL=accessor(new Float32Array(g.normals),'VEC3')
       const indices=accessor(new Uint32Array(g.indices),'SCALAR')
       primitives.push({attributes:{POSITION,NORMAL},indices,material})
     }
     return doc.meshes.push({primitives})-1
   }
-  function add(kind,translation,scale,mesh) {
-    const node={name:kind||'Sculpture',translation,scale,mesh}
-    if (kind) node.extras={kagura_kind:kind}
-    doc.scenes[0].nodes.push(doc.nodes.push(node)-1)
-  }
-  add('',[0,0,0],[1,1,1],mesh(bytes,palette,[N/2,0,N/2],unit))
-  if (boxes) {
-    const box = color => mesh(Array.from({length:6},(_,i)=>[i>>1,i%2,i%2,0,0,1,1,1]).flat(),
-      [color],[0.5,0.5,0.5],1)
-    // Empty nodes become collision proxies, leaving doors and cavities open.
-    for (let i=0; i<boxes.length; i+=6) {
-      const [x,y,z,w,h,d]=boxes.subarray(i,i+6)
-      add('solid', [(x+(w-N)/2)*unit,(y+h/2)*unit,(z+(d-N)/2)*unit], [w*unit,h*unit,d*unit])
+  const ids=new Map(nodes.map((n,i)=>[n.id,i]))
+  const cache=new Map()
+  doc.nodes=nodes.map(n=>({name:n.name,matrix:local(n)}))
+  for(const n of nodes) {
+    const id=ids.get(n.id), obj=doc.nodes[id]
+    if(n.parent===null) doc.scenes[0].nodes.push(id)
+    else (doc.nodes[ids.get(n.parent)].children??=[]).push(id)
+    if(n.kind==='group') continue
+    if(boxes && !['mesh','voxel'].includes(n.kind)) obj.extras={kagura_kind:n.kind}
+    if(n.kind==='player_spawn' || (n.kind==='voxel' && !bytes.length)) continue
+    const key=n.kind==='mesh'?n.id:n.kind==='voxel'?'voxel':n.color
+    if(!cache.has(key)) cache.set(key,mesh(n))
+    obj.mesh=cache.get(key)
+    if(n.kind==='voxel' && boxes) {
+      for(let i=0;i<boxes.length;i+=6) {
+        const [x,y,z,w,h,d]=boxes.subarray(i,i+6)
+        const proxy={name:'Hull',extras:{kagura_kind:'solid'},
+          translation:[(x+(w-N)/2)*unit,(y+h/2)*unit,(z+(d-N)/2)*unit],scale:[w*unit,h*unit,d*unit]}
+        obj.children??=[]
+        obj.children.push(doc.nodes.push(proxy)-1)
+      }
     }
-    add('player_spawn',[0,0,5],[1,1,1])
-    add('solid',[0,-0.25,0],[13,0.5,15],box('#79ac9b'))
-    const stone=box('#ffbc42')
-    for (const z of [3,0,-3]) add('pickup',[-4,0.72,z],[0.52,0.52,0.52],stone)
-    add('door',[-4,1,-5],[2.5,2,0.35],box('#d5573c'))
-    add('exit',[-4,0.04,-6],[2.5,0.08,1.3],box('#66ffe1'))
   }
+  if(!doc.meshes.length) throw Error('Add geometry before exporting')
   doc.buffers.push({byteLength:length})
   const json=new TextEncoder().encode(JSON.stringify(doc))
   const padded=(json.length+3)&~3

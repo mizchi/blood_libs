@@ -22,7 +22,27 @@ export async function mesher(binary) {
     if (count > capacity / stride) throw Error('Cannot build the voxel mesh')
     return new Uint8Array(w.memory.buffer, output, count*stride).slice()
   }
+  // The quad output allocation is also large enough for the edit scratch
+  // buffer. Each operation copies the results out before reusing it.
+  function edit({points,faces},op=0,face=0,distance=0) {
+    if(points.length>4096 || faces.length>4096) throw Error('Mesh limit is 4096 vertices and faces')
+    const length=capacity/8
+    let buf=new Float64Array(w.memory.buffer,output,length)
+    buf.set([points.length,faces.length])
+    let k=2
+    for(const p of points){ buf.set(p,k); k+=3 }
+    for(const f of faces){ buf.set([f[0],f[1],f[2],f[3]??f[2]],k); k+=4 }
+    if(!w.tide_edit(op,face,distance,output,length)) throw Error('Invalid geometry or mesh limit reached')
+    buf=new Float64Array(w.memory.buffer,output,length)
+    k=2
+    function read(n){ k+=n; return Array.from(buf.subarray(k-n,k)) }
+    return {
+      points:Array.from({length:buf[0]},()=>read(3)),
+      faces:Array.from({length:buf[1]},()=>{const f=read(4); return f[3]===f[2]?f.slice(0,3):f})
+    }
+  }
   return {
+    edit,
     mesh: cells=>run(w.tide_mesh,8,cells),
     solids: cells=>run(w.tide_solids,6,cells)
   }

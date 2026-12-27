@@ -21,6 +21,7 @@ export async function openGame(bytes, glb, gpu = sceneImports()) {
   const ptr = wasm.blood_alloc(size * 8, 16) >>> 0
   if (!ptr) throw Error('Could not allocate frame data')
   return {
+    memoryBytes:()=>wasm.memory.buffer.byteLength,
     frame(mask, ticks = 1) {
       const n = wasm.tide_frame(handle, mask, ticks, ptr, size)
       if (n !== size) throw Error('Simulation failed')

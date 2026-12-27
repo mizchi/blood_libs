@@ -1,3 +1,4 @@
+import {defaultScene, validate} from './scene.js'
 import { N, index } from './mesh.js'
 
 export const colors = [
@@ -7,20 +8,28 @@ export const colors = [
   '#205386','#197daa','#22baba','#71e4d7','#aec8ff','#b89bdf'
 ]
 export function blank() {
-  return { version:1, side:N, cells:new Uint8Array(N**3), palette:colors.slice() }
+  return { version:2, scene:defaultScene(), prefabs:[], side:N, cells:new Uint8Array(N**3), palette:colors.slice() }
 }
 export function save(project) {
   return JSON.stringify({...project, cells:Array.from(project.cells)})
 }
-export function load(text) {
+export function load(text,edit) {
   const p=JSON.parse(text)
-  if (p?.version!==1 || p.side!==N || !Array.isArray(p.palette) || p.palette.length!==colors.length ||
+  if (![1,2].includes(p?.version) || p.side!==N || !Array.isArray(p.palette) || p.palette.length!==colors.length ||
     !p.palette.every(c=>typeof c==='string' && /^#[a-f0-9]{6}$/i.test(c)) ||
     !Array.isArray(p.cells) || p.cells.length!==N**3 ||
     !p.cells.every(c=>Number.isInteger(c) && c>=0 && c<=colors.length)) {
     throw Error('Expected a 20³ Tidegate Studio project')
   }
-  return {version:1,side:N,cells:Uint8Array.from(p.cells),palette:p.palette}
+  const scene=p.version===1 ? defaultScene() : p.scene
+  const prefabs=p.version===1 ? [] : p.prefabs
+  validate(scene,edit)
+  if(!Array.isArray(prefabs) || prefabs.length>32) throw Error('Invalid prefab library')
+  for(const item of prefabs) {
+    if(typeof item.name!=='string' || !item.nodes?.length) throw Error('Invalid prefab')
+    validate(item.nodes,edit)
+  }
+  return {version:2,scene,prefabs,side:N,cells:Uint8Array.from(p.cells),palette:p.palette}
 }
 
 // A small navigational beacon on a stepped island. Coordinates are inclusive.

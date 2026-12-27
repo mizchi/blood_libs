@@ -3,7 +3,7 @@ import { glb } from './studio/glb.js'
 import { load } from './studio/project.js'
 
 export async function stage(binary) {
-  const {cells,palette}=load(sessionStorage.getItem('tidegate-playtest'))
-  const {mesh,solids}=await mesher(binary)
-  return glb(mesh(cells),palette,solids(cells))
+  const {mesh,solids,edit}=await mesher(binary)
+  const {cells,palette,scene}=load(sessionStorage.getItem('tidegate-playtest'),edit)
+  return glb(mesh(cells),palette,solids(cells),scene)
 }

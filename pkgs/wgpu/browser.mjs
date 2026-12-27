@@ -21,7 +21,7 @@ const layouts = [
   [{arrayStride:20, stepMode:'instance', attributes:[attribute(0,0,'float32x4'), attribute(1,16,'unorm8x4')]}]
 ]
 
-export function sceneImports(adapter, device) {
+export function sceneImports(adapter, device, profile) {
   // On wasm32 opaque handle arguments are i32, 0 means None. Release drops a
   // reference, just as in webgpu.h. Submitted work may still use the resource.
   const handles = [null], free = []
@@ -72,7 +72,7 @@ export function sceneImports(adapter, device) {
       view:get(color), resolveTarget:resolve ? get(resolve) : undefined,
       clearValue:[r,g,b,1], loadOp:'clear', storeOp:resolve ? 'discard' : 'store'
     }] : []
-    return own(get(encoder).beginRenderPass({colorAttachments, depthStencilAttachment:{
+    return own(get(encoder).beginRenderPass({timestampWrites:profile?.timestamps(), colorAttachments, depthStencilAttachment:{
       view:get(z), depthLoadOp:'clear', depthClearValue:1, depthStoreOp:!color || keepDepth ? 'store' : 'discard'
     }}))
   }
@@ -186,15 +186,19 @@ export function sceneImports(adapter, device) {
     wgpuRenderPassEncoderSetIndexBuffer(pass,buffer,format,offset,n) {
       get(pass).setIndexBuffer(get(buffer),format === 2 ? 'uint32' : 'uint16',Number(offset),Number(n))
     },
-    wgpuRenderPassEncoderDraw: (p,n,count,first,base) => get(p).draw(n,count,first,base),
-    wgpuRenderPassEncoderDrawIndexed: (p,n,count,first,base,start) => get(p).drawIndexed(n,count,first,base,start),
+    wgpuRenderPassEncoderDraw: (p,n,count,first,base) => { profile?.draw(n,count); get(p).draw(n,count,first,base) },
+    wgpuRenderPassEncoderDrawIndexed: (p,n,count,first,base,start) => { profile?.draw(n,count); get(p).drawIndexed(n,count,first,base,start) },
     wgpuRenderPassEncoderEnd: pass => get(pass).end(),
-    wgpuCommandEncoderFinish: encoder => own(get(encoder).finish()),
+    wgpuCommandEncoderFinish(encoder) {
+      profile?.finish(get(encoder))
+      return own(get(encoder).finish())
+    },
     wgpuQueueSubmit(queue,count,p) {
       // @ptr [CommandBuffer] is an array of Blood's transparent u64 fields.
       const commands = []
       for (let i=0; i<count; i++) commands.push(get(u32(p+i*8)))
       get(queue).submit(commands)
+      profile?.submitted()
     }
   }
   for (const kind of ['Instance','Adapter','Device','Queue','Buffer','Texture','TextureView','Sampler',

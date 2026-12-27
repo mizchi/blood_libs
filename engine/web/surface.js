@@ -1,10 +1,13 @@
+import { profiler } from './profiler.js'
 import { sceneImports } from '../../pkgs/wgpu/browser.mjs'
 
 // A canvas owns the device and the Wasm instance for the lifetime of the page.
 export async function openSurface(canvas, onFailure) {
   const adapter = await navigator.gpu?.requestAdapter({powerPreference:'high-performance'})
   if (!adapter) throw Error('WebGPU unavailable')
-  const device = await adapter.requestDevice()
+  const requiredFeatures=adapter.features.has('timestamp-query')?['timestamp-query']:[]
+  const device=await adapter.requestDevice({requiredFeatures})
+  const profile=profiler(device)
   const context = canvas.getContext('webgpu')
   if (!context) throw Error('WebGPU canvas unavailable')
   device.lost.then(info => onFailure(Error('GPU device lost: ' + info.message)))
@@ -26,7 +29,7 @@ export async function openSurface(canvas, onFailure) {
   resize()
   new ResizeObserver(resize).observe(canvas)
   return {
-    gpu:sceneImports(adapter,device),
+    profile, gpu:sceneImports(adapter,device,profile),
     render(draw,alpha) {
       const view = context.getCurrentTexture().createView()
       return draw(view,code,canvas.width,canvas.height,samples,alpha)

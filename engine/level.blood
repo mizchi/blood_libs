@@ -4,7 +4,7 @@ const SOLID: u32 = 1
 const SENSE: u32 = 2
 
 @derive(Copy, Eq, Show)
-enum Kind { Solid, Pickup, Door, Exit }
+enum Kind { Solid, Pickup, Door, Exit, Enemy }
 
 @derive(Copy)
 struct Object { node: u64, kind: Kind, shape: collision3d.Box }
@@ -50,6 +50,7 @@ fn Level.load(m: gltf.Model) -> Level fails { Invalid, prefab.Error, gltf.Error 
             "pickup" => .Pickup
             "door" => .Door
             "exit" => .Exit
+            "enemy" => .Enemy
             _ => fail Invalid { reason: "Unknown kagura_kind $value on ${n.name}" }
         }
         let layer = if kind == .Solid || kind == .Door { SOLID } else { SENSE }
@@ -145,6 +146,10 @@ fn Game.step(mut g: Game, input: game_app.Input) -> bool {
     g.pose_dirty = true
     g.phase += pos.sub(g.last).length() * 3.0
     g.areas.update(g.level.world, pos, config().half, SENSE)
+    // A stationary enemy wins ties with pickups and the exit.
+    for id in g.areas.inside {
+        if g.level.objects[id].kind == .Enemy { g.reset(); return true }
+    }
     for k in 0..g.areas.events.len() {
         if g.areas.events[k] is .Enter(i) && g.level.objects[i].kind == .Pickup {
             g.enable(i, false)
