@@ -4,8 +4,18 @@ namespace blood_libs.charlm
 priv const CHARS: u64 = 96
 // 1 回の更新で見る文字数。窓を長くすると、その分だけ本数が減る。
 priv const PER_UPDATE: u64 = 1024
-priv const SIZE: autograd.LayerSize = autograd.LayerSize { hidden: 64, heads: 4, mlp: 128 }
-priv const ATTENTION: autograd.AttentionSize = autograd.AttentionSize { heads: 4, kv_heads: 2, head_dim: 16, rotary: 16, theta: 10000.0 }
+
+/// The sizes of the layers. Four heads, whose width grows with the model.
+@derive(Copy)
+priv struct Config { size: autograd.LayerSize, attention: autograd.AttentionSize }
+
+priv fn Config.new(hidden: u64, window: u64) -> Config {
+    let d = hidden / 4
+    Config {
+        size: autograd.LayerSize { hidden, heads: 4, mlp: hidden * 2 }
+        attention: autograd.AttentionSize { heads: 4, kv_heads: 2, head_dim: d, rotary: d, theta: 10000.0, window }
+    }
+}
 
 priv fn char_id(b: u8) -> u64 { if b == 10 { 95u64 } else if b >= 32 && b < 127 { (b - 32).to_u64() } else { 31 } }
 
@@ -14,20 +24,21 @@ priv fn char_of(id: u64) -> u8 { if id == 95 { 10u8 } else { (id + 32).to_u8() }
 @derive(Copy, Eq, Show)
 priv enum Kind { DeltaNet, Softmax }
 
-priv struct Model { params: Vec<blood_libs.ml.Param>, kinds: Vec<Kind> }
+priv struct Model { params: Vec<blood_libs.ml.Param>, kinds: Vec<Kind>, c: Config }
 
-priv fn Kind.params(k: Kind) -> Vec<(str, u64, u64)> {
-    if k == .DeltaNet { autograd.layer_params(SIZE) } else { autograd.attention_params(SIZE, ATTENTION) }
+priv fn Kind.params(k: Kind, c: Config) -> Vec<(str, u64, u64)> {
+    if k == .DeltaNet { autograd.layer_params(c.size) } else { autograd.attention_params(c.size, c.attention) }
 }
 
-priv fn Model.new(seed: u64, kinds: [Kind]) -> Model {
+priv fn Model.new(seed: u64, kinds: [Kind], c: Config) -> Model {
+    let hidden = c.size.hidden
     let r = rng.Pcg64.seeded(seed)
     let params: Vec<blood_libs.ml.Param> = []
-    params.push(blood_libs.ml.random(mut r, "chars.weight", CHARS, SIZE.hidden, 1.0))
-    for i in 0..kinds.len() { blood_libs.ml.add_layer(mut params, mut r, "layers.$i.", kinds[i].params()) }
-    params.push(blood_libs.ml.random(mut r, "norm.weight", 1, SIZE.hidden, 0.0))
-    params.push(blood_libs.ml.random(mut r, "head.weight", CHARS, SIZE.hidden, 1.0 / SIZE.hidden.to_f64().sqrt()))
-    Model { params, kinds: kinds.to_vec() }
+    params.push(blood_libs.ml.random(mut r, "chars.weight", CHARS, hidden, 1.0))
+    for i in 0..kinds.len() { blood_libs.ml.add_layer(mut params, mut r, "layers.$i.", kinds[i].params(c)) }
+    params.push(blood_libs.ml.random(mut r, "norm.weight", 1, hidden, 0.0))
+    params.push(blood_libs.ml.random(mut r, "head.weight", CHARS, hidden, 1.0 / hidden.to_f64().sqrt()))
+    Model { params, kinds: kinds.to_vec(), c }
 }
 
 priv fn Model.scores(m: Model, mut t: autograd.Tape, ids: [u64], steps: u64) -> (Vec<autograd.Var>, autograd.Var) needs { autograd.Products } {
@@ -36,11 +47,11 @@ priv fn Model.scores(m: Model, mut t: autograd.Tape, ids: [u64], steps: u64) -> 
     let x = t.rows(p[0], ids)
     let at = 1u64
     for k in m.kinds {
-        let n = k.params().len()
-        x = if k == .DeltaNet { t.layer(SIZE, p[at..at + n], x, steps) } else { t.attention_layer(SIZE, ATTENTION, p[at..at + n], x, steps) }
+        let n = k.params(m.c).len()
+        x = if k == .DeltaNet { t.layer(m.c.size, p[at..at + n], x, steps) } else { t.attention_layer(m.c.size, m.c.attention, p[at..at + n], x, steps) }
         at += n
     }
-    let y = t.norm(SIZE, x, p[at])
+    let y = t.norm(m.c.size, x, p[at])
     let s = t.linear(y, p[at + 1])
     (p, s)
 }
@@ -62,8 +73,13 @@ priv fn draw(mut r: rng.Pcg64, text: [u64], window: u64) -> (Vec<u64>, Vec<u64>)
 priv fn Model.train(mut m: Model, text: [u64], window: u64, steps: u64, seed: u64) needs { autograd.Products } {
     let r = rng.Pcg64.seeded(seed + 1000)
     let trainer = blood_libs.ml.Trainer.new(.Muon)
+    let (adam, muon) = (trainer.adam.lr, trainer.muon.lr)
     let t = autograd.Tape.new()
-    for _ in 0..steps {
+    for step in 0..steps {
+        // 学習率を終わりに向けて 0 まで直線で下げる。
+        let left = (steps - step).to_f32() / steps.to_f32()
+        trainer.adam.lr = adam * left
+        trainer.muon.lr = muon * left
         let (ids, next) = draw(mut r, text, window)
         t.clear()
         let (p, s) = m.scores(mut t, ids, window)
@@ -76,16 +92,16 @@ priv fn Model.train(mut m: Model, text: [u64], window: u64, steps: u64, seed: u6
 priv enum State { DeltaNet(autograd.DeltaState), Softmax(autograd.AttentionState) }
 
 /// 文章を 1 文字ずつ読む。読んだ文字のことは `states` だけが覚えている。
-priv struct Reader { tensors: Vec<autograd.Tensor>, kinds: Vec<Kind>, states: Vec<State> }
+priv struct Reader { tensors: Vec<autograd.Tensor>, kinds: Vec<Kind>, c: Config, states: Vec<State> }
 
 priv fn Model.reader(m: Model) -> Reader {
-    let r = Reader { tensors: m.params.map { p => p.value.clone() }, kinds: m.kinds.clone(), states: [] }
+    let r = Reader { tensors: m.params.map { p => p.value.clone() }, kinds: m.kinds.clone(), c: m.c, states: [] }
     r.restart()
     r
 }
 
 priv fn Reader.restart(mut r: Reader) {
-    r.states = r.kinds.map { k => if k == .DeltaNet { State.DeltaNet(autograd.DeltaState.new(SIZE)) } else { State.Softmax(autograd.AttentionState.new()) } }
+    r.states = r.kinds.map { k => if k == .DeltaNet { State.DeltaNet(autograd.DeltaState.new(r.c.size)) } else { State.Softmax(autograd.AttentionState.new()) } }
 }
 
 /// 覚えている量。
@@ -97,25 +113,26 @@ priv fn Reader.bytes(r: Reader) -> u64 {
 
 /// 1 文字を読み、次の文字の点数を返す。
 priv fn Reader.read(mut r: Reader, id: u64) -> Vec<f32> {
-    let x = r.tensors[0].data[id * SIZE.hidden..(id + 1) * SIZE.hidden].to_vec()
+    let hidden = r.c.size.hidden
+    let x = r.tensors[0].data[id * hidden..(id + 1) * hidden].to_vec()
     let at = 1u64
     for i in 0..r.kinds.len() {
-        let n = r.kinds[i].params().len()
+        let n = r.kinds[i].params(r.c).len()
         let p = r.tensors[at..at + n]
         let state = std.mem.replace(mut r.states[i], .Softmax(autograd.AttentionState.new()))
         match move state {
             .DeltaNet(m) => {
-                x = m.step(SIZE, p, x)
+                x = m.step(r.c.size, p, x)
                 r.states[i] = .DeltaNet(m)
             }
             .Softmax(m) => {
-                x = m.step(SIZE, ATTENTION, p, x)
+                x = m.step(r.c.size, r.c.attention, p, x)
                 r.states[i] = .Softmax(m)
             }
         }
         at += n
     }
-    autograd.times(r.tensors[at + 1], autograd.normed(x, r.tensors[at].data, SIZE.eps))
+    autograd.times(r.tensors[at + 1], autograd.normed(x, r.tensors[at].data, r.c.size.eps))
 }
 
 /// 1 文字あたりのビット数。`every` 文字ごとに、それまでのことを忘れる。
@@ -160,21 +177,27 @@ priv fn Reader.write(mut r: Reader, start: str, count: u64, seed: u64) -> str {
     std.text.from_utf8_lossy(out)
 }
 
-priv fn plans() -> Vec<(str, Vec<Kind>)> {
+/// As in Qwen3.5, every fourth layer of the mix has softmax attention.
+priv fn plans(layers: u64) -> Vec<(str, Vec<Kind>)> {
+    let mix: Vec<Kind> = []
+    for i in 0..layers { mix.push(if i % 4 == 3 { Kind.Softmax } else { Kind.DeltaNet }) }
+    let softmax = layers / 4
     [
-        ("3 linear + 1 softmax", [.DeltaNet, .DeltaNet, .DeltaNet, .Softmax]),
-        ("4 linear", [.DeltaNet, .DeltaNet, .DeltaNet, .DeltaNet]),
-        ("4 softmax", [.Softmax, .Softmax, .Softmax, .Softmax]),
+        ("${layers - softmax} linear + $softmax softmax", mix),
+        ("$layers linear", Vec.filled(layers, Kind.DeltaNet)),
+        ("$layers softmax", Vec.filled(layers, Kind.Softmax)),
     ]
 }
+
+priv const NUMBERS: Vec<str> = ["--steps", "--seed", "--window", "--hidden", "--layers", "--sliding"]
 
 priv const LENGTHS: Vec<u64> = [64, 256, 1024, 4096, 16384]
 
 /// 時間と記憶の量は重みの値によらないので、学習せずに測る。1 モデルずつ、直前の 64 文字で最も速かったものをとる。
-priv fn speed(text: [u64]) needs { std.sys.Stdio } fails { std.sys.IoError } {
+priv fn speed(text: [u64], c: Config, layers: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out("| Layers | Characters read | Microseconds for the next | Memory in bytes |\n| --- | ---: | ---: | ---: |\n")?
-    for (name, kinds) in plans() {
-        let r = Model.new(1, kinds).reader()
+    for (name, kinds) in plans(layers) {
+        let r = Model.new(1, kinds, c).reader()
         let recent = [0u64; 64]
         for i in 0..LENGTHS[LENGTHS.len() - 1] {
             let start = std.perf.now_ns()
@@ -191,7 +214,7 @@ priv fn speed(text: [u64]) needs { std.sys.Stdio } fails { std.sys.IoError } {
 
 /// 3 種類のモデルを 1 つずつ学習し、最初の重み、使った文字、毎回の損失と時間を書き出す。
 /// bench/autograd/compare.py が、同じ学習をほかの実装にさせて比べる。
-priv fn write_trace(path: str, text: [u64], window: u64, steps: u64, seed: u64) needs { autograd.Products, std.sys.Fs } fails { std.sys.IoError, safetensors.Error } {
+priv fn write_trace(path: str, text: [u64], window: u64, steps: u64, seed: u64, c: Config, layers: u64) needs { autograd.Products, std.sys.Fs } fails { std.sys.IoError, safetensors.Error } {
     let w = safetensors.Writer.new()
     let r = rng.Pcg64.seeded(seed + 1000)
     let batches: Vec<(Vec<u64>, Vec<u64>)> = []
@@ -205,8 +228,8 @@ priv fn write_trace(path: str, text: [u64], window: u64, steps: u64, seed: u64) 
     }
     w.push("ids", .I64, [steps, PER_UPDATE / window, window], ids)?
     w.push("next", .I64, [steps, PER_UPDATE / window, window], next)?
-    for (name, kinds) in plans() {
-        let m = Model.new(seed, kinds)
+    for (name, kinds) in plans(layers) {
+        let m = Model.new(seed, kinds, c)
         for p in m.params {
             let shape: Vec<u64> = if p.value.rows == 1 { [p.value.cols] } else if p.name.ends_with("conv1d.weight") { [p.value.rows, 1, p.value.cols] } else { [p.value.rows, p.value.cols] }
             w.push_f32("$name/${p.name}", shape, p.value.data)?
@@ -231,6 +254,41 @@ priv fn write_trace(path: str, text: [u64], window: u64, steps: u64, seed: u64) 
     std.sys.Fs.write(path, w.finish())?
 }
 
+/// Bits per character of `held` from counts of what followed the last `n` characters in `text`, mixed with
+/// shorter contexts as Witten and Bell propose. This is the yardstick the models have to beat.
+priv fn counted_bits(text: [u64], held: [u64], n: u64) -> f64 {
+    // 文脈は 1 文字 7 ビットで詰め、長さを上位に置く。
+    let pairs: std.Map<u64, u64> = std.Map.new()
+    let seen: std.Map<u64, (u64, u64)> = std.Map.new()
+    for i in 0..text.len() {
+        for k in 0..std.num.min(n, i) + 1 {
+            let key = context(text, i, k)
+            let fresh = !pairs.contains(key * CHARS + text[i])
+            let _ = pairs.update_or_insert(key * CHARS + text[i], { => 1u64 }, { mut x => x += 1 })
+            let _ = seen.update_or_insert(key, { => (1u64, 1u64) }, { mut x => x = (x.0 + 1, x.1 + if fresh { 1u64 } else { 0 }) })
+        }
+    }
+    let sum = 0.0
+    for i in 1..held.len() {
+        let p = 1.0 / CHARS.to_f64()
+        for k in 0..std.num.min(n, i) + 1 {
+            let key = context(held, i, k)
+            if seen.get_cloned(key) is .Some((total, kinds)) {
+                let count = pairs.get_cloned(key * CHARS + held[i]).unwrap_or(0)
+                p = (count.to_f64() + kinds.to_f64() * p) / (total + kinds).to_f64()
+            }
+        }
+        sum -= p.ln()
+    }
+    sum / (held.len() - 1).to_f64() / 0.6931471805599453
+}
+
+priv fn context(text: [u64], i: u64, k: u64) -> u64 {
+    let key = k
+    for j in i - k..i { key = key << 7 | text[j] }
+    key
+}
+
 priv fn hundredths(x: f64) -> str {
     let n = (x * 100.0 + 0.5).to_u64()
     "${n / 100}.${n / 10 % 10}${n % 10}"
@@ -239,28 +297,38 @@ priv fn hundredths(x: f64) -> str {
 priv fn run(args: [str]) -> u8 needs { autograd.Products, std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, std.Overflow, safetensors.Error } {
     let steps = 400u64
     let window = 64u64
+    let hidden = 64u64
+    let layers = 4u64
+    let sliding = 0u64
     let measure = false
     let trace: Option<str> = .None
     let seed = 1u64
     let files: Vec<str> = []
+    let more: Vec<str> = []
     let i = 0u64
     while i < args.len() {
         if args[i] == "--speed" {
             measure = true
             i += 1
+        } else if args[i] == "--train" && i + 1 < args.len() {
+            more.push(args[i + 1].clone())
+            i += 2
         } else if args[i] == "--trace" && i + 1 < args.len() {
             trace = .Some(args[i + 1].clone())
             i += 2
-        } else if (args[i] == "--steps" || args[i] == "--seed" || args[i] == "--window") && i + 1 < args.len() {
+        } else if NUMBERS.contains(args[i]) && i + 1 < args.len() {
             let n = std.num.parse_u64(args[i + 1])?
             match args[i] {
                 "--steps" => { steps = n }
                 "--seed" => { seed = n }
+                "--hidden" => { hidden = n }
+                "--layers" => { layers = n }
+                "--sliding" => { sliding = n }
                 _ => { window = n }
             }
             i += 2
         } else if args[i].starts_with("--") {
-            std.sys.Stdio.eprintln("just charlm [--accelerate] [--steps 400] [--seed 1] [--window 64] [FILE...]\njust charlm --speed\njust charlm --trace FILE.safetensors [--steps 400] [--window 64]")
+            std.sys.Stdio.eprintln("just charlm [--accelerate] [--steps 400] [--seed 1] [--window 64] [--hidden 64] [--layers 4] [--sliding 0] [--train FILE]... [FILE...]\njust charlm --speed\njust charlm --trace FILE.safetensors [--steps 400] [--window 64]")
             return 2
         } else {
             files.push(args[i].clone())
@@ -271,6 +339,11 @@ priv fn run(args: [str]) -> u8 needs { autograd.Products, std.sys.Stdio, std.sys
         std.sys.Stdio.eprintln("--window は $PER_UPDATE の約数にしてください")
         return 2
     }
+    if hidden == 0 || hidden % 8 != 0 || layers == 0 {
+        std.sys.Stdio.eprintln("--hidden は 8 の倍数、--layers は 1 以上にしてください")
+        return 2
+    }
+    let c = Config.new(hidden, sliding)
     if files.is_empty() { files = ["docs/using-blood.md", "PERFORMANCE.md", "docs/blood-wasm-perf.md"] }
     let text: Vec<u64> = []
     let held: Vec<u64> = []
@@ -279,35 +352,41 @@ priv fn run(args: [str]) -> u8 needs { autograd.Products, std.sys.Stdio, std.sys
         // どのファイルも、最後の 1 割を採点に残す。
         for j in 0..bytes.len() { if j < bytes.len() / 10 * 9 { text.push(char_id(bytes[j])) } else { held.push(char_id(bytes[j])) } }
     }
+    // --train のファイルは全部を学習に使い、採点には使わない。
+    for path in more { for b in std.sys.Fs.read(path)? { text.push(char_id(b)) } }
     if held.len() < 2 || text.len() <= window {
         std.sys.Stdio.eprintln("文章が短すぎます。窓の $window 文字より長いものが必要です")
         return 2
     }
     if measure {
-        speed(text)?
+        speed(text, c, layers)?
         return 0
     }
     if trace is .Some(path) {
-        write_trace(path, text, window, steps, seed)?
+        write_trace(path, text, window, steps, seed, c, layers)?
         return 0
     }
-    let plans = plans()
+    let plans = plans(layers)
     let start = std.perf.now_ns()
     let models = std.tasks.par_map(plans) { plan =>
-        let m = Model.new(seed, plan.1)
+        let m = Model.new(seed, plan.1, c)
         m.train(text, window, steps, seed)
         let r = m.reader()
         let bits = [r.bits(held, 64), r.bits(held, 512), r.bits(held, held.len())]
         (bits, r.bytes(), m)
     }
     let ms = (std.perf.now_ns() - start) / 1000000
-    std.sys.Stdio.write_out("Predicts the next character, after ${text.len()} characters of text. $steps steps with windows of $window, seed $seed, three models at once in $ms ms\n\n")?
+    let seen = if sliding > 0 { ", softmax attention over the last $sliding" } else { "" }
+    std.sys.Stdio.write_out("Predicts the next character, after ${text.len()} characters of text. $layers layers of $hidden columns$seen. $steps steps with windows of $window, seed $seed, three models at once in $ms ms\n\n")?
     std.sys.Stdio.write_out("Bits per unseen character, when the memory is cleared every 64 or 512 characters, or never in ${held.len()}:\n\n")?
     std.sys.Stdio.write_out("| Layers | 64 | 512 | Never | Memory in bytes at the end |\n| --- | ---: | ---: | ---: | ---: |\n")?
     for i in 0..models.len() {
         let b = models[i].0
         std.sys.Stdio.write_out("| ${plans[i].0} | ${hundredths(b[0])} | ${hundredths(b[1])} | ${hundredths(b[2])} | ${models[i].1} |\n")?
     }
+    let counted: Vec<str> = []
+    for n in 1..5u64 { counted.push(hundredths(counted_bits(text, held, n))) }
+    std.sys.Stdio.write_out("\nCounting what followed the last 1, 2, 3 or 4 characters in the text gives ${counted[0]}, ${counted[1]}, ${counted[2]} or ${counted[3]} bits.\n")?
     let r = models[0].2.reader()
     std.sys.Stdio.write_out("\nWritten by the first model:\n\n${r.write("The ", 300, seed)}\n")?
     0

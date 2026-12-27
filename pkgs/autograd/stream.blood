@@ -11,7 +11,7 @@ pub fn DeltaState.new(s: LayerSize) -> DeltaState requires s.conv > 0 && s.heads
 
 pub fn DeltaState.bytes(m: DeltaState) -> u64 { (m.recent.len() + m.memory.len()) * 4 }
 
-/// Grows by one key and one value for each step.
+/// Grows by one key and one value for each step, up to the window of the attention.
 pub struct AttentionState { priv keys: Vec<f32> = [], priv values: Vec<f32> = [], priv steps: u64 = 0 }
 
 pub fn AttentionState.new() -> AttentionState { AttentionState {} }
@@ -68,20 +68,29 @@ pub fn AttentionState.step(mut m: AttentionState, s: LayerSize, a: AttentionSize
     for head in 0..a.kv_heads { for y in normed(wide[head * d..(head + 1) * d], p[5].data, s.eps) { k.push(y) } }
     rotate(mut q, a.heads * d, d, a.rotary, a.theta, 1, m.steps, false)
     rotate(mut k, a.kv_heads * d, d, a.rotary, a.theta, 1, m.steps, false)
-    for y in k { m.keys.push(y) }
-    for y in times(p[10], h) { m.values.push(y) }
-    m.steps += 1
     let row = a.kv_heads * d
+    let v = times(p[10], h)
+    if a.window > 0 && m.steps >= a.window {
+        // 足し合わせる順は結果を変えないので、いちばん古いものに上書きする。
+        let slot = m.steps % a.window * row
+        let _ = std.slice.copy_from(mut m.keys.items.slice_mut(slot, slot + row), k)
+        let _ = std.slice.copy_from(mut m.values.items.slice_mut(slot, slot + row), v)
+    } else {
+        for y in k { m.keys.push(y) }
+        for y in v { m.values.push(y) }
+    }
+    m.steps += 1
+    let kept = m.keys.len() / row
     let y = Vec.filled(a.heads * d, 0.0f32)
-    let weights = Vec.filled(m.steps, 0.0f32)
+    let weights = Vec.filled(kept, 0.0f32)
     let by = 1.0 / std.f32.sqrt(d.to_f32())
     for head in 0..a.heads {
         let g = head * a.kv_heads / a.heads * d
         let query = q[head * d..(head + 1) * d]
-        for j in 0..m.steps { weights[j] = by * dot(query, m.keys[j * row + g..j * row + g + d]) }
+        for j in 0..kept { weights[j] = by * dot(query, m.keys[j * row + g..j * row + g + d]) }
         softmax(mut weights)
         let out = y.items.slice_mut(head * d, (head + 1) * d)
-        for j in 0..m.steps { axpy(weights[j], m.values[j * row + g..j * row + g + d], mut out) }
+        for j in 0..kept { axpy(weights[j], m.values[j * row + g..j * row + g + d], mut out) }
         for c in 0..d { out[c] *= logistic(both[(head * 2 + 1) * d + c]) }
     }
     let mid = times(p[7], y)

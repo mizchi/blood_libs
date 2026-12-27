@@ -39,7 +39,7 @@ assert (w.data[0] - 2.0).abs() < 0.01
 | --- | --- |
 | Operations | Products, sums, element products with repetition, SiLU, sigmoid, softplus, exp, RMS normalization, picking rows and columns, causal convolution, cross entropy |
 | `Tape.delta_rule` | Linear attention through a memory that forgets at a learned rate and replaces the value under a key |
-| `Tape.attention`, `Tape.rope` | Softmax attention over the past, with shared key and value heads, and rotary positions |
+| `Tape.attention`, `Tape.rope` | Softmax attention over the past or its last steps, with shared key and value heads, and rotary positions |
 | `Tape.layer`, `Tape.attention_layer` | The Gated DeltaNet and the softmax decoder layers of [Qwen3.5](https://huggingface.co/Qwen/Qwen3.5-0.8B), with the names of its checkpoints |
 | `DeltaState`, `AttentionState` | Run the same layers one step at a time after the training, without a tape |
 | `Products`, `Portable` | The service for matrix products and its layer in Blood |
@@ -62,36 +62,56 @@ Guessing gives 6.3%. The task is too short to need the decay, and too small to t
 
 ## Mixing both kinds of attention
 
-Qwen3.5 puts one softmax layer after every three Gated DeltaNet layers. `just charlm` trains such a stack of four layers to predict the next character of the documents of this repository (about 51,000 characters), next to stacks of only one kind. It then reads 5,646 characters that were not in the training, one at a time.
+Qwen3.5 puts one softmax layer after every three Gated DeltaNet layers. `just charlm` trains such a stack of four layers to predict the next character of the documents of this repository (about 51,000 characters), next to stacks of only one kind. It then reads 5,646 characters that were not in the training, one at a time. Training all three takes about 12 seconds with `--accelerate`.
 
-What a layer carries from one character to the next is its memory. That of linear attention has a fixed size. Softmax attention keeps a key and a value for every character and looks at all of them each time. `just charlm --speed` measures this, here in microseconds for one character on an Apple M3 Pro, the faster of two runs:
+What a layer carries from one character to the next is its memory. That of linear attention has a fixed size. Softmax attention keeps a key and a value for every character and looks at all of them each time. `--sliding 64` lets it see only the last 64 characters, and keep no more. `just charlm --speed` measures this, here in microseconds for one character on an Apple M3 Pro, the faster of two runs:
 
-| Layers | After 64 | After 1,024 | After 16,384 | Memory after 16,384 |
-| --- | ---: | ---: | ---: | ---: |
-| 3 linear + 1 softmax | 37 | 58 | 578 | 4.2 MB |
-| 4 linear | 23 | 23 | 23 | 0.026 MB |
-| 4 softmax | 18 | 152 | 2,978 | 16.8 MB |
+| Layers | Softmax sees | After 64 | After 1,024 | After 16,384 | Memory after 16,384 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 3 linear + 1 softmax | everything | 23 | 53 | 550 | 4.2 MB |
+| 3 linear + 1 softmax | the last 64 | 26 | 27 | 26 | 0.036 MB |
+| 4 linear | | 25 | 25 | 26 | 0.026 MB |
+| 4 softmax | everything | 21 | 151 | 2,109 | 16.8 MB |
+| 4 softmax | the last 64 | 22 | 29 | 29 | 0.066 MB |
 
 The next table shows how well the models predict, in bits per character (lower is better). The memory is cleared every 64 or 512 characters, or never. All were trained for 400 steps of 1,024 characters with Muon, and the numbers are the mean of three seeds.
 
-| Layers | Trained on windows of | Cleared every 64 | Every 512 | Never |
-| --- | ---: | ---: | ---: | ---: |
-| 3 linear + 1 softmax | 64 | 2.58 | 2.60 | 2.65 |
-| 4 linear | 64 | 2.61 | 2.55 | 2.54 |
-| 4 softmax | 64 | 2.52 | 3.59 | 4.84 |
-| 3 linear + 1 softmax | 512 | 2.69 | 2.59 | 2.58 |
-| 4 linear | 512 | 2.70 | 2.60 | 2.59 |
-| 4 softmax | 512 | 2.92 | 2.80 | 4.07 |
+| Layers | Softmax sees | Trained on windows of | Cleared every 64 | Every 512 | Never |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 3 linear + 1 softmax | everything | 64 | 2.48 | 2.46 | 2.47 |
+| 3 linear + 1 softmax | the last 64 | 64 | 2.48 | 2.43 | 2.43 |
+| 4 linear | | 64 | 2.52 | 2.47 | 2.46 |
+| 4 softmax | everything | 64 | 2.54 | 3.62 | 4.71 |
+| 4 softmax | the last 64 | 64 | 2.54 | 2.63 | 2.65 |
+| 3 linear + 1 softmax | everything | 512 | 2.64 | 2.54 | 2.53 |
+| 3 linear + 1 softmax | the last 64 | 512 | 2.64 | 2.54 | 2.53 |
+| 4 linear | | 512 | 2.62 | 2.53 | 2.52 |
+| 4 softmax | everything | 512 | 3.31 | 3.25 | 3.78 |
+| 4 softmax | the last 64 | 512 | 2.94 | 2.82 | 2.80 |
 
-- Within its window, softmax attention is as good as the others or better.
-- Past the window it was trained on, the stack of only softmax layers fails, because it meets distances it has never seen. Forgetting the oldest characters would avoid that. Linear attention goes on without such a limit.
-- The mix keeps its quality at any length, but its one softmax layer still grows with the text. These texts do not show a gain in quality from that layer.
+- Linear attention reads past the window it was trained on and does slightly better there.
+- Softmax attention over everything fails past that window, because it meets distances it has never seen. Seeing only the last 64 characters avoids that, and keeps its memory and its time per character fixed, as with linear attention.
+- With that, the mix and linear attention alone differ by 0.03 bits at most, here and with the larger models below.
 
-The models are weak: counting which character follows the last two gives 2.89 bits, and the last three 2.42. This is how the mix writes:
+### Larger models
 
-> The callers a stray all it the calls of the move the rare compilers and the program was 1.9 to 1.1.1 times as long.
+These models are weak. Counting which character followed the last four in the same text, and mixing in shorter contexts as Witten and Bell propose, gives 2.37 bits, and `just charlm` prints this yardstick. More columns or more steps on the 51,000 characters alone made the predictions worse, because the models learnt the text by heart.
 
-Training takes 1 to 4 minutes, depending on the window and on what else the machine does. `just charlm --window 512 FILE...` learns from other files.
+`just charlm-large` trains eight layers of 128 columns for 3,200 steps, with softmax over the last 64 characters, and also learns from the other Markdown files of the repository, 742,000 characters in all. The characters it is scored on stay out of the training. The yardstick with this text is 2.01 bits.
+
+| Layers | Softmax sees | Cleared every 64 | Every 512 | Never | Memory at the end |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 6 linear + 2 softmax | everything | 1.83 | 1.84 | 1.95 | 5.9 MB |
+| 6 linear + 2 softmax | the last 64 | 1.83 | 1.74 | 1.73 | 0.19 MB |
+| 8 linear | | 1.82 | 1.72 | 1.71 | 0.17 MB |
+| 8 softmax | everything | 1.83 | 2.98 | 4.74 | 23 MB |
+| 8 softmax | the last 64 | 1.83 | 1.74 | 1.73 | 0.26 MB |
+
+These are from one seed each. Training the three models took 12 to 14 minutes while the machine did other work. The rate of both optimizers falls in a straight line to 0 at the last step, which gave 1.80 bits instead of 1.98 for eight linear layers after 1,600 steps. This is how the mix writes:
+
+> A domain three with a tree of each width, and the same seed on the last of the same seed to a file side by a resource, and the machine code from 102 seconds.
+
+`just charlm --window 512 FILE...` scores on other files, and `--train FILE` adds a file only to the training. `--hidden` and `--layers` change the size.
 
 ## Speed
 

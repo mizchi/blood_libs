@@ -45,6 +45,8 @@ test "an attention layer and its gradients equal those of Qwen3.5 in transformer
         provide { std.sys.SystemFs } {
             let a = AttentionSize { heads: 4, kv_heads: 2, head_dim: 16, rotary: 4 }
             check_layer("pkgs/autograd/testdata/attention.safetensors", attention_params(SMALL, a)) { mut t, p, x => t.attention_layer(SMALL, a, p, x, 6) }?
+            let w = AttentionSize { heads: 4, kv_heads: 2, head_dim: 16, rotary: 4, window: 3 }
+            check_layer("pkgs/autograd/testdata/window.safetensors", attention_params(SMALL, w)) { mut t, p, x => t.attention_layer(SMALL, w, p, x, 6) }?
         }
     }
 }
@@ -78,6 +80,16 @@ test "layers give the same output one step at a time" {
                 let m = AttentionState.new()
                 for i in s * 6..s * 6 + 6 { for y in m.step(SMALL, a, p, x[i * 16..(i + 1) * 16]) { out.push(y) } }
                 assert m.bytes() == 6 * 2 * 2 * 16 * 4
+            }
+            out
+        }?
+        let w = AttentionSize { heads: 4, kv_heads: 2, head_dim: 16, rotary: 4, window: 3 }
+        check_steps("pkgs/autograd/testdata/window.safetensors", attention_params(SMALL, w)) { p, x =>
+            let out: Vec<f32> = []
+            for s in 0..2u64 {
+                let m = AttentionState.new()
+                for i in s * 6..s * 6 + 6 { for y in m.step(SMALL, w, p, x[i * 16..(i + 1) * 16]) { out.push(y) } }
+                assert m.bytes() == 3 * 2 * 2 * 16 * 4
             }
             out
         }?

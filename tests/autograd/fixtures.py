@@ -24,9 +24,13 @@ def config(hidden, heads, mlp, **attention):
     })
 
 
-def run(block, x, made):
-    """The output of a layer. Attention also needs the positions, and a mask that hides the future."""
-    mask = torch.full((x.shape[1], x.shape[1]), float("-inf")).triu(1)[None, None]
+def run(block, x, made, window):
+    """The output of a layer. Attention also needs the positions, and a mask that hides the future, and with a window the distant past."""
+    steps = x.shape[1]
+    mask = torch.full((steps, steps), float("-inf")).triu(1)
+    if window:
+        mask = mask + torch.full((steps, steps), float("-inf")).tril(-window)
+    mask = mask[None, None]
     if made.layer_types[0] == "linear_attention":
         return block(x, position_embeddings=None)
     made._attn_implementation = "eager"
@@ -34,7 +38,7 @@ def run(block, x, made):
     return block(x, position_embeddings=places, attention_mask=mask)
 
 
-def layer(made):
+def layer(made, window=0):
     torch.manual_seed(1)
     block = qwen.Qwen3_5DecoderLayer(made, 0).float()
     with torch.no_grad():
@@ -42,7 +46,7 @@ def layer(made):
             p.copy_(torch.rand_like(p) + 0.2 if name.endswith("A_log") else torch.randn_like(p) * 0.4)
     x = torch.randn(2, 6, made.hidden_size, requires_grad=True)
     pull = torch.randn(2, 6, made.hidden_size)
-    y = run(block, x, made)
+    y = run(block, x, made, window)
     (y * pull).sum().backward()
     out = {"x": x, "pull": pull, "y": y, "grad.x": x.grad}
     for name, p in block.named_parameters():
@@ -80,6 +84,7 @@ if __name__ == "__main__":
     # The defaults of transformers differ from the published models here.
     rope = {"rope_type": "default", "rope_theta": 10000000, "partial_rotary_factor": 0.25}
     attention = config(16, 4, 24, layer_types=["full_attention"], num_key_value_heads=2, head_dim=16, rope_parameters=rope)
-    for name, make in {"layer": lambda: layer(config(16, 2, 24)), "attention": lambda: layer(attention), "optim": optimizers}.items():
+    makers = {"layer": lambda: layer(config(16, 2, 24)), "attention": lambda: layer(attention), "window": lambda: layer(attention, window=3), "optim": optimizers}
+    for name, make in makers.items():
         save_file({k: v.detach().contiguous().clone() for k, v in make().items()}, OUT / f"{name}.safetensors")
         print(OUT / f"{name}.safetensors")
