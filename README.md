@@ -66,7 +66,7 @@ The libraries I reach for out of habit, as far as they seemed to suit Blood.
 | [`metal_window`](pkgs/metal_window) | A macOS window for Metal with keyboard and mouse input | Written here, after [raw-window-metal](https://crates.io/crates/raw-window-metal) |
 | [`wgpu`](pkgs/wgpu) | Native WebGPU bindings, adapter selection and device limits | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/wgpu) |
 | [`wgpu_render`](pkgs/wgpu_render) | Automatic sprite atlases, 3D scenes, shadows, skinning, MSAA, HDR post-processing and image readback | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/native) |
-| [`wgpu_glfw`](pkgs/wgpu_glfw) | X11 window, input and presentation for the GPU renderer | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/native) |
+| [`wgpu_glfw`](pkgs/wgpu_glfw) | X11 and macOS window, input and presentation for the GPU renderer | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/native) |
 | [`game_app`](pkgs/game_app) | Fixed updates, interpolated drawing and action mapping in a native window | [Kagura](https://github.com/mizchi/kagura) |
 | [`scene`](pkgs/scene) | A scene stack with a local clock for each screen | Written here |
 | [`assets`](pkgs/assets) | Path cache and explicit reload for PNG, WAV and fonts | Written here |

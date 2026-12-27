@@ -24,7 +24,7 @@ case "$mode" in
         test -s "$tmp/shot.png"
         ;;
     smoke)
-        if [[ -z ${DISPLAY:-} ]]; then
+        if [[ $(uname) != Darwin && -z ${DISPLAY:-} ]]; then
             xvfb-run -a "$tmp/tidegate" "$sample" --smoke
         else
             "$tmp/tidegate" "$sample" --smoke

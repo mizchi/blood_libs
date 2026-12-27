@@ -14,3 +14,4 @@ void kw_test_tap(GLFWwindow *window) {
     scroll(window, -1, 1);
     scroll(window, 0, 2);
 }
+void kw_test_show(GLFWwindow *window) { (void)window; }

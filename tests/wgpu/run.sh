@@ -8,7 +8,7 @@ case ${1:-} in
     headless) tests=(wgpu wgpu_render blas_wgpu); packages+=(blas blas_wgpu) ;;
     compute)  tests=(blas_wgpu); packages=(wgpu blas blas_wgpu) ;;
     compute-bench) tests=(); packages=(wgpu blas blas_wgpu) ;;
-    window)   tests=(wgpu_glfw game_app); packages+=(wgpu_glfw game_app) ;;
+    window)   tests=(wgpu_glfw game_app); packages+=(wgpu_glfw game_app metal metal_window) ;;
     bench)    tests=() ;;
     demo)
         if [[ $# -gt 2 || ( $# -eq 2 && $2 != --bench ) ]]; then
@@ -34,6 +34,11 @@ for pkg in "${tests[@]}"; do
 done
 if [[ $1 == window ]]; then
     cat tests/wgpu/wgpu_glfw/input.c >> "$tmp/pkgs/wgpu_glfw/surface.c"
+    cat tests/wgpu/wgpu_glfw/input.m >> "$tmp/pkgs/metal_window/shim.m"
+    if [[ $(uname) == Darwin ]]; then
+        # Vulkan は macOS にない。
+        sed -i '' 's/backend: .Vulkan/backend: .Auto/' "$tmp/pkgs/wgpu_glfw/window_tests.blood"
+    fi
 fi
 if [[ $1 == bench || $1 == compute-bench ]]; then
     pkg=wgpu_bench
@@ -55,7 +60,7 @@ elif [[ $1 == demo ]]; then
 else
     cd "$tmp"
     for pkg in "${tests[@]}"; do
-        if [[ $1 == window && -z ${DISPLAY:-} ]]; then
+        if [[ $1 == window && $(uname) != Darwin && -z ${DISPLAY:-} ]]; then
             xvfb-run -a blood test "pkgs/$pkg" --engine native
         else
             blood test "pkgs/$pkg" --engine native
