@@ -1,0 +1,194 @@
+/// Metal のデバイス、バッファ、シェーダー。
+///
+/// GPU のオブジェクトはどれも `linear` で、ちょうど 1 回 `close` しないとコンパイルできない。
+/// 送信済みのコマンドが使っているものを先に `close` してもよい（Metal が終わるまで保持する）。
+namespace metal
+
+@derive(Eq, Show)
+pub enum Error {
+    /// Metal の使える GPU がない。
+    NoDevice
+    /// GPU のオブジェクトを作れなかった。`what` は種類。
+    Create { what: str }
+    /// シェーダーかパイプラインを作れなかった。`log` は Metal の出したエラー。
+    Compile { log: str }
+    /// GPU での実行が失敗した。
+    Execution { log: str }
+    /// バッファや画像の範囲の外、または大きさが合わない。
+    Bounds
+    /// CPU から読み書きできない置き場 (`.Private`)。
+    NotShared
+    /// 積むときに断ったコマンド。最初の 1 件を `commit` が返す。
+    Encode { call: str, reason: str }
+}
+
+@repr(transparent) pub linear struct Device { priv raw: u64 }
+@repr(transparent) pub linear struct Queue { priv raw: u64 }
+@repr(transparent) pub linear struct Buffer { priv raw: u64 }
+@repr(transparent) pub linear struct Library { priv raw: u64 }
+@repr(transparent) pub linear struct Function { priv raw: u64 }
+@repr(transparent) pub linear struct ComputePipeline { priv raw: u64 }
+
+@derive(Copy, Eq, Show)
+pub struct Size { w: u32, h: u32 = 1, d: u32 = 1 }
+
+fn Size.count(s: Size) -> u64 { s.w.to_u64() * s.h.to_u64() * s.d.to_u64() }
+
+/// `apple_family` は 9 なら `MTLGPUFamilyApple9`（M3 など）。Apple の GPU でなければ 0。
+@derive(Copy, Eq, Show)
+pub struct Info {
+    registry_id: u64
+    max_buffer_length: u64
+    recommended_working_set: u64
+    max_threadgroup_memory: u64
+    max_threads_per_threadgroup: Size
+    unified_memory: bool
+    apple_family: u32
+}
+
+fn made(raw: u64, what: str) -> u64 fails { Error } {
+    if raw == 0 { fail Error.Create { what: what.clone() } }
+    raw
+}
+
+// ---- デバイス -----------------------------------------------------------
+
+pub fn Device.system_default() -> Device needs { Gpu } fails { Error } {
+    let raw = Gpu.device()
+    if raw == 0 { fail Error.NoDevice }
+    Device { raw: raw }
+}
+
+pub fn Device.close(move d: Device) needs { Gpu } { let Device { raw } = d; Gpu.release(raw) }
+
+pub fn Device.name(d: Device) -> str needs { Gpu } {
+    let bytes = Vec.filled(256, 0u8)
+    let n = Gpu.device_name(d.raw, mut bytes)
+    if n > bytes.len() { return "" }
+    bytes.truncate(n)
+    std.text.from_utf8(bytes) ?? ""
+}
+
+pub fn Device.info(d: Device) -> Info needs { Gpu } {
+    let r = RawInfo {}
+    Gpu.device_info(d.raw, mut r)
+    Info {
+        registry_id: r.registry_id, max_buffer_length: r.max_buffer_length, recommended_working_set: r.working_set
+        max_threadgroup_memory: r.threadgroup_memory
+        max_threads_per_threadgroup: Size { w: r.threads_w.to_u32(), h: r.threads_h.to_u32(), d: r.threads_d.to_u32() }
+        unified_memory: r.unified != 0, apple_family: r.family
+    }
+}
+
+/// このデバイスで今使っているメモリ。
+pub fn Device.allocated_size(d: Device) -> u64 needs { Gpu } { Gpu.allocated(d.raw) }
+
+pub fn Device.queue(d: Device) -> Queue needs { Gpu } fails { Error } { Queue { raw: made(Gpu.queue(d.raw), "queue")? } }
+pub fn Queue.close(move q: Queue) needs { Gpu } { let Queue { raw } = q; Gpu.release(raw) }
+
+// ---- バッファ -----------------------------------------------------------
+
+/// `.Private` は GPU だけが読み書きできる。CPU とは `Blit.copy_buffer` でやりとりする。
+@derive(Copy, Eq, Show)
+pub enum Storage { Shared, Private }
+
+pub fn Device.buffer(d: Device, length: u64, storage: Storage = .Shared) -> Buffer needs { Gpu } fails { Error } {
+    if length == 0 { fail Error.Bounds }
+    Buffer { raw: made(Gpu.buffer(d.raw, length, if storage == .Private { 1 } else { 0 }), "buffer")? }
+}
+
+pub fn Device.buffer_f32(d: Device, data: [f32]) -> Buffer needs { Gpu } fails { Error } {
+    if data.len() == 0 { fail Error.Bounds }
+    let raw = made(Gpu.buffer(d.raw, data.len() * 4, 0), "buffer")?
+    Gpu.write_f32(raw, 0, 4, data)
+    Buffer { raw: raw }
+}
+
+pub fn Device.buffer_u32(d: Device, data: [u32]) -> Buffer needs { Gpu } fails { Error } {
+    if data.len() == 0 { fail Error.Bounds }
+    let raw = made(Gpu.buffer(d.raw, data.len() * 4, 0), "buffer")?
+    Gpu.write_u32(raw, 0, 4, data)
+    Buffer { raw: raw }
+}
+
+pub fn Buffer.close(move b: Buffer) needs { Gpu } { let Buffer { raw } = b; Gpu.release(raw) }
+pub fn Buffer.len(b: Buffer) -> u64 needs { Gpu } { Gpu.buffer_length(b.raw) }
+
+fn inside(offset: u64, size: u64, length: u64) -> bool { offset <= length && size <= length - offset }
+
+fn Buffer.host(b: Buffer, offset: u64, size: u64) needs { Gpu } fails { Error } {
+    if Gpu.buffer_shared(b.raw) == 0 { fail Error.NotShared }
+    if !inside(offset, size, Gpu.buffer_length(b.raw)) { fail Error.Bounds }
+}
+
+/// `offset` はバイト数。GPU が使っている間は呼ばないこと（`Pending.wait` の後に読む）。
+pub fn Buffer.write_f32(b: Buffer, offset: u64, data: [f32]) needs { Gpu } fails { Error } { b.host(offset, data.len() * 4)?; Gpu.write_f32(b.raw, offset, 4, data) }
+pub fn Buffer.write_u32(b: Buffer, offset: u64, data: [u32]) needs { Gpu } fails { Error } { b.host(offset, data.len() * 4)?; Gpu.write_u32(b.raw, offset, 4, data) }
+pub fn Buffer.write_bytes(b: Buffer, offset: u64, data: [u8]) needs { Gpu } fails { Error } { b.host(offset, data.len())?; Gpu.write_bytes(b.raw, offset, 1, data) }
+pub fn Buffer.read_f32(b: Buffer, offset: u64, mut out: [f32]) needs { Gpu } fails { Error } { b.host(offset, out.len() * 4)?; Gpu.read_f32(b.raw, offset, 4, mut out) }
+pub fn Buffer.read_u32(b: Buffer, offset: u64, mut out: [u32]) needs { Gpu } fails { Error } { b.host(offset, out.len() * 4)?; Gpu.read_u32(b.raw, offset, 4, mut out) }
+pub fn Buffer.read_bytes(b: Buffer, offset: u64, mut out: [u8]) needs { Gpu } fails { Error } { b.host(offset, out.len())?; Gpu.read_bytes(b.raw, offset, 1, mut out) }
+
+// ---- シェーダー ---------------------------------------------------------
+
+/// MSL のソースをコンパイルする。`fast_math` を切ると NaN や無限大、足す順番を守る。
+pub fn Device.library(d: Device, source: str, fast_math: bool = true) -> Library needs { Gpu } fails { Error } {
+    let raw = Gpu.library(d.raw, if fast_math { 1 } else { 0 }, source)
+    if raw == 0 { fail Error.Compile { log: last_error() } }
+    Library { raw: raw }
+}
+
+pub fn Library.close(move l: Library) needs { Gpu } { let Library { raw } = l; Gpu.release(raw) }
+
+pub fn Library.function_names(l: Library) -> Vec<str> needs { Gpu } {
+    let none: Vec<u8> = []
+    let bytes = Vec.filled(Gpu.function_names(l.raw, mut none), 0u8)
+    if bytes.len() == 0 { return [] }
+    let _ = Gpu.function_names(l.raw, mut bytes)
+    (std.text.from_utf8(bytes) ?? "").split("\n")
+}
+
+/// `[[function_constant(n)]]` に入れる値。
+@derive(Copy)
+pub enum Constant { Bool(bool), Int(i32), Uint(u32), Float(f32) }
+
+/// `constants` は番号と値の組。
+pub fn Library.function(l: Library, name: str, constants: [(u32, Constant)] = []) -> Function needs { Gpu } fails { Error } {
+    let words: Vec<u32> = []
+    for (index, value) in constants {
+        let (kind, bits) = match value {
+            .Bool(x) => (0u32, if x { 1u32 } else { 0u32 })
+            .Int(x) => (1u32, x.cast_unsigned())
+            .Uint(x) => (2u32, x)
+            .Float(x) => (3u32, x.to_bits())
+        }
+        words.push(index)
+        words.push(kind)
+        words.push(bits)
+    }
+    let raw = Gpu.function(l.raw, name, words[..])
+    if raw == 0 { fail Error.Compile { log: "$name: ${last_error()}" } }
+    Function { raw: raw }
+}
+
+pub fn Function.close(move f: Function) needs { Gpu } { let Function { raw } = f; Gpu.release(raw) }
+
+pub fn Device.compute_pipeline(d: Device, f: Function) -> ComputePipeline needs { Gpu } fails { Error } {
+    let raw = Gpu.compute_pipeline(d.raw, f.raw)
+    if raw == 0 { fail Error.Compile { log: last_error() } }
+    ComputePipeline { raw: raw }
+}
+
+/// ソースから 1 つのカーネルを作る近道。
+pub fn Device.kernel(d: Device, source: str, name: str) -> ComputePipeline needs { Gpu } fails { Error } {
+    let library = d.library(source)?
+    defer library.close()
+    let function = library.function(name)?
+    defer function.close()
+    d.compute_pipeline(function)?
+}
+
+pub fn ComputePipeline.close(move p: ComputePipeline) needs { Gpu } { let ComputePipeline { raw } = p; Gpu.release(raw) }
+/// 同時に進むスレッドの数。threadgroup の幅はこの倍数が速い。
+pub fn ComputePipeline.thread_width(p: ComputePipeline) -> u64 needs { Gpu } { Gpu.pipeline_width(p.raw) }
+pub fn ComputePipeline.max_threads(p: ComputePipeline) -> u64 needs { Gpu } { Gpu.pipeline_max(p.raw) }

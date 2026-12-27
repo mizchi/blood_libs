@@ -1,0 +1,69 @@
+/// 同じ行列の積を、WGSL の `blas_wgpu` と Apple の MPS で交互に計算する。どちらも転送と読み戻しを含む。
+namespace metal_bench
+
+const ROUNDS: u64 = 21
+
+/// 中央値を 0.01 ミリ秒までで返す。
+fn median(mut ns: Vec<u64>) -> f64 {
+    ns.sort()
+    (ns[ns.len() / 2] / 10000).to_f64() / 100.0
+}
+
+pub fn main() needs { std.sys.Stdio } fails { metal.Error, metal_mps.Error, blas_wgpu.Error, blas.Error, std.sys.IoError } {
+    provide { metal.Gpu, metal_mps.Mps, wgpu.Setup, wgpu.Frame, std.tasks.PoolTasks } {
+        let d = metal.Device.system_default()?
+        defer d.close()
+        let q = d.queue()?
+        defer q.close()
+        let g = blas_wgpu.Compute.open(wgpu.AdapterOptions {})?
+        defer g.close()
+        std.sys.Stdio.write_out("${d.name()}, wgpu on ${g.info.backend}\nSGEMM in ms, median of $ROUNDS\nn  blas_wgpu  metal_mps  metal_mps-gpu-only\n")?
+        for n in [128u64, 257, 512, 1024, 2048] {
+            let a = Vec.filled(n * n, 0.0f32)
+            let b = a.clone()
+            for i in 0..a.len() {
+                a[i] = (i % 13).to_f32() - 6.0
+                b[i] = (i % 7).to_f32() - 3.0
+            }
+            let s = blas.Layout.row_major(n, n)
+            let l = metal_mps.Layout.dense(n, n)
+            let c = Vec.filled(n * n, 0.0f32)
+            let expected = c.clone()
+            blas.sgemm_parallel(1.0, s.bind(a[..]), s.bind(b[..]), 0.0, mut expected.view_of_mut(), s, 0)?
+            let ga = d.buffer(n * n * 4)?
+            defer ga.close()
+            let gb = d.buffer(n * n * 4)?
+            defer gb.close()
+            let gc = d.buffer(n * n * 4)?
+            defer gc.close()
+            let mm = metal_mps.MatMul.new(d, n, n, n)?
+            defer mm.close()
+            let wgsl: Vec<u64> = []
+            let mps: Vec<u64> = []
+            let alone: Vec<u64> = []
+            for round in 0..ROUNDS + 2 {
+                for i in 0..c.len() { c[i] = std.f32.NAN }
+                let t0 = std.perf.now_ns()
+                g.sgemm(1.0, s.bind(a[..]), s.bind(b[..]), 0.0, mut c.view_of_mut(), s)?
+                let t1 = std.perf.now_ns()
+                assert c == expected
+                for i in 0..c.len() { c[i] = std.f32.NAN }
+                let t2 = std.perf.now_ns()
+                ga.write_f32(0, a[..])?
+                gb.write_f32(0, b[..])?
+                let commands = q.commands()?
+                mm.encode(mut commands, ga, l, gb, l, gc, l)
+                let gpu = commands.run()?
+                gc.read_f32(0, mut c)?
+                let t3 = std.perf.now_ns()
+                assert c == expected
+                if round >= 2 {
+                    wgsl.push(t1 - t0)
+                    mps.push(t3 - t2)
+                    alone.push((gpu * 1e9).to_u64())
+                }
+            }
+            std.sys.Stdio.write_out("$n  ${median(mut wgsl)}  ${median(mut mps)}  ${median(mut alone)}\n")?
+        }
+    }
+}

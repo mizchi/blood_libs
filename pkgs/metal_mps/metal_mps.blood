@@ -1,0 +1,80 @@
+/// Apple が GPU の世代ごとに調整した既製のカーネル (MetalPerformanceShaders)。
+namespace metal_mps
+
+pub extern service Mps {
+    priv fn supported(d: metal.Device) -> u32 = "bmps_supported"
+    priv fn release(h: u64) = "bmps_release"
+    priv fn matmul(d: metal.Device, ta: u32, tb: u32, m: u64, n: u64, k: u64, alpha: f64, beta: f64) -> u64 = "bmps_matmul"
+    priv fn matmul_encode(h: u64, c: u64, a: metal.Buffer, la: Layout, b: metal.Buffer, lb: Layout, out: metal.Buffer, lc: Layout) = "bmps_matmul_encode"
+    priv fn blur(d: metal.Device, sigma: f32) -> u64 = "bmps_blur"
+    priv fn resize(d: metal.Device, lanczos: u32) -> u64 = "bmps_resize"
+    priv fn image_encode(h: u64, c: u64, src: metal.Texture, dst: metal.Texture) = "bmps_image_encode"
+}
+
+@derive(Eq, Show)
+pub enum Error {
+    /// この GPU では MPS が動かない。
+    Unsupported
+    /// 大きさが 0 か、ぼかしの幅が正でない。
+    Argument
+}
+
+/// バッファの中の f32 の行列。行が続きに並び、行の先頭どうしは `stride` 個離れる。`offset` も要素の数。
+@repr(C) @derive(Copy, Eq, Show)
+pub struct Layout { rows: u64, cols: u64, stride: u64, offset: u64 = 0 }
+
+/// 隙間のない行列。
+pub fn Layout.dense(rows: u64, cols: u64) -> Layout { Layout { rows: rows, cols: cols, stride: cols } }
+
+fn Layout.fits(l: Layout, rows: u64, cols: u64, b: metal.Buffer) -> bool needs { metal.Gpu } {
+    let have = b.len() / 4
+    if l.rows != rows || l.cols != cols || l.stride < cols || l.offset > have || have - l.offset < cols { return false }
+    // 掛け算があふれないよう、割り算で比べる。
+    rows - 1 <= (have - l.offset - cols) / l.stride
+}
+
+/// C ← alpha·op(A)·op(B) + beta·C。形ごとに作り、何度でも使う。
+pub linear struct MatMul { priv raw: u64, priv m: u64, priv n: u64, priv k: u64, priv ta: bool, priv tb: bool }
+
+/// C は `m`×`n`、A と B で共通の辺は `k`。`transpose_a` なら A を `k`×`m` で渡す。
+pub fn MatMul.new(d: metal.Device, m: u64, n: u64, k: u64, transpose_a: bool = false, transpose_b: bool = false, alpha: f64 = 1.0, beta: f64 = 0.0)
+    -> MatMul needs { Mps } fails { Error } {
+    if m == 0 || n == 0 || k == 0 { fail Error.Argument }
+    if Mps.supported(d) == 0 { fail Error.Unsupported }
+    let raw = Mps.matmul(d, if transpose_a { 1 } else { 0 }, if transpose_b { 1 } else { 0 }, m, n, k, alpha, beta)
+    if raw == 0 { fail Error.Unsupported }
+    MatMul { raw: raw, m: m, n: n, k: k, ta: transpose_a, tb: transpose_b }
+}
+
+pub fn MatMul.close(move p: MatMul) needs { Mps } { let MatMul { raw, .. } = p; Mps.release(raw) }
+
+/// 大きさが合わないか、バッファに収まらなければ、`c.commit` が誤りを返す。
+pub fn MatMul.encode(p: MatMul, mut c: metal.Commands, a: metal.Buffer, la: Layout, b: metal.Buffer, lb: Layout, out: metal.Buffer, lc: Layout) needs { Mps, metal.Gpu } {
+    let fits_a = la.fits(if p.ta { p.k } else { p.m }, if p.ta { p.m } else { p.k }, a)
+    let fits_b = lb.fits(if p.tb { p.n } else { p.k }, if p.tb { p.k } else { p.n }, b)
+    if !(fits_a && fits_b && lc.fits(p.m, p.n, out)) { c.refuse("MatMul.encode", "a matrix has the wrong shape or does not fit its buffer"); return }
+    Mps.matmul_encode(p.raw, c.as_raw(), a, la, b, lb, out, lc)
+}
+
+/// 画像を 1 枚読んで別の 1 枚に書くカーネル。画像の外は端の色とみなす。
+@repr(transparent) pub linear struct ImageFilter { priv raw: u64 }
+
+pub fn ImageFilter.gaussian_blur(d: metal.Device, sigma: f32) -> ImageFilter needs { Mps } fails { Error } {
+    if !(sigma > 0.0) { fail Error.Argument }
+    if Mps.supported(d) == 0 { fail Error.Unsupported }
+    ImageFilter { raw: Mps.blur(d, sigma) }
+}
+
+/// 読む画像の全体を、書く画像の大きさに合わせる。
+pub fn ImageFilter.resize(d: metal.Device, lanczos: bool = true) -> ImageFilter needs { Mps } fails { Error } {
+    if Mps.supported(d) == 0 { fail Error.Unsupported }
+    ImageFilter { raw: Mps.resize(d, if lanczos { 1 } else { 0 }) }
+}
+
+pub fn ImageFilter.close(move f: ImageFilter) needs { Mps } { let ImageFilter { raw } = f; Mps.release(raw) }
+
+/// `dst` は `write: true` で作った、`src` とは別の画像。
+pub fn ImageFilter.encode(f: ImageFilter, mut c: metal.Commands, src: metal.Texture, dst: metal.Texture) needs { Mps, metal.Gpu } {
+    if !dst.writable() { c.refuse("ImageFilter.encode", "the destination was not created with write: true"); return }
+    Mps.image_encode(f.raw, c.as_raw(), src, dst)
+}

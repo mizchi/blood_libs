@@ -1,0 +1,172 @@
+/// コマンドを積んで送る。
+///
+/// `Commands` からエンコーダーを開くと `Commands` は使えなくなり、`end` で戻ってくる。閉じ忘れ、
+/// 二重に開くこと、送った後に積むことは、Metal では実行時の異常終了だが、ここではコンパイルできない。
+///
+/// 範囲の外などの誤りは、積むときには最初の 1 件を覚えるだけにして、`commit` が返す。
+/// 誤りが 1 つでもあれば GPU には何も送らない。
+namespace metal
+
+pub linear struct Commands { priv raw: u64, priv bad: Option<Error> }
+/// 送ったもの。`wait` で終わりを待つ。
+@repr(transparent) pub linear struct Pending { priv raw: u64 }
+pub linear struct Compute { priv raw: u64, priv commands: u64, priv bad: Option<Error> }
+pub linear struct Blit { priv raw: u64, priv commands: u64, priv bad: Option<Error> }
+/// CPU と GPU のどちらからも進められる番号。
+@repr(transparent) pub linear struct Event { priv raw: u64 }
+
+const RANGE: str = "out of range"
+
+/// `ok` でなければ、まだ誤りがないときだけ覚える。
+fn note(mut bad: Option<Error>, ok: bool, call: str, reason: str) -> bool {
+    if !ok && bad.is_none() { bad = .Some(Error.Encode { call: call.clone(), reason: reason.clone() }) }
+    ok
+}
+
+pub fn Queue.commands(q: Queue) -> Commands needs { Gpu } fails { Error } { Commands { raw: made(Gpu.commands(q.raw), "command buffer")?, bad: .None } }
+
+/// 送らずに捨てる。
+pub fn Commands.discard(move c: Commands) needs { Gpu } { let Commands { raw, .. } = c; Gpu.release(raw) }
+
+/// `id<MTLCommandBuffer>`。ほかのフレームワークのカーネルを積むパッケージのためのもの。
+pub fn Commands.as_raw(c: Commands) -> u64 { c.raw }
+/// `as_raw` で積む側が見つけた誤りを、`commit` で返すように覚えさせる。
+pub fn Commands.refuse(mut c: Commands, call: str, reason: str) { let _ = note(mut c.bad, false, call, reason) }
+
+pub fn Commands.commit(move c: Commands) -> Pending needs { Gpu } fails { Error } {
+    let Commands { raw, bad } = c
+    if bad is .Some(e) {
+        Gpu.release(raw)
+        fail e.clone()
+    }
+    Gpu.commit(raw)
+    Pending { raw: raw }
+}
+
+/// 終わるのを待ち、GPU が実行していた秒数を返す。
+pub fn Pending.wait(move p: Pending) -> f64 needs { Gpu } fails { Error } {
+    let Pending { raw } = p
+    defer Gpu.release(raw)
+    let times = [0.0f64, 0.0]
+    if Gpu.wait(raw, mut times) == 0 { fail Error.Execution { log: last_error() } }
+    times[1] - times[0]
+}
+
+/// 終わりを待たない。`Event` で待つときに使う。
+pub fn Pending.detach(move p: Pending) needs { Gpu } { let Pending { raw } = p; Gpu.release(raw) }
+
+pub fn Commands.run(move c: Commands) -> f64 needs { Gpu } fails { Error } { c.commit()?.wait()? }
+
+// ---- 計算 ---------------------------------------------------------------
+
+/// `concurrent` なら `dispatch` どうしが重なって動く。順番が要るところに `barrier` を置く。
+pub fn Commands.compute(move c: Commands, concurrent: bool = false) -> Compute needs { Gpu } {
+    let Commands { raw, bad } = c
+    Compute { raw: Gpu.compute(raw, if concurrent { 1 } else { 0 }), commands: raw, bad: bad }
+}
+
+pub fn Compute.end(move e: Compute) -> Commands needs { Gpu } {
+    let Compute { raw, commands, bad } = e
+    Gpu.end(raw)
+    Gpu.release(raw)
+    Commands { raw: commands, bad: bad }
+}
+
+pub fn Compute.buffer(mut e: Compute, index: u32, b: Buffer, offset: u64 = 0) needs { Gpu } {
+    if note(mut e.bad, index < 31 && offset < Gpu.buffer_length(b.raw), "Compute.buffer", RANGE) { Gpu.compute_buffer(e.raw, b.raw, offset, index) }
+}
+
+fn small(index: u32, size: u64) -> bool { index < 31 && size > 0 && size <= 4096 }
+
+/// 4096 バイトまでの小さな値を、バッファを作らずに渡す。
+pub fn Compute.f32s(mut e: Compute, index: u32, data: [f32]) needs { Gpu } { if note(mut e.bad, small(index, data.len() * 4), "Compute.f32s", RANGE) { Gpu.compute_f32(e.raw, index, 4, data) } }
+pub fn Compute.u32s(mut e: Compute, index: u32, data: [u32]) needs { Gpu } { if note(mut e.bad, small(index, data.len() * 4), "Compute.u32s", RANGE) { Gpu.compute_u32(e.raw, index, 4, data) } }
+pub fn Compute.bytes(mut e: Compute, index: u32, data: [u8]) needs { Gpu } { if note(mut e.bad, small(index, data.len()), "Compute.bytes", RANGE) { Gpu.compute_bytes(e.raw, index, 1, data) } }
+
+pub fn Compute.texture(mut e: Compute, index: u32, t: Texture) needs { Gpu } { if note(mut e.bad, index < 128, "Compute.texture", RANGE) { Gpu.compute_texture(e.raw, t.raw, index) } }
+pub fn Compute.sampler(mut e: Compute, index: u32, s: Sampler) needs { Gpu } { if note(mut e.bad, index < 16, "Compute.sampler", RANGE) { Gpu.compute_sampler(e.raw, s.raw, index) } }
+
+/// `threadgroup` の引数に使うメモリ。大きさは 16 の倍数。
+pub fn Compute.threadgroup_memory(mut e: Compute, index: u32, length: u64) needs { Gpu } {
+    if note(mut e.bad, index < 31 && length > 0 && length % 16 == 0, "Compute.threadgroup_memory", RANGE) { Gpu.compute_local(e.raw, length, index) }
+}
+
+pub fn Compute.barrier(e: Compute) needs { Gpu } { Gpu.compute_barrier(e.raw) }
+
+fn Compute.fits(mut e: Compute, p: ComputePipeline, group: Size, call: str) -> bool needs { Gpu } {
+    note(mut e.bad, group.count() > 0 && group.count() <= Gpu.pipeline_max(p.raw), call, "threadgroup is empty or larger than the pipeline allows")
+}
+
+/// `threads` 個のスレッドで動かす。`group` で割り切れなくてもよい。
+pub fn Compute.dispatch(mut e: Compute, p: ComputePipeline, threads: Size, group: Size) needs { Gpu } {
+    if e.fits(p, group, "Compute.dispatch") && threads.count() > 0 { Gpu.dispatch(e.raw, p.raw, 0, threads.w, threads.h, threads.d, group.w, group.h, group.d) }
+}
+
+/// `group` の大きさの組を `groups` 個動かす。
+pub fn Compute.dispatch_groups(mut e: Compute, p: ComputePipeline, groups: Size, group: Size) needs { Gpu } {
+    if e.fits(p, group, "Compute.dispatch_groups") && groups.count() > 0 { Gpu.dispatch(e.raw, p.raw, 1, groups.w, groups.h, groups.d, group.w, group.h, group.d) }
+}
+
+/// 組の数を `b` の `offset` から u32 3 つで読む。
+pub fn Compute.dispatch_indirect(mut e: Compute, p: ComputePipeline, b: Buffer, offset: u64, group: Size) needs { Gpu } {
+    let ok = note(mut e.bad, inside(offset, 12, Gpu.buffer_length(b.raw)) && offset % 4 == 0, "Compute.dispatch_indirect", RANGE)
+    if ok && e.fits(p, group, "Compute.dispatch_indirect") { Gpu.dispatch_indirect(e.raw, p.raw, b.raw, offset, group.w, group.h, group.d) }
+}
+
+// ---- 写し ---------------------------------------------------------------
+
+pub fn Commands.blit(move c: Commands) -> Blit needs { Gpu } {
+    let Commands { raw, bad } = c
+    Blit { raw: Gpu.blit(raw), commands: raw, bad: bad }
+}
+
+pub fn Blit.end(move e: Blit) -> Commands needs { Gpu } {
+    let Blit { raw, commands, bad } = e
+    Gpu.end(raw)
+    Gpu.release(raw)
+    Commands { raw: commands, bad: bad }
+}
+
+/// 位置と大きさは 4 の倍数（macOS の決まり）。
+pub fn Blit.copy_buffer(mut e: Blit, src: Buffer, from: u64, dst: Buffer, to: u64, size: u64) needs { Gpu } {
+    let ok = inside(from, size, Gpu.buffer_length(src.raw)) && inside(to, size, Gpu.buffer_length(dst.raw)) && (from | to | size) % 4 == 0
+    if note(mut e.bad, ok, "Blit.copy_buffer", RANGE) && size > 0 { Gpu.blit_copy(e.raw, src.raw, from, dst.raw, to, size) }
+}
+
+pub fn Blit.fill(mut e: Blit, b: Buffer, offset: u64, size: u64, value: u8) needs { Gpu } {
+    let ok = inside(offset, size, Gpu.buffer_length(b.raw)) && (offset | size) % 4 == 0
+    if note(mut e.bad, ok, "Blit.fill", RANGE) && size > 0 { Gpu.blit_fill(e.raw, b.raw, offset, size, value.to_u32()) }
+}
+
+/// `row` はバッファの中の、行の先頭どうしの距離（バイト数）。
+pub fn Blit.texture_to_buffer(mut e: Blit, t: Texture, b: Buffer, offset: u64, row: u64, level: u32 = 0) needs { Gpu } {
+    if note(mut e.bad, t.placed(b, offset, row, level), "Blit.texture_to_buffer", RANGE) {
+        let (w, h) = t.desc().at(level)
+        Gpu.blit_texture(e.raw, t.raw, b.raw, offset, row, level, w, h, 1)
+    }
+}
+
+pub fn Blit.buffer_to_texture(mut e: Blit, b: Buffer, offset: u64, row: u64, t: Texture, level: u32 = 0) needs { Gpu } {
+    if note(mut e.bad, t.placed(b, offset, row, level), "Blit.buffer_to_texture", RANGE) {
+        let (w, h) = t.desc().at(level)
+        Gpu.blit_texture(e.raw, t.raw, b.raw, offset, row, level, w, h, 0)
+    }
+}
+
+/// 1 段目から残りの段を作る。
+pub fn Blit.mipmaps(mut e: Blit, t: Texture) needs { Gpu } {
+    let d = t.desc()
+    let ok = d.mipmaps > 1 && d.format != Format.code(.R32Uint) && d.format != Format.code(.Depth32)
+    if note(mut e.bad, ok, "Blit.mipmaps", "the texture has one level or a format that cannot be averaged") { Gpu.blit_mipmaps(e.raw, t.raw) }
+}
+
+// ---- 同期 ---------------------------------------------------------------
+
+pub fn Device.event(d: Device) -> Event needs { Gpu } fails { Error } { Event { raw: made(Gpu.event(d.raw), "event")? } }
+pub fn Event.close(move e: Event) needs { Gpu } { let Event { raw } = e; Gpu.release(raw) }
+pub fn Event.value(e: Event) -> u64 needs { Gpu } { Gpu.event_value(e.raw) }
+pub fn Event.set(e: Event, value: u64) needs { Gpu } { Gpu.event_set(e.raw, value) }
+/// ここまでのコマンドが終わったら `value` にする。
+pub fn Commands.signal(c: Commands, e: Event, value: u64) needs { Gpu } { Gpu.event_encode(c.raw, e.raw, value, 1) }
+/// `value` 以上になるまで、ここから先のコマンドを始めない。
+pub fn Commands.wait_for(c: Commands, e: Event, value: u64) needs { Gpu } { Gpu.event_encode(c.raw, e.raw, value, 0) }
