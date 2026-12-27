@@ -31,9 +31,17 @@ async function asset(path) {
 }
 
 async function play() {
-  const [binary, glb, surface] = await Promise.all([
-    asset('./game.wasm'), asset('./tidegate.glb'), openSurface($('world'), fail)
-  ])
+  const preview = new URLSearchParams(location.search).has('playtest')
+  const wasm = asset('./game.wasm')
+  const level = preview ? import('./playtest.js').then(async m => m.stage(await wasm)) : asset('./tidegate.glb')
+  if (preview) {
+    const back = document.createElement('a')
+    back.className = 'glass studio-link'
+    back.href = './studio.html'
+    back.textContent = tr('← Studio','← 編集に戻る')
+    document.querySelector('nav').prepend(back)
+  }
+  const [binary, glb, surface] = await Promise.all([wasm, level, openSurface($('world'), fail)])
   const {frame,draw} = await openGame(binary,glb,surface.gpu)
   if (failed) return
   const layout = new Map([
@@ -173,8 +181,9 @@ function fail(error) {
   $('veil').hidden = false
   $('message').textContent = tr('Unable to start', '起動できませんでした')
   $('detail').textContent = tr('Use a WebGPU-enabled browser and check your connection.', 'WebGPU 対応ブラウザと通信環境をご確認ください。')
-  $('resume').textContent = tr('Try again','再読み込み')
-  $('resume').onclick = () => location.reload()
+  const studio = document.querySelector('.studio-link')
+  $('resume').textContent = studio ? studio.textContent : tr('Try again','再読み込み')
+  $('resume').onclick = () => studio ? location.assign(studio.href) : location.reload()
   $('resume').hidden = false
 }
 play().catch(fail)

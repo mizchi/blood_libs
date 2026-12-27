@@ -6,4 +6,4 @@ Build `World.new(move boxes)` from aligned boxes with positive half extents or o
 - `world.sweep(center, half, delta, mask, ignore)` casts an axis-aligned box. The optional ignored ID is useful for moving platforms. The returned fraction is in [0, 1]. A positive depth indicates initial penetration.
 - `world.overlaps(center, half, mask, mut ids)` replaces the result vector with sorted collider IDs.
 
-Queries match when the bitwise intersection of layer and mask is nonzero. A bounding volume hierarchy filters candidates before the continuous separating axis test. See [tests](collision_tests.blood).
+Queries match when the bitwise intersection of layer and mask is nonzero. Each branch in the bounding volume hierarchy combines the layers of its descendants, so a query can skip disjoint layers and bounds. The continuous separating axis test checks three axes for a world-aligned basis and up to fifteen for an oriented box. See [tests](collision_tests.blood).

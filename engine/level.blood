@@ -15,7 +15,7 @@ struct Level {
     objects: Vec<Object>
     total: u64
     stones: Vec<(u64, geom3d.Mat4)>
-    foam: Vec<(u64, geom3d.Mat4)>
+    foam: Vec<(u64, geom3d.Vec3)>
 }
 
 @derive(Show)
@@ -33,10 +33,10 @@ fn Level.load(m: gltf.Model) -> Level fails { Invalid, prefab.Error, gltf.Error 
     let objects: Vec<Object> = []
     let boxes: Vec<collision3d.Box> = []
     let stones: Vec<(u64, geom3d.Mat4)> = []
-    let foam: Vec<(u64, geom3d.Mat4)> = []
+    let foam: Vec<(u64, geom3d.Vec3)> = []
     for i in 0..instance.nodes.len() {
         let n = instance.nodes[i]
-        if n.name.starts_with("Foam") { foam.push((i, instance.world[i])) }
+        if n.name.starts_with("Foam") { foam.push((i, geom3d.narrow(instance.world[i].c3))) }
         let .Some(tag) = n.properties.get_view("kagura_kind") else { continue }
         let .Str { value } = tag else { fail Invalid { reason: "Expected a string on ${n.name}" } }
         let world = instance.world[i]
@@ -74,6 +74,7 @@ struct Game {
     collected: u64 = 0
     won: bool = false
     time: f64 = 0.0
+    pose_dirty: bool = true
     phase: f64 = 0.0
     facing: f64 = 0.0
     ids: Vec<u32> = []
@@ -104,7 +105,7 @@ fn Game.reset(mut g: Game) {
     g.last = g.level.spawn
     g.player = character3d.Motor.new(g.last)
     g.time = 0.0
-    g.animate_level()
+    g.pose_dirty = true
     g.phase = 0.0
     g.facing = 0.0
     g.areas = trigger.Tracker.new()
@@ -141,7 +142,7 @@ fn Game.step(mut g: Game, input: game_app.Input) -> bool {
     let pos = g.player.center
     if pos.y < g.level.spawn.y - 7.0 { g.reset(); return true }
     g.time += 1.0 / 60.0
-    g.animate_level()
+    g.pose_dirty = true
     g.phase += pos.sub(g.last).length() * 3.0
     g.areas.update(g.level.world, pos, config().half, SENSE)
     for k in 0..g.areas.events.len() {

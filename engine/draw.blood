@@ -5,6 +5,7 @@ const HEIGHT: u32 = 540
 
 fn Game.upload(mut g: Game, mut r: wgpu_render.Renderer, mut gpu: wgpu_render.Scenery, mut stage: scene3d.Stage)
     needs { wgpu.Setup, wgpu.Frame } fails { wgpu_render.NoGpu, gltf.Error } {
+    g.animate_level()
     g.ids = gltf_render.upload(g.model, mut r, mut gpu, mut stage)?
     g.cube = gpu.add(r, mut stage, scene3d.mesh.cube(1.0), 0)?
     g.ball = gpu.add(r, mut stage, scene3d.mesh.sphere(0.5, 12, 8), 0)?
@@ -21,9 +22,11 @@ fn Game.upload(mut g: Game, mut r: wgpu_render.Renderer, mut gpu: wgpu_render.Sc
 // Decorations move relative to the imported world pose. The collision boxes
 // and the trigger volumes stay in the fixed rest pose used by the level.
 fn Game.animate_level(mut g: Game) {
-    let drift = v((g.time * 0.52).sin() * 0.65, 0.0, 0.0).wide(0.0)
+    if !g.pose_dirty { return }
+    g.pose_dirty = false
+    let drift = v((g.time * 0.52).sin() * 0.65, 0.0, 0.0)
     for (id, base) in g.level.foam {
-        g.model.set_world(id, geom3d.Mat4 { c3: base.c3 + drift, ..base })
+        g.model.set_world_position(id, base.add(drift))
     }
     for i in 0..g.level.stones.len() {
         let (id, base) = g.level.stones[i]
@@ -106,7 +109,13 @@ fn Game.scene(g: Game, mut stage: scene3d.Stage, alpha: f64, aspect: f64) fails 
 }
 
 impl game_app.Game3d for Game {
-    fn update(mut g: Game, input: game_app.Input) -> bool { g.step(input) }
+    fn update(mut g: Game, input: game_app.Input) -> bool {
+        let running = g.step(input)
+        // Live native play draws through a shared borrow. Offline replays
+        // can defer all pose writes until upload, just like the Wasm host.
+        if !g.ids.is_empty() { g.animate_level() }
+        running
+    }
 
     fn draw(g: Game, mut stage: scene3d.Stage, mut hud: raster2d.Canvas, alpha: f32) fails { wgpu_render.NoGpu } {
         g.scene(mut stage, alpha.to_f64(), WIDTH.to_f64() / HEIGHT.to_f64())?

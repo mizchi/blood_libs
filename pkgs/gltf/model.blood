@@ -180,10 +180,17 @@ pub fn Model.set_world(mut m: Model, index: u64, pose: geom3d.Mat4) {
     m.world[m.nodes[index].node] = pose
 }
 
+/// Like set_world, but leave the existing basis (rotation and scale) intact.
+pub fn Model.set_world_position(mut m: Model, index: u64, position: geom3d.Vec3) {
+    m.world[m.nodes[index].node].c3 = position.wide(1.0)
+}
+
 /// Register each part once with Scenery.add, then pass those IDs in the same order.
 pub fn Model.place(m: Model, mut stage: scene3d.Stage, ids: [u32], root: geom3d.Mat4) fails { Error } {
     if ids.len() != m.parts.len() { fail .Bounds }
     for id in ids { if id.to_u64() >= stage.buckets.len() { fail .Bounds } }
+    // The common case places the entire level at its authored origin.
+    let at_origin = root.to_array() == geom3d.Mat4.identity().to_array()
     for item in m.nodes {
         if !item.visible || item.first == item.end { continue }
         let world = m.world[item.node]
@@ -194,7 +201,7 @@ pub fn Model.place(m: Model, mut stage: scene3d.Stage, ids: [u32], root: geom3d.
                 stage.joints.push(inverse.multiply(m.world[bone.node]).multiply(bone.inverse).rows())
             }
         }
-        let transform = root.multiply(world)
+        let transform = if at_origin { world } else { root.multiply(world) }
         for j in item.first..item.end {
             stage.put_posed(ids[j], transform, m.parts[j].color, m.parts[j].material, at)
         }

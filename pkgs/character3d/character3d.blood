@@ -70,9 +70,11 @@ pub fn Motor.move_and_slide(mut m: Motor, world: collision3d.World, cfg: Config,
 pub fn Motor.tick(mut m: Motor, world: collision3d.World, cfg: Config, direction: geom3d.Vec3, jump: bool, dt: f64) {
     if dt <= 0.0 { return }
     if m.floor is .Some(id) && world.get(id) is .Some(box) && (box.layer & cfg.mask) != 0 {
-        let carry = box.center.sub(m.support)
-        if world.sweep(m.center, cfg.half, carry, cfg.mask, .Some(id)) is .Some(hit) { carry = carry.scale(hit.fraction) }
-        m.center = m.center.add(carry)
+        if box.center != m.support {
+            let carry = box.center.sub(m.support)
+            if world.sweep(m.center, cfg.half, carry, cfg.mask, .Some(id)) is .Some(hit) { carry = carry.scale(hit.fraction) }
+            m.center = m.center.add(carry)
+        }
     } else { m.floor = .None }
     let grounded = m.floor.is_some()
     let v = geom3d.Vec3.new(direction.x, 0.0, direction.z)

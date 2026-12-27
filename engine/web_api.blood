@@ -66,6 +66,8 @@ pub fn tide_draw(session: u64, view: wgpu.TextureView, format: u32, width: u32, 
     let claim = std.hot.try_box_lease<Session>(session, SESSION_KEY)
     let .Claimed((lease, s)) = move claim else { return 0 }
     if s.graphics.is_none() { s.graphics = try Graphics.new(mut s.game, samples) }
+    // Coalesce fixed updates, including reset, before rendering this frame.
+    s.game.animate_level()
     let count = 0u32
     if s.graphics.take() is .Some(g) {
         let result: Option<u32> = try g.draw(s.game, view, format, width, height, alpha)

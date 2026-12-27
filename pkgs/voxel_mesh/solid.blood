@@ -1,0 +1,42 @@
+namespace voxel_mesh
+
+/// A nonempty cuboid in cell coordinates, suitable for a static collider.
+@derive(Copy, Eq, Show)
+pub struct Solid { x: u8, y: u8, z: u8, width: u8, height: u8, depth: u8 }
+
+fn filled(cells: [u8], start: u64, stride: u64, w: u64, h: u64) -> bool {
+    for row in 0..h {
+        for col in 0..w { if cells[start + row * stride + col] == 0 { return false } }
+    }
+    true
+}
+
+/// Cover exactly the occupied cells with disjoint boxes. Grow X, Y then Z.
+/// Material boundaries don't split a solid. Air pockets remain empty.
+pub fn solids(cells: [u8], size: [u64; 3], mut out: Vec<Solid>) -> bool {
+    out.clear()
+    if !valid(cells, size) { return false }
+    let stride = size[0]
+    let plane = stride * size[1]
+    let left = cells.to_vec()
+    for z in 0..size[2] {
+        for y in 0..size[1] {
+            for x in 0..stride {
+                let start = x + y * stride + z * plane
+                if left[start] == 0 { continue }
+                let (w, h, d) = (1u64, 1u64, 1u64)
+                while x+w < stride && left[start+w] != 0 { w += 1 }
+                while y+h < size[1] && filled(left[..], start+h*stride, stride, w, 1) { h += 1 }
+                while z+d < size[2] && filled(left[..], start+d*plane, stride, w, h) { d += 1 }
+                for k in 0..d {
+                    for j in 0..h {
+                        for i in 0..w { left[start + k*plane + j*stride + i] = 0 }
+                    }
+                }
+                out.push(Solid { x: x.to_u8(), y: y.to_u8(), z: z.to_u8(),
+                    width: w.to_u8(), height: h.to_u8(), depth: d.to_u8() })
+            }
+        }
+    }
+    true
+}

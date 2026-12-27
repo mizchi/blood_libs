@@ -1,0 +1,83 @@
+namespace voxel_mesh
+
+/// A face on the grid plane perpendicular to axis (X=0, Y=1, Z=2).
+/// U and V follow cyclically, e.g. the positive Y face uses Z then X.
+/// Wind the corners in reverse order for a negative normal.
+@derive(Copy, Eq, Show)
+pub struct Quad {
+    axis: u8, positive: bool, plane: u8, u: u8, v: u8
+    width: u8, height: u8, material: u8
+}
+
+// Consume maximal same-color runs, extending each run over matching rows.
+fn rectangles(mut mask: [u8], w: u64, h: u64, axis: u64, plane: u64, positive: bool, mut out: Vec<Quad>) {
+    for y in 0..h {
+        let x = 0u64
+        while x < w {
+            let i = x + y * w
+            let color = mask[i]
+            if color == 0 { x += 1; continue }
+            let width = 1u64
+            while x + width < w && mask[i + width] == color { width += 1 }
+            let height = 1u64
+            while y + height < h {
+                let j = i + height * w
+                let k = 0u64
+                while k < width && mask[j + k] == color { k += 1 }
+                if k < width { break }
+                height += 1
+            }
+            for row in 0..height {
+                for col in 0..width { mask[i + row * w + col] = 0 }
+            }
+            out.push(Quad { axis: axis.to_u8(), positive: positive, plane: plane.to_u8(),
+                u: x.to_u8(), v: y.to_u8(), width: width.to_u8(), height: height.to_u8(), material: color })
+            x += width
+        }
+    }
+}
+
+fn valid(cells: [u8], size: [u64; 3]) -> bool {
+    for n in size { if n == 0 || n > 255 { return false } }
+    cells.len() == size[0] * size[1] * size[2]
+}
+
+/// Mesh an X-fastest dense grid. Zero means air. Other cells are opaque.
+/// Reuse the output allocation. Reject missing cells and dimensions outside 1..255.
+pub fn build(cells: [u8], size: [u64; 3], mut out: Vec<Quad>) -> bool {
+    out.clear()
+    if !valid(cells, size) { return false }
+    let step = [1u64, size[0], size[0] * size[1]]
+    for axis in 0..3u64 {
+        let u = (axis + 1) % 3
+        let v = (axis + 2) % 3
+        let w = size[u]
+        let h = size[v]
+        let mask = Vec.filled(w * h, 0u8)
+        for slice in 0..size[axis] {
+            for positive in [false, true] {
+                let edge = if positive { slice + 1 == size[axis] } else { slice == 0 }
+                let any = false
+                for y in 0..h {
+                    let base = slice * step[axis] + y * step[v]
+                    for x in 0..w {
+                        let i = base + x * step[u]
+                        if cells[i] == 0 { continue }
+                        if !edge {
+                            let j = if positive { i + step[axis] } else { i - step[axis] }
+                            if cells[j] != 0 { continue }
+                        }
+                        mask[x + y * w] = cells[i]
+                        any = true
+                    }
+                }
+                // rectangles clears all consumed cells, even for an irregular mask.
+                if any {
+                    let plane = if positive { slice + 1 } else { slice }
+                    rectangles(mut mask[..], w, h, axis, plane, positive, mut out)
+                }
+            }
+        }
+    }
+    true
+}

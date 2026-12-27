@@ -56,7 +56,10 @@ fn Box.contact(b: Box, id: u64, center: geom3d.Vec3, half: geom3d.Vec3, delta: g
     let depth = std.f64.INFINITY
     let normal = geom3d.Vec3.zero()
     let push = normal
-    for i in 0..15u64 {
+    // For an exact world basis every remaining axis is zero or a signed
+    // duplicate. Keep the original order for equal entry times and depths.
+    let count = if b.axes == axes { 3u64 } else { 15u64 }
+    for i in 0..count {
         let axis = if i < 3 { axes[i] } else if i < 6 { b.axes[i-3] } else { axes[(i-6)/3].cross(b.axes[i%3]) }
         if axis.length_squared() < 1e-20 { continue }
         let n = if i < 6 { axis } else { axis.normalize() }

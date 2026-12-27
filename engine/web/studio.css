@@ -1,0 +1,110 @@
+* { box-sizing:border-box }
+:root { color:#243044; background:#eef1f6; font:14px/1.4 system-ui,sans-serif; --rule:#dce2ea; --teal:#106c64 }
+body { margin:0; height:100dvh; display:flex; flex-direction:column; overflow:hidden }
+button, summary, input { font:inherit; color:inherit; cursor:pointer; border:0; background:none; padding:0 }
+button, summary { display:flex; align-items:center; justify-content:center; gap:8px; border-radius:7px; font-weight:560; transition:background .13s }
+button:hover:not(:disabled),summary:hover { background:#e8eef3 }
+button:disabled { opacity:.38; cursor:default }
+:focus-visible { outline:3px solid #39b7ab; outline-offset:2px }
+svg { width:19px; height:19px; stroke:currentColor; fill:none; stroke-width:1.8; stroke-linejoin:round; stroke-linecap:round }
+hr { border:none; border-top:1px solid var(--rule); margin:5px }
+header, footer, .history, .actions, .camera { display:flex; align-items:center }
+header { padding:0 22px; height:64px; background:#182333; color:white; flex-shrink:0; position:relative; z-index:2 }
+.logo { stroke:none; width:33px; height:36px }
+h1 { font-size:18px; letter-spacing:-.65px; margin:0 24px 0 10px }
+h1 span { color:#a5b3c8; font-weight:500 }
+header button, summary { height:36px; padding:0 12px; font-size:13px }
+header button:hover:not(:disabled),summary:hover { background:#334055 }
+.history { gap:3px; border-left:1px solid #ffffff30; padding-left:12px; margin-left:12px }
+.history button { padding:0; width:36px }
+details { position:relative }
+summary { list-style:none }
+summary svg { width:15px }
+.menu, #toolbar, .camera { background:#fcfdff; border:1px solid #d1d9e3; color:#2b394d; box-shadow:0 5px 16px #31476512,0 1px 3px #3147650d; border-radius:12px }
+.menu { position:absolute; left:0; top:42px; width:204px; padding:6px }
+.menu button { width:100%; justify-content:start }
+.menu button:hover:not(:disabled) { background:#e6edf3 }
+.actions { margin-left:auto; gap:12px }
+#play { border:1px solid #4f5d70 }
+#play svg { width:16px; fill:#78e4c9; stroke:none }
+#export { color:#142b34; background:#84e8cd; font-weight:680; padding:0 16px }
+#export:hover:not(:disabled) { background:#a3f8e1 }
+main { flex:1; display:flex; min-height:0 }
+#workspace { flex:1; min-width:0; position:relative; overflow:hidden; background:radial-gradient(ellipse at 55% 45%,#f3f6fc,#d8e0eb) }
+#view, canvas { width:100%; height:100%; position:absolute; inset:0; touch-action:none; cursor:crosshair; user-select:none }
+canvas { pointer-events:none }
+#toolbar { position:absolute; top:22px; left:20px; padding:5px }
+#toolbar button { flex-direction:column; width:53px; height:58px; gap:3px; font-size:11px; color:#455369 }
+#toolbar svg { width:22px; height:22px }
+#toolbar button[aria-pressed=true] { color:var(--teal); background:#d3f5ed; box-shadow:inset 0 0 0 1px #98dbc9 }
+.camera { position:absolute; bottom:20px; right:20px; padding:4px; font-variant-numeric:tabular-nums; font-size:12px; font-weight:600; border-radius:10px }
+.camera button { width:32px; height:32px; font-size:19px }
+.camera output { min-width:46px; text-align:center }
+#home { border-left:1px solid var(--rule); border-radius:0 6px 6px 0; margin-left:4px; width:38px }
+#notice { position:absolute; left:50%; top:20px; transform:translateX(-50%); border-radius:8px; font-size:13px; padding:10px 14px; background:#202f44; color:white; pointer-events:none }
+#notice:empty { display:none }
+aside { background:#fcfdff; width:268px; border-left:1px solid #cdd6e2; overflow:auto; flex-shrink:0 }
+aside section { padding:22px 20px; border-bottom:1px solid var(--rule) }
+h2 { display:flex; align-items:center; justify-content:space-between; margin:0 0 16px; font-size:14px; letter-spacing:-.15px }
+h2 span,.custom span { font-size:12px; font-weight:500; color:#67768b; letter-spacing:0 }
+#swatches { display:grid; grid-template-columns:repeat(6,1fr); gap:7px }
+#swatches button { aspect-ratio:1; background:var(--swatch); border:1px solid #18233312; border-radius:6px }
+#swatches button:hover { transform:translateY(-1px) }
+#swatches button[aria-pressed=true] { outline:2px solid #263853; outline-offset:2px }
+.custom { display:flex; align-items:center; gap:9px; border-radius:8px; border:1px solid var(--rule); margin-top:18px; padding:6px 9px; cursor:pointer }
+.custom input { width:26px; height:26px }
+.custom input::-webkit-color-swatch-wrapper { padding:0 }
+.custom input::-webkit-color-swatch { border:none; border-radius:5px }
+.custom span { margin-left:auto }
+#hex, #xyz, dd { font:12px ui-monospace,monospace }
+.settings label,dl div { display:flex; align-items:center; justify-content:space-between; color:#435369; font-size:13px }
+.settings label { cursor:pointer }
+.settings label+label { margin-top:14px }
+input[type=checkbox] { appearance:none; background:#c9d2de; width:32px; height:18px; border-radius:18px; margin:0; padding:3px }
+input[type=checkbox]::before { content:''; display:block; width:12px; height:12px; border-radius:50%; background:white }
+input:checked { background:#178f7e }
+input:checked::before { margin-left:auto }
+dl { margin:0 }
+dl div+div { margin-top:9px }
+dd { color:#1c2d42; font-size:13px }
+footer { flex-shrink:0; height:34px; background:#fcfdff; border-top:1px solid #cbd5e0; font-size:11px; color:#526278; gap:22px; padding:0 20px; white-space:nowrap }
+#xyz { min-width:135px }
+#saved { margin-left:auto; color:var(--teal); font-weight:550 }
+@media(max-width:920px){
+  aside { width:226px }
+  aside section { padding:16px 14px }
+  footer span:nth-of-type(n+3) { display:none }
+}
+@media(max-width:700px){
+  header { height:52px; padding:0 8px }
+  .logo { width:26px }
+  h1,footer span:nth-of-type(n+2),.actions svg { display:none }
+  header button,summary,#export { padding:0 7px; font-size:12px }
+  .history { margin:0; padding:0 0 0 4px }
+  .history button { width:30px }
+  .actions { gap:6px }
+  main { flex-direction:column }
+  aside { width:100%; height:162px; display:grid; grid-template-columns:minmax(160px,1fr) 134px; grid-template-rows:90px 72px; border-top:1px solid #cdd6e2 }
+  aside section { padding:9px 12px; border:none }
+  .palette { grid-row:span 2; align-self:center }
+  h2 { display:none }
+  #swatches { grid-template-columns:repeat(6, minmax(0,1fr)); gap:6px; max-width:220px }
+  #swatches button { aspect-ratio:auto; height:21px }
+  .custom { margin-top:8px; padding:3px 5px }
+  .custom input { height:20px; width:20px }
+  .custom span,.settings label,dl div,dd { font-size:11px }
+  .settings { padding-top:20px }
+  dl div+div { margin-top:3px }
+  .stats { padding-top:0 }
+  #toolbar { top:10px; left:9px; padding:3px }
+  #toolbar button { width:39px; height:45px; font-size:9px }
+  #toolbar svg { width:18px; height:18px }
+  .camera { bottom:8px; right:8px; padding:1px }
+  footer { height:26px; gap:6px; font-size:10px; padding:0 9px }
+  #xyz { min-width:108px; font-size:10px }
+  #notice { top:8px; left:52%; font-size:11px }
+}
+@media(max-height:430px) {
+  #toolbar { display:flex; top:6px; left:8px }
+  #toolbar button { width:43px; height:37px; font-size:0; gap:0 }
+}

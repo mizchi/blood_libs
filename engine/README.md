@@ -43,6 +43,40 @@ To check GPU rendering in Chromium, install the dependencies in `.e2e` with `pnp
 
 After authenticating Wrangler for the intended account, run `just engine-deploy` to rebuild, test and publish the game to the `tidegate-blood` Worker. [Wrangler](web/wrangler.jsonc) serves only the static files in `dist/tidegate/`. Gameplay and state stay in the browser.
 
+## Tidegate Studio
+
+Build a voxel model in the browser, export it as GLB and walk around it with the Tidegate character. Use the same build prerequisites as [the game](#browser-and-cloudflare-workers) plus Python 3 for the local server.
+
+```sh
+npm --prefix engine/web ci
+just engine-studio
+```
+
+Open [Studio on localhost](http://127.0.0.1:8787/studio.html). The editor uses WebGL 2. Playtest uses WebGPU. Both use Blood compiled to Wasm. The [voxel_mesh package](../pkgs/voxel_mesh) builds the visible rectangles and collision boxes. The viewport uses a separate camera and lighting so you can edit without starting a game.
+
+| Action | Controls |
+| --- | --- |
+| Add a voxel | Press A and click a face or the floor inside the outlined grid. |
+| Remove, paint, pick a color | Press E, P or I and click a voxel. Picking switches to Paint. |
+| Orbit, pan, zoom, reset view | Drag, Shift-drag, scroll, F. Orbit below the grid to edit the underside. |
+| Repeat edits on the opposite side | Turn on Mirror X. The middle plane is between columns 9 and 10. |
+| Undo or redo | Ctrl/Cmd Z or Ctrl/Cmd Shift Z. Up to 80 edits in the current page. |
+| Change a material | Select one of 24 swatches and use Edit color. This changes every voxel using the swatch. |
+
+The editor starts with a lighthouse. **File → New empty model** clears the grid. Each edit saves the 20 × 20 × 20 project to local browser storage. Save and reopen JSON projects through File to keep multiple models. The editor reads its own JSON format. Use Blender or another mesh editor to edit arbitrary GLBs.
+
+- **Export GLB** writes just the model. Each cell is 25 cm on a side. The origin is at the center of the grid floor.
+- **Playtest** places the model in a test level. Follow the three gold pickups on the left to open the gate. Use the Studio link to return.
+- **File → Export playable GLB** includes a floor, collision proxies, spawn, pickups, gate and exit. Run `just engine /path/to/level.glb` to play it natively.
+
+`just engine-web` tests a generated level and the original replay. To exercise editing, saving, GLB export, WebGPU play and return in Chromium, use the Playwright setup above and run `node .e2e/studio.mjs http://127.0.0.1:8787/`.
+
+## Timing fixed updates
+
+Run `just engine-web` then `just engine-bench`. For a comparison, save a previous build of `dist/tidegate/game.wasm` before rebuilding, then run `just engine-bench /path/to/previous.wasm`. The [benchmark](web/bench.mjs) compares position, pickup counts and win state every tick before timing. It alternates the two builds and reports the median of 11 samples after three warm-ups. Each sample replays the inputs 20 times in batches of up to five ticks.
+
+On a Ryzen 7 7700 under WSL2 with Blood 0.0.25, Node 24.7.0 and `taskset -c 3`, three comparisons against `a5e1829` gave medians of 5.086 and 3.332 µs per tick. This measures simulation and the JS/Wasm boundary. It excludes drawing and GPU work. Decoration transforms are now updated before rendering, so a headless replay skips those writes. In live play multiple fixed updates can share one pose update. The native replay at tick 95 produced the same PNG before and after the changes.
+
 ## Author a level
 
 Use a single GLB with a default scene, triangle meshes and embedded PNG base colors. The world is Y-up with one unit per metre. The camera looks toward negative Z. Set the string property `kagura_kind` on the relevant nodes. All untagged meshes remain scenery.
@@ -77,4 +111,4 @@ just engine-test
 
 ## Code layout
 
-[Level rules](level.blood), [camera, character and HUD](draw.blood), [window and screenshot commands](main.blood) and the two authoring tools live here. The reusable pieces are in [gltf](../pkgs/gltf), [gltf_prefab](../pkgs/gltf_prefab), [prefab](../pkgs/prefab), [collision3d](../pkgs/collision3d), [character3d](../pkgs/character3d), [trigger](../pkgs/trigger), [gltf_render](../pkgs/gltf_render) and [game_app](../pkgs/game_app).
+[Level rules](level.blood), [camera, character and HUD](draw.blood), [window and screenshot commands](main.blood) and the authoring tools live here. The reusable pieces are in [gltf](../pkgs/gltf), [gltf_prefab](../pkgs/gltf_prefab), [prefab](../pkgs/prefab), [collision3d](../pkgs/collision3d), [character3d](../pkgs/character3d), [trigger](../pkgs/trigger), [gltf_render](../pkgs/gltf_render) and [game_app](../pkgs/game_app).

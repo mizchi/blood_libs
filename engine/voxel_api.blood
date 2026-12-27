@@ -1,0 +1,46 @@
+namespace engine
+
+// Eight bytes per quad, shared by the viewport and the GLB writer.
+// A grid has at most six exposed faces per cell. Zero quads is valid.
+@export("tide_mesh")
+pub fn tide_mesh(cells: [u8], side: u32, mut out: [u8]) -> u32 {
+    let n = side.to_u64()
+    let quads: Vec<voxel_mesh.Quad> = []
+    if n > 32 || !voxel_mesh.build(cells, [n,n,n], mut quads) || out.len() / 8 < quads.len() {
+        return std.u32.MAX
+    }
+    for i in 0..quads.len() {
+        let q = quads[i]
+        let j = 8 * i
+        out[j] = q.axis
+        out[j+1] = if q.positive { 1 } else { 0 }
+        out[j+2] = q.plane
+        out[j+3] = q.u
+        out[j+4] = q.v
+        out[j+5] = q.width
+        out[j+6] = q.height
+        out[j+7] = q.material
+    }
+    quads.len().to_u32()
+}
+
+// Build colliders only when the editor asks for a playable level.
+@export("tide_solids")
+pub fn tide_solids(cells: [u8], side: u32, mut out: [u8]) -> u32 {
+    let n = side.to_u64()
+    let boxes: Vec<voxel_mesh.Solid> = []
+    if n > 32 || !voxel_mesh.solids(cells, [n,n,n], mut boxes) || out.len() / 6 < boxes.len() {
+        return std.u32.MAX
+    }
+    for i in 0..boxes.len() {
+        let b = boxes[i]
+        let j = 6 * i
+        out[j] = b.x
+        out[j+1] = b.y
+        out[j+2] = b.z
+        out[j+3] = b.width
+        out[j+4] = b.height
+        out[j+5] = b.depth
+    }
+    boxes.len().to_u32()
+}

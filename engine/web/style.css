@@ -68,3 +68,5 @@ h2 { margin: 14px 0 6px; font-size: 28px; font-weight: 900; letter-spacing: .06e
 }
 @media (max-width: 359px) { .progress { display:none; } #expand { display:none; } }
 @media (max-width: 479px) { .keys { font-size: 11px; gap:4px; } kbd:not(:first-child) { margin-left: 2px; } }
+.studio-link { border-radius:12px; min-height:40px; display:flex; align-items:center; padding:0 12px; color:white; text-decoration:none; font-size:14px; pointer-events:auto }
+@media(max-width:540px) { .studio-link { position:absolute; right:12px; top:72px; height:36px } }

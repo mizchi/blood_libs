@@ -17,3 +17,41 @@ test "ray and swept box stop on thin walls and respect layers, ignored IDs and r
     assert World.new([]).ray(zero, delta, 1).is_none()
     assert Box.transformed(geom3d.Mat4.scaling(0.0, 2.0, 1.0), 1).is_none()
 }
+
+test "subtree layers track disabling, moving and changing a leaf in a mixed tree" {
+    let p = geom3d.Vec3.zero()
+    let a = Box.aligned(p, geom3d.Vec3.one(), 1)
+    let w = World.new([a, a, a, a, a])
+    let ids: Vec<u64> = []
+    for id in [0u64, 3, 4] {
+        assert w.set(id, Box { layer: 6, ..a })
+        w.overlaps(p, p, 4, mut ids)
+        assert ids.len() == 1 && ids[0] == id
+        assert w.ray(p, p, 2).is_some()
+        assert w.set(id, Box { layer: 0, ..a })
+        assert w.ray(p, p, 2).is_none()
+    }
+    w.overlaps(p, p, 1, mut ids)
+    assert ids.len() == 2 && ids[0] == 1 && ids[1] == 2
+    let q = geom3d.Vec3.new(12.0, 3.0, 2.0)
+    assert w.set(4, Box { layer: 8, center: q, ..a })
+    assert w.ray(q, p, 8).is_some() && w.ray(p, p, 8).is_none()
+    w.overlaps(q, p, 0, mut ids)
+    assert ids.is_empty()
+}
+
+test "sweeps preserve contact ties, sliding and rotated separating axes" {
+    let zero = geom3d.Vec3.zero()
+    let w = World.new([Box.aligned(zero, geom3d.Vec3.one(), 1)])
+    let start = geom3d.Vec3.new(3.0, 3.0, 0.0)
+    let .Some(h) = w.ray(start, start.scale(-2.0), 1) else { assert false; return }
+    assert h.normal == geom3d.Vec3.unit_x() && h.fraction == 1.0 / 3.0
+    assert w.ray(geom3d.Vec3.unit_y(), geom3d.Vec3.unit_x(), 1).is_none()
+    let .Some(box) = Box.transformed(geom3d.Mat4.rotation_y(0.7853981633974483), 1) else { assert false; return }
+    assert w.set(0, box)
+    let ids: Vec<u64> = []
+    w.overlaps(geom3d.Vec3.new(0.5, 0.0, 0.5), zero, 1, mut ids)
+    assert ids.is_empty()
+    w.overlaps(geom3d.Vec3.new(0.3, 0.0, 0.3), zero, 1, mut ids)
+    assert ids.len() == 1
+}

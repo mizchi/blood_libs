@@ -15,7 +15,7 @@ fn Bounds.touches(a: Bounds, b: Bounds) -> bool {
 }
 
 // Preorder nodes. A failed bounds test skips the entire subtree.
-struct Branch { bounds: Bounds, end: u64, leaf: Option<u64>, parent: Option<u64> }
+struct Branch { bounds: Bounds, layers: u32, end: u64, leaf: Option<u64>, parent: Option<u64> }
 
 pub struct World {
     priv shapes: Vec<Box>
@@ -23,22 +23,31 @@ pub struct World {
     priv leaves: Vec<u64>
 }
 
-fn build(mut w: World, ids: [u64], parent: Option<u64>) -> u64 {
+// Children are adjacent subtrees in preorder. Keep masks and bounds in sync
+// both at construction and when an object moves or changes its layer.
+fn World.refit(mut w: World, i: u64) {
+    let left = i + 1
+    let right = w.tree[left].end
+    let bounds = w.tree[left].bounds.merge(w.tree[right].bounds)
+    let layers = w.tree[left].layers | w.tree[right].layers
+    w.tree[i].bounds = bounds
+    w.tree[i].layers = layers
+}
+
+fn build(mut w: World, ids: [u64], parent: Option<u64>) {
     let i = w.tree.len()
     let id = ids[0]
-    w.tree.push(Branch { bounds: w.shapes[id].bounds(), end: i + 1, leaf: .None, parent: parent })
+    w.tree.push(Branch { bounds: w.shapes[id].bounds(), layers: w.shapes[id].layer, end: i + 1, leaf: .None, parent: parent })
     if ids.len() == 1 {
         w.tree[i].leaf = .Some(id)
         w.leaves[id] = i
     } else {
         let mid = ids.len() / 2
-        let a = build(mut w, ids[..mid], .Some(i))
-        let b = build(mut w, ids[mid..], .Some(i))
-        let bounds = w.tree[a].bounds.merge(w.tree[b].bounds)
-        w.tree[i].bounds = bounds
+        build(mut w, ids[..mid], .Some(i))
+        build(mut w, ids[mid..], .Some(i))
+        w.refit(i)
         w.tree[i].end = w.tree.len()
     }
-    i
 }
 
 /// IDs are indices in the input vector, independent of tree traversal order.
@@ -63,7 +72,7 @@ pub fn World.new(move shapes: Vec<Box>) -> World {
         if a < b { .Less } else if a > b { .Greater } else { i.cmp(j) }
     }
     let w = World { shapes: move shapes, tree: [], leaves: Vec.filled(ids.len(), 0u64) }
-    if !ids.is_empty() { let _ = build(mut w, ids[..], .None) }
+    if !ids.is_empty() { build(mut w, ids[..], .None) }
     w
 }
 
@@ -78,10 +87,9 @@ pub fn World.set(mut w: World, id: u64, shape: Box) -> bool {
     w.shapes[id] = shape
     let i = w.leaves[id]
     w.tree[i].bounds = shape.bounds()
+    w.tree[i].layers = shape.layer
     while w.tree[i].parent is .Some(p) {
-        let b = w.tree[p + 1].end
-        let bounds = w.tree[p + 1].bounds.merge(w.tree[b].bounds)
-        w.tree[p].bounds = bounds
+        w.refit(p)
         i = p
     }
     true
@@ -98,10 +106,10 @@ pub fn World.sweep(w: World, center: geom3d.Vec3, half: geom3d.Vec3, delta: geom
     let i = 0u64
     while i < w.tree.len() {
         let node = w.tree[i]
-        if !area.touches(node.bounds) { i = node.end; continue }
+        if (node.layers & mask) == 0 || !area.touches(node.bounds) { i = node.end; continue }
         i += 1
         let .Some(id) = node.leaf else { continue }
-        if ignore == .Some(id) || (w.shapes[id].layer & mask) == 0 { continue }
+        if ignore == .Some(id) { continue }
         let .Some(hit) = w.shapes[id].contact(id, center, half, delta, false) else { continue }
         if closest is .Some(h) && (h.fraction < hit.fraction || (h.fraction == hit.fraction && h.id < id)) { continue }
         closest = .Some(hit)
@@ -115,9 +123,9 @@ pub fn World.overlaps(w: World, center: geom3d.Vec3, half: geom3d.Vec3, mask: u3
     let i = 0u64
     while i < w.tree.len() {
         let node = w.tree[i]
-        if !area.touches(node.bounds) { i = node.end; continue }
+        if (node.layers & mask) == 0 || !area.touches(node.bounds) { i = node.end; continue }
         i += 1
-        if node.leaf is .Some(id) && (w.shapes[id].layer & mask) != 0 &&
+        if node.leaf is .Some(id) &&
             w.shapes[id].contact(id, center, half, geom3d.Vec3.zero(), true).is_some() { ids.push(id) }
     }
     ids.sort()

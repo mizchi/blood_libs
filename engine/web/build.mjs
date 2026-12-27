@@ -9,7 +9,7 @@ import { sceneImports } from '../../pkgs/wgpu/browser.mjs'
 const root = resolve(import.meta.dirname, '../..')
 const dir = join(root, 'dist/tidegate')
 await mkdir(dir, { recursive: true })
-const files = ['game.wasm', 'tidegate.glb', 'index.html', 'game.js', 'style.css', '_headers', 'LICENSE.txt']
+const files = ['studio.html', 'studio.css', 'studio.js', 'playtest.js', 'game.wasm', 'tidegate.glb', 'index.html', 'game.js', 'style.css', '_headers', 'LICENSE.txt']
 for (const entry of await readdir(dir, { withFileTypes: true })) {
   if (!entry.isFile() || !files.includes(entry.name)) throw Error('Unexpected public file in dist/tidegate/ ' + entry.name)
 }
@@ -33,10 +33,11 @@ try {
   await rm(temp, {recursive:true,force:true})
 }
 await build({
-  absWorkingDir: import.meta.dirname, entryPoints: ['main.js'], bundle: true, format: 'esm',
-  target: 'es2022', minify: true, outfile: join(dir, 'game.js'), legalComments: 'inline'
+  absWorkingDir: import.meta.dirname, entryPoints: {game:'main.js', studio:'studio/main.js', playtest:'playtest.js'},
+  external: ['./playtest.js'], bundle: true, format: 'esm',
+  target: 'es2022', minify: true, outdir: dir, legalComments: 'inline'
 })
-for (const file of ['index.html','style.css','_headers']) {
+for (const file of ['index.html','style.css','_headers','studio.html','studio.css']) {
   await copyFile(join(import.meta.dirname, file), join(dir, file))
 }
 await copyFile(join(root, 'engine/assets/tidegate.glb'), join(dir, 'tidegate.glb'))

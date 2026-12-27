@@ -1,0 +1,76 @@
+namespace voxel_mesh
+
+test "a rectangular solid needs six quads and adjacent materials never leave interior walls" {
+    let faces: Vec<Quad> = []
+    let solid = Vec.filled(24, 1u8)
+    assert build(solid[..], [2, 3, 4], mut faces)
+    assert faces.len() == 6
+    for q in faces {
+        let size = [2u8, 3, 4]
+        let a = q.axis.to_u64()
+        assert q.plane == (if q.positive { size[a] } else { 0u8 })
+        assert q.width == size[(a+1)%3] && q.height == size[(a+2)%3]
+    }
+    assert build([1,2], [2,1,1], mut faces)
+    assert faces.len() == 10
+    let boxes: Vec<Solid> = []
+    assert solids([1,2], [2,1,1], mut boxes)
+    assert boxes.len() == 1 && boxes[0].width == 2
+    for q in faces { assert q.axis != 0 || q.plane != 1 }
+    assert build([0], [1,1,1], mut faces) && faces.is_empty()
+    assert !build([1], [1,2,1], mut faces)
+    assert !build([], [0,1,1], mut faces)
+    assert !build([], [256,1,1], mut faces)
+}
+
+test "all 2x2x2 occupancy masks have exactly one face per exposed cell side" {
+    let faces: Vec<Quad> = []
+    for bits in 0..256u64 {
+        let cells = [0u8; 8]
+        for i in 0..8u64 {
+            if (bits >> i.to_u32()) & 1 != 0 { cells[i] = (i % 3 + 1).to_u8() }
+        }
+        assert build(cells, [2,2,2], mut faces)
+        let boxes: Vec<Solid> = []
+        assert solids(cells, [2,2,2], mut boxes)
+        let cover = [false; 8]
+        for b in boxes {
+            for z in 0..b.depth.to_u64() {
+                for y in 0..b.height.to_u64() {
+                    for x in 0..b.width.to_u64() {
+                        let i = b.x.to_u64()+x + 2*(b.y.to_u64()+y) + 4*(b.z.to_u64()+z)
+                        assert !cover[i]
+                        cover[i] = true
+                    }
+                }
+            }
+        }
+        for i in 0..8u64 { assert cover[i] == (cells[i] != 0) }
+        let seen = [0u8; 48]
+        for q in faces {
+            let a = q.axis.to_u64()
+            let p = if q.positive { 1u64 } else { 0u64 }
+            for y in 0..q.height.to_u64() {
+                for x in 0..q.width.to_u64() {
+                    let at = [0u64; 3]
+                    at[a] = q.plane.to_u64() - p
+                    at[(a+1)%3] = q.u.to_u64() + x
+                    at[(a+2)%3] = q.v.to_u64() + y
+                    let i = at[0] + 2 * at[1] + 4 * at[2]
+                    let slot = i * 6 + a * 2 + p
+                    assert seen[slot] == 0 && cells[i] == q.material
+                    seen[slot] = q.material
+                }
+            }
+        }
+        for i in 0..8u64 {
+            for a in 0..3u64 {
+                let bit = 1u64 << a.to_u32()
+                for p in 0..2u64 {
+                    let visible = ((i & bit) != 0) == (p == 1) || cells[i ^ bit] == 0
+                    assert seen[i*6+a*2+p] == (if visible { cells[i] } else { 0u8 })
+                }
+            }
+        }
+    }
+}

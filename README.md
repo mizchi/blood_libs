@@ -73,6 +73,7 @@ The libraries I reach for out of habit, as far as they seemed to suit Blood.
 | [`audio_native`](pkgs/audio_native) | Stereo output for the mixer through miniaudio | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/native) |
 | [`game_text`](pkgs/game_text) | Antialiased glyph atlas and horizontal text layout | Written here |
 | [`gltf`](pkgs/gltf) | Single-buffer glTF 2.0 with embedded images, scene metadata, skins and named clips | Written here |
+| [`voxel_mesh`](pkgs/voxel_mesh) | Greedy surface meshing and box colliders for colored voxel grids | Written here |
 | [`gltf_render`](pkgs/gltf_render) | Upload GLB parts and embedded PNGs to wgpu | Written here |
 | [`gltf_prefab`](pkgs/gltf_prefab) | Import node hierarchies, custom properties and mesh bounds | Written here |
 | [`prefab`](pkgs/prefab) | Serializable scene instances and property overrides | Written here |
@@ -82,7 +83,7 @@ The libraries I reach for out of habit, as far as they seemed to suit Blood.
 
 ### Play a 3D level
 
-[Tidegate](engine) loads a Blender or Godot level, spawns a courier and opens a gate when all sunstones have been collected. See the [authoring guide](engine#author-a-level) for the GLB metadata and export tools.
+[Tidegate](engine) loads a Blender or Godot level, spawns a courier and opens a gate when all sunstones have been collected. Build a voxel model in [Tidegate Studio](engine#tidegate-studio) with `just engine-studio` and playtest it in the browser. See the [authoring guide](engine#author-a-level) for the GLB metadata and export tools.
 
 ```sh
 just engine
