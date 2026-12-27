@@ -13,7 +13,7 @@ case "$mode" in
         ;;
     play|shot|test)
         bash tools/setup-wgpu.sh
-        packages=(assets ttf cff outline game_text game_loop game_app scene geom3d game_audio audio_native maxrects raster2d scene3d wgpu wgpu_glfw wgpu_render png)
+        packages=(assets ttf cff outline game_text game_loop game_app scene geom3d game_audio audio_native maxrects raster2d scene3d wgpu wgpu_glfw wgpu_render metal metal_window png)
         ;;
     *) echo 'expected play, shot, test, audio or model' >&2; exit 2 ;;
 esac

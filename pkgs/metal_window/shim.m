@@ -168,6 +168,13 @@ void bwin_take(uint64_t h, uint64_t *held, size_t n, uint64_t *pressed, size_t m
     w->wheel_x = w->wheel_y = 0;
 }
 
+/// 取り出さずに、今押されているものだけを見る。
+void bwin_held(uint64_t h, uint64_t held[8], uint64_t *buttons) {
+    BWindow *w = WIN(h);
+    memcpy(held, w->held, sizeof w->held);
+    *buttons = w->buttons;
+}
+
 void bwin_set_title(uint64_t h, const uint8_t *title, size_t length) {
     @autoreleasepool { WIN(h)->window.title = [[NSString alloc] initWithBytes:title length:length encoding:NSUTF8StringEncoding]; }
 }

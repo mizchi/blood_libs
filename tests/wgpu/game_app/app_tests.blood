@@ -26,6 +26,7 @@ test "first update receives pending events and returning false exits before draw
     provide { wgpu.Setup, wgpu.Frame, wgpu_glfw.Glfw, wgpu_glfw.Inject } {
         let app = App.open(c"game_app", 64, 48)?
         defer app.close()
+        wgpu_glfw.show(mut app.window)?
         app.bindings.bind(3, .Key(wgpu_glfw.KEY_SPACE))
         wgpu_glfw.Inject.tap(app.window.window)
         let p = Probe {}

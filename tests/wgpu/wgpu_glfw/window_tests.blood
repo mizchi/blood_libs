@@ -1,16 +1,20 @@
 namespace wgpu_glfw
 
-test "X11 surface draws after resizing, changing vsync and reopening" {
-    provide { wgpu.Setup, wgpu.Frame, Glfw } {
+test "surface draws after resizing, changing vsync and reopening" {
+    provide { wgpu.Setup, wgpu.Frame, Glfw, Inject } {
         let options = wgpu.AdapterOptions { backend: .Vulkan }
         assert (try App.open(c"bad", 0, 48, false)) is .Err(_)
         for _ in 0..2u32 {
             let app = App.open_with(c"blood_libs", 96, 64, true, options)?
             defer app.close()
+            show(mut app)?
             let c = raster2d.Canvas.new()
             c.begin(96, 64, raster2d.BLACK)
             c.rect(4.0, 4.0, 20.0, 15.0, raster2d.WHITE)
             assert app.poll()
+            // Retina の画面では、画素の数が 2 倍になる。
+            let scale = app.width / 96
+            assert scale > 0 && app.width == 96 * scale
             assert app.present(c)?
             assert app.renderer.stats.draws == 1
             app.renderer.post_fx = .Some(wgpu_render.PostFx { fxaa: true, ssao: .Some(wgpu_render.Ssao {}) })
@@ -20,7 +24,7 @@ test "X11 surface draws after resizing, changing vsync and reopening" {
             app.set_vsync(false)
             assert app.poll()
             assert app.present(c)?
-            assert app.width == 144 && app.height == 72
+            assert app.width == 144 * scale && app.height == 72 * scale
             let scene = wgpu_render.Scenery.new(app.renderer, 64, 1)?
             defer scene.close()
             let stage = scene3d.Stage.new()
@@ -33,9 +37,10 @@ test "X11 surface draws after resizing, changing vsync and reopening" {
 }
 
 test "a failed frame drops its acquired surface texture" {
-    provide { wgpu.Setup, wgpu.Frame, Glfw } {
+    provide { wgpu.Setup, wgpu.Frame, Glfw, Inject } {
         let app = App.open(c"retry", 64, 64, false)?
         defer app.close()
+        show(mut app)?
         let c = raster2d.Canvas.new()
         c.begin(64, 64, raster2d.BLACK)
         c.sprite(raster2d.Source.whole(9), 0.0, 0.0, 4.0, 4.0, raster2d.WHITE)
@@ -48,6 +53,18 @@ test "a failed frame drops its acquired surface texture" {
 
 pub extern service Inject {
     fn tap(window: Window) = "kw_test_tap"
+    priv fn show(window: Window) = "kw_test_show"
+}
+
+/// 前へ出したウィンドウが描けるようになるまで待つ。
+pub fn show(mut app: App) needs { wgpu.Setup, wgpu.Frame, Glfw, Inject } fails { wgpu_render.NoGpu } {
+    Inject.show(app.window)
+    let c = raster2d.Canvas.new()
+    for _ in 0..200u32 {
+        let _ = app.poll_events()
+        c.begin(8, 8, raster2d.BLACK)
+        if app.present(c)? { return }
+    }
 }
 
 test "quick taps and scroll accumulate until simulation captures input" {

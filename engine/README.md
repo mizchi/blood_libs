@@ -6,7 +6,7 @@ A playable third-person game in Blood. The level is a Blender-authored GLB. A se
 
 ## Run
 
-From the repository root on Linux x86_64, install [the native rendering dependencies](../pkgs/wgpu_glfw), including GLFW and X11. The included GLBs are ready to play. Blender and Godot are only needed when editing the scenes.
+The game runs on Apple silicon Macs and Linux x86_64. On Linux, first install [GLFW and X11](../pkgs/wgpu_glfw). Run these commands from the repository root. The included GLBs are ready to play. Blender and Godot are only needed when editing the scenes.
 
 ```sh
 just engine
@@ -19,7 +19,7 @@ just engine-smoke
 
 WASD or arrows move, Space jumps, R resets and Escape exits. Collect all three sunstones and cross the open gate. Falling into the sea resets the run.
 
-`just engine-shot [tick] [path.glb]` writes `dist/wgpu/tidegate.png` at a replay tick from 0 to 600. The [replay](replay.blood) uses the same inputs and drawing code as live play. `just engine-test` checks the packages, the blocked and successful paths, respawning, the Godot room and offscreen rendering. `just engine-smoke` runs a short window session using Xvfb if DISPLAY is unset.
+`just engine-shot [tick] [path.glb]` writes `dist/wgpu/tidegate.png` at a replay tick from 0 to 600. The [replay](replay.blood) uses the same inputs and drawing code as live play. `just engine-test` checks the packages, the blocked and successful paths, respawning, the Godot room and offscreen rendering. `just engine-smoke` runs a short window session. On Linux it uses Xvfb if DISPLAY is unset.
 
 ## Browser and Cloudflare Workers
 

@@ -34,7 +34,7 @@ if [[ -n $sdk && ! $sdk -ef $gpu ]]; then
     echo "$version" > "$gpu/.version"
 fi
 
-# The X11 surface is in a separate package so offscreen apps need no GLFW.
+# The window is in a separate package so offscreen apps need no GLFW or AppKit.
 mkdir -p "$window/include/webgpu" "$window/lib"
 cp "$gpu"/include/webgpu/*.h "$window/include/webgpu/"
 if [[ -n ${GLFW_DIR:-} && ! $GLFW_DIR -ef $window ]]; then

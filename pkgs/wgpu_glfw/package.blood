@@ -8,15 +8,22 @@ Package {
         Dep { name: "raster2d" }
         Dep { name: "scene3d" }
         Dep { name: "game_loop" }
+        Dep { name: "metal_window", allow_ffi: true }
     ]
     ffi: Ffi {
         symbols: ["glfw*", "kw_*", "wgpuSurfacePresent"]
         linux: Link {
-            c_sources: ["surface.c"]
+            c_sources: ["surface.c", "present.c"]
             include_dirs: ["vendor/include"]
             lib_dirs: ["vendor/lib"]
             c_flags: ["-O2", "-std=c11"]
             libs: ["glfw", "X11"]
+        }
+        macos: Link {
+            c_sources: ["cocoa.m", "present.c"]
+            include_dirs: ["vendor/include"]
+            c_flags: ["-O2", "-fobjc-arc"]
+            frameworks: ["AppKit", "QuartzCore"]
         }
     }
 }
