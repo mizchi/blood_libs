@@ -64,6 +64,14 @@ recall-check:
 charlm *args:
     blood run --release blood_libs.charlm.main -- "$@"
 
+# 8 層・幅 128 の模型を、リポジトリのほかの Markdown も読ませて学習する。採点に使う 3 ファイルの最後の 1 割は学習に入れない
+charlm-large *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    more=()
+    while read -r f; do more+=(--train "$f"); done < <(git ls-files '*.md' | grep -vx -e docs/using-blood.md -e PERFORMANCE.md -e docs/blood-wasm-perf.md)
+    just charlm --accelerate --hidden 128 --layers 8 --steps 3200 --sliding 64 "${more[@]}" "$@"
+
 # charlm と同じ学習を PyTorch にもさせ、損失が同じことを確かめてから 1 回の更新の時間を比べる（tests/autograd/requirements.txt の Python が要る）
 charlm-bench:
     #!/usr/bin/env bash
