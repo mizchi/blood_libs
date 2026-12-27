@@ -6,13 +6,14 @@
 import { readFileSync } from "node:fs"
 import { WASI } from "node:wasi"
 
-// Lyren が出すのはコンポーネントなので、中のコアモジュールを取り出す。
+// Lyren が出すのはコンポーネントなので、中の最初のコアモジュールを取り出す。
 function core(bytes) {
   if (bytes[6] === 0) return bytes
   let i = 8
   const u32 = () => {
     let n = 0
     for (let s = 0; ; s += 7) {
+      if (i >= bytes.length) throw new Error("Wasm が途中で切れている")
       const b = bytes[i++]
       n |= (b & 127) << s
       if (b < 128) return n >>> 0
@@ -47,7 +48,8 @@ const [suite, scene, n, steps, rest, ...files] = process.argv.slice(2)
 const args = [scene === "pyramid" ? 0 : 1, Number(n)]
 const rests = rest === "rest" ? 1 : 0
 for (const pair of files) {
-  const [engine, file] = pair.split("=")
+  const at = pair.indexOf("=")
+  const [engine, file] = [pair.slice(0, at), pair.slice(at + 1)]
   const measure = await load(file)
   const time = (count) => {
     const t = performance.now()
