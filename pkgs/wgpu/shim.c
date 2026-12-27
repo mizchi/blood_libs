@@ -6,6 +6,7 @@
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include <webgpu/webgpu.h>
 #include <webgpu/wgpu.h>
 
@@ -445,7 +446,12 @@ uint32_t kw_read_buffer(WGPUDevice device, WGPUBuffer buffer, uint8_t *out, size
         .mode = WGPUCallbackMode_AllowSpontaneous,
         .callback = on_map, .userdata1 = &ok, .userdata2 = &done,
     });
+#ifdef __APPLE__
+    // Metal では待つ指定の poll が、終わった後も数 ms 戻らない。
+    while (wgpuDevicePoll(device, 0, NULL), !done) nanosleep(&(struct timespec){.tv_nsec = 50000}, NULL);
+#else
     while (!done) wgpuDevicePoll(device, 1, NULL);
+#endif
     if (!ok) return 0;
     const void *data = wgpuBufferGetConstMappedRange(buffer, 0, size);
     if (data) memcpy(out, data, size);

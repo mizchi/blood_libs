@@ -1,12 +1,12 @@
 namespace compute_bench
 
 pub fn main() needs { std.sys.Stdio } fails { blas_wgpu.Error, blas.Error, std.sys.IoError } {
-    provide { wgpu.Setup, wgpu.Frame } {
+    provide { wgpu.Setup, wgpu.Frame, std.tasks.PoolTasks } {
         let g = blas_wgpu.Compute.open(wgpu.AdapterOptions {})?
         defer g.close()
         std.sys.Stdio.write_out("${g.info.name} (${g.info.backend}, ${g.info.kind})\n")?
-        std.sys.Stdio.write_out("SGEMM, median of 5, including transfers and readback\nn   CPU-serial-us  wgpu-us\n")?
-        for n in [128u64, 257, 512] {
+        std.sys.Stdio.write_out("SGEMM, median of 5, including transfers and readback\nn   CPU-serial-us  CPU-parallel-us  wgpu-us\n")?
+        for n in [128u64, 257, 512, 1024, 2048] {
             let a = Vec.filled(n * n, 0.0f32)
             let b = a.clone()
             for i in 0..a.len() {
@@ -17,22 +17,29 @@ pub fn main() needs { std.sys.Stdio } fails { blas_wgpu.Error, blas.Error, std.s
             let c = Vec.filled(n * n, 0.0f32)
             let expected = c.clone()
             let cpu: Vec<u64> = []
+            let par: Vec<u64> = []
             let gpu: Vec<u64> = []
             for round in 0..6u64 {
                 let start = std.perf.now_ns()
                 blas.sgemm(1.0, s.bind(a[..]), s.bind(b[..]), 0.0, mut expected.view_of_mut(), s)?
+                let serial = std.perf.now_ns()
+                blas.sgemm_parallel(1.0, s.bind(a[..]), s.bind(b[..]), 0.0, mut c.view_of_mut(), s, 0)?
                 let middle = std.perf.now_ns()
+                assert c == expected
+                let begin = std.perf.now_ns()
                 g.sgemm(1.0, s.bind(a[..]), s.bind(b[..]), 0.0, mut c.view_of_mut(), s)?
                 let end = std.perf.now_ns()
                 if round > 0 {
-                    cpu.push(middle - start)
-                    gpu.push(end - middle)
+                    cpu.push(serial - start)
+                    par.push(middle - serial)
+                    gpu.push(end - begin)
                 }
                 assert c == expected
             }
             cpu.sort()
+            par.sort()
             gpu.sort()
-            std.sys.Stdio.write_out("$n ${cpu[2] / 1000} ${gpu[2] / 1000}\n")?
+            std.sys.Stdio.write_out("$n ${cpu[2] / 1000} ${par[2] / 1000} ${gpu[2] / 1000}\n")?
         }
     }
 }

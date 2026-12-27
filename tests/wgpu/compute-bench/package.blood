@@ -1,6 +1,6 @@
 Package {
     name: "compute_bench"
-    caps: [.Stdio]
+    caps: [.Stdio, .Scheduler]
     ffi: Ffi {}
     deps: [
         Dep { name: "wgpu", allow_ffi: true }
