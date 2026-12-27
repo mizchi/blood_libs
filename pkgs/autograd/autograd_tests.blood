@@ -85,17 +85,19 @@ test "layers give the same output one step at a time" {
 }
 
 test "attention does not see later steps or other sequences" {
-    let x = Tensor.filled(6, 4, 0.0)
-    for i in 0..x.data.len() { x.data[i] = std.f32.sin(i.to_f32()) }
-    let t = Tape.new()
-    let a = t.leaf(x)
-    let before = t.attention(a, a, a, 2, 2, 3)
-    for j in 0..4u64 { x.data[2 * 4 + j] = 9.0 }
-    let b = t.leaf(x)
-    let after = t.attention(b, b, b, 2, 2, 3)
-    let (old, new) = (t.value(before).data[..], t.value(after).data[..])
-    assert old[0..8] == new[0..8] && old[12..24] == new[12..24]
-    assert old[8..12] != new[8..12]
+    provide { Portable } {
+        let x = Tensor.filled(6, 4, 0.0)
+        for i in 0..x.data.len() { x.data[i] = std.f32.sin(i.to_f32()) }
+        let t = Tape.new()
+        let a = t.leaf(x)
+        let before = t.attention(a, a, a, 2, 2, 3)
+        for j in 0..4u64 { x.data[2 * 4 + j] = 9.0 }
+        let b = t.leaf(x)
+        let after = t.attention(b, b, b, 2, 2, 3)
+        let (old, new) = (t.value(before).data[..], t.value(after).data[..])
+        assert old[0..8] == new[0..8] && old[12..24] == new[12..24]
+        assert old[8..12] != new[8..12]
+    }
 }
 
 test "optimizers take the same three steps as PyTorch" {

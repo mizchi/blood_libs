@@ -32,34 +32,35 @@ priv fn Tape.step(mut t: Tape, id: u64, op: Op, g: [f32]) needs { Products } {
             axpy(1.0, g, mut t.grads[a])
             let cols = t.values[a].cols
             let (br, bc) = (t.values[b].rows, t.values[b].cols)
-            for i in 0..t.values[a].rows { for j in 0..cols { t.grads[b][repeated(br, bc, i, j)] += g[i * cols + j] } }
+            for i in 0..t.values[a].rows {
+                let from = if br == 1 { 0u64 } else { i * bc }
+                for c in 0..cols / bc { axpy(1.0, g[i * cols + c * bc..i * cols + (c + 1) * bc], mut t.grads[b][from..from + bc]) }
+            }
         }
         .Mul { a, b } => {
             let cols = t.values[a].cols
             let (br, bc) = (t.values[b].rows, t.values[b].cols)
             for i in 0..t.values[a].rows {
-                for j in 0..cols {
-                    let at = i * cols + j
-                    let other = repeated(br, bc, i, j)
-                    t.grads[a][at] += g[at] * t.values[b].data[other]
-                    t.grads[b][other] += g[at] * t.values[a].data[at]
+                let from = if br == 1 { 0u64 } else { i * bc }
+                for c in 0..cols / bc {
+                    let at = i * cols + c * bc
+                    mul_add(g[at..at + bc], t.values[b].data[from..from + bc], mut t.grads[a][at..at + bc])
+                    mul_add(g[at..at + bc], t.values[a].data[at..at + bc], mut t.grads[b][from..from + bc])
                 }
             }
         }
         .Scale { x, by } => axpy(by, g, mut t.grads[x])
         .Exp { x } => { for i in 0..g.len() { t.grads[x][i] += g[i] * t.values[id].data[i] } }
         .Sigmoid { x } => {
-            for i in 0..g.len() {
-                let y = t.values[id].data[i]
-                t.grads[x][i] += g[i] * y * (1.0 - y)
-            }
+            let y = t.values[id].data
+            for i in 0..g.len() { t.grads[x][i] += g[i] * y[i] * (1.0 - y[i]) }
         }
         .Silu { x } => {
-            for i in 0..g.len() {
-                let a = t.values[x].data[i]
-                let s = logistic(a)
-                t.grads[x][i] += g[i] * s * (1.0 + a * (1.0 - s))
-            }
+            let a = t.values[x].data
+            let s = Vec.filled(g.len(), 0.0f32)
+            logistics(a, mut s[..])
+            for i in 0..g.len() { s[i] *= 1.0 + a[i] * (1.0 - s[i]) }
+            mul_add(g, s, mut t.grads[x][..])
         }
         .Softplus { x } => { for i in 0..g.len() { t.grads[x][i] += g[i] * logistic(t.values[x].data[i]) } }
         .Unit { x, width, eps } => {
@@ -69,14 +70,15 @@ priv fn Tape.step(mut t: Tape, id: u64, op: Op, g: [f32]) needs { Products } {
                 let y = t.values[id].data[from..to]
                 let by = 1.0 / std.f32.sqrt(dot(a, a) + eps)
                 let along = dot(g[from..to], y)
-                for j in 0..width { t.grads[x][from + j] += by * (g[from + j] - along * y[j]) }
+                axpy(by, g[from..to], mut t.grads[x][from..to])
+                axpy(-by * along, y, mut t.grads[x][from..to])
             }
         }
         .Columns { x, from, width } => {
             let runs = t.values[x].data.len() / width
             if runs > 0 {
                 let n = g.len() / runs
-                for run in 0..runs { for j in 0..n { t.grads[x][run * width + from + j] += g[run * n + j] } }
+                for run in 0..runs { axpy(1.0, g[run * n..(run + 1) * n], mut t.grads[x][run * width + from..run * width + from + n]) }
             }
         }
         .Rows { x, ids } => {
@@ -86,14 +88,18 @@ priv fn Tape.step(mut t: Tape, id: u64, op: Op, g: [f32]) needs { Products } {
         .Conv { x, w, steps } => {
             let cols = t.values[x].cols
             let size = t.values[w].cols
-            for i in 0..t.values[x].rows {
-                for back in 0..std.num.min(size, i % steps + 1) {
-                    for j in 0..cols {
-                        let weight = (j + 1) * size - 1 - back
-                        t.grads[x][(i - back) * cols + j] += g[i * cols + j] * t.values[w].data[weight]
-                        t.grads[w][weight] += g[i * cols + j] * t.values[x].data[(i - back) * cols + j]
+            let (weights, pulls) = (Vec.filled(cols, 0.0f32), Vec.filled(cols, 0.0f32))
+            for back in 0..size {
+                for j in 0..cols { weights[j] = t.values[w].data[(j + 1) * size - 1 - back] }
+                std.slice.fill(mut pulls[..], 0.0f32)
+                for i in 0..t.values[x].rows {
+                    if i % steps >= back {
+                        let (now, then) = (i * cols, (i - back) * cols)
+                        mul_add(g[now..now + cols], weights, mut t.grads[x][then..then + cols])
+                        mul_add(g[now..now + cols], t.values[x].data[then..then + cols], mut pulls)
                     }
                 }
+                for j in 0..cols { t.grads[w][(j + 1) * size - 1 - back] += pulls[j] }
             }
         }
         .Delta { q, k, v, beta, log_decay, steps, write, states } => {
@@ -105,10 +111,11 @@ priv fn Tape.step(mut t: Tape, id: u64, op: Op, g: [f32]) needs { Products } {
             axpy(1.0, d.log_decay, mut t.grads[log_decay])
         }
         .Attention { q, k, v, heads, kv_heads, steps, weights } => {
-            let d = attention_backward(t.values[q], t.values[k], t.values[v], heads, kv_heads, steps, weights, g)
-            axpy(1.0, d.q, mut t.grads[q])
-            axpy(1.0, d.k, mut t.grads[k])
-            axpy(1.0, d.v, mut t.grads[v])
+            let gy = Tensor.new(t.values[id].rows, t.values[id].cols, g.to_vec())
+            let d = attention_backward(t.values[q], t.values[k], t.values[v], heads, kv_heads, steps, weights, gy)
+            axpy(1.0, d.q.data, mut t.grads[q])
+            axpy(1.0, d.k.data, mut t.grads[k])
+            axpy(1.0, d.v.data, mut t.grads[v])
         }
         .Rope { x, width, rotary, theta, steps } => {
             let turned = g.to_vec()

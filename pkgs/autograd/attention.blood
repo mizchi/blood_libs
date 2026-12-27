@@ -3,27 +3,54 @@ namespace autograd
 /// Softmax attention of each step over itself and the steps before it, scaled by 1/√(width of a head).
 /// `k` and `v` may have fewer heads than `q`. Each of theirs then serves several neighbouring heads of `q`.
 pub fn Tape.attention(mut t: Tape, q: Var, k: Var, v: Var, heads: u64, kv_heads: u64, steps: u64) -> Var
-    requires kv_heads > 0 && heads > 0 && heads % kv_heads == 0 && steps > 0 && t.values[q.id].rows % steps == 0
+    needs { Products } requires kv_heads > 0 && heads > 0 && heads % kv_heads == 0 && steps > 0 && t.values[q.id].rows % steps == 0
         && t.values[q.id].cols * kv_heads == t.values[k.id].cols * heads {
+    let n = steps
     let rows = t.values[q.id].rows
     let dk = t.values[q.id].cols / heads
     let dv = t.values[v.id].cols / kv_heads
     let out = Tensor.filled(rows, dv * heads, 0.0)
-    let weights = Vec.filled(rows * heads * steps, 0.0f32)
+    // 系列とヘッドごとに n × n の重み。未来の場所は 0。
+    let weights = Vec.filled(rows / n * heads * n * n, 0.0f32)
     let by = 1.0 / std.f32.sqrt(dk.to_f32())
-    for i in 0..rows {
-        let first = i - i % steps
+    let (qh, kg, vg, y) = (Vec.filled(n * dk, 0.0f32), Vec.filled(n * dk, 0.0f32), Vec.filled(n * dv, 0.0f32), Vec.filled(n * dv, 0.0f32))
+    for b in 0..rows / n {
         for h in 0..heads {
             let g = h * kv_heads / heads
-            let row = weights.items.slice_mut((i * heads + h) * steps, (i * heads + h) * steps + i - first + 1)
-            let query = part(t.values[q.id], i, h, dk)
-            for j in 0..row.len() { row[j] = by * dot(query, part(t.values[k.id], first + j, g, dk)) }
-            softmax(mut row)
-            let y = out.data.items.slice_mut((i * heads + h) * dv, (i * heads + h + 1) * dv)
-            for j in 0..row.len() { axpy(row[j], part(t.values[v.id], first + j, g, dv), mut y) }
+            if h % (heads / kv_heads) == 0 {
+                gather(t.values[k.id], b * n, n, g, dk, mut kg)
+                gather(t.values[v.id], b * n, n, g, dv, mut vg)
+            }
+            gather(t.values[q.id], b * n, n, h, dk, mut qh)
+            let base = (b * heads + h) * n * n
+            product(qh, false, kg, true, 0.0, mut weights.items.slice_mut(base, base + n * n), n, dk, n)
+            for i in 0..n {
+                let row = weights.items.slice_mut(base + i * n, base + i * n + i + 1)
+                for x in mut row { x *= by }
+                softmax(mut row)
+                std.slice.fill(mut weights.items.slice_mut(base + i * n + i + 1, base + (i + 1) * n), 0.0f32)
+            }
+            product(weights[base..base + n * n], false, vg, false, 0.0, mut y, n, n, dv)
+            scatter(y, b * n, n, h, dv, mut out)
         }
     }
     record(mut t, .Attention { q: q.id, k: k.id, v: v.id, heads, kv_heads, steps, weights }, out)
+}
+
+/// Copies run `h` of `width` columns of rows `first..first + n` into `into`, one after another.
+priv fn gather(x: Tensor, first: u64, n: u64, h: u64, width: u64, mut into: [f32]) requires into.len() == n * width {
+    for i in 0..n {
+        let at = (first + i) * x.cols + h * width
+        let _ = std.slice.copy_from(mut into[i * width..(i + 1) * width], x.data[at..at + width])
+    }
+}
+
+/// The opposite of `gather`.
+priv fn scatter(from: [f32], first: u64, n: u64, h: u64, width: u64, mut x: Tensor) requires from.len() == n * width {
+    for i in 0..n {
+        let at = (first + i) * x.cols + h * width
+        let _ = std.slice.copy_from(mut x.data.items.slice_mut(at, at + width), from[i * width..(i + 1) * width])
+    }
 }
 
 /// Run `h` of `width` columns in row `i`.
@@ -34,43 +61,51 @@ priv fn part(x: Tensor, i: u64, h: u64, width: u64) -> [f32] from { x } { x.data
 priv fn softmax(mut row: [f32]) -> f32 requires row.len() > 0 {
     let top = row[0]
     for x in row { top = std.num.max(top, x) }
+    for x in mut row { x -= top }
+    exps(mut row)
     let total = 0.0f32
-    for x in mut row {
-        x = std.f32.exp(x - top)
-        total += x
-    }
+    for x in row { total += x }
     for x in mut row { x /= total }
     std.f32.ln(total) + top
 }
 
-priv struct AttentionGrads { q: Vec<f32>, k: Vec<f32>, v: Vec<f32> }
+priv struct AttentionGrads { q: Tensor, k: Tensor, v: Tensor }
 
-priv fn attention_backward(q: Tensor, k: Tensor, v: Tensor, heads: u64, kv_heads: u64, steps: u64, weights: [f32], gy: [f32]) -> AttentionGrads {
+priv fn attention_backward(q: Tensor, k: Tensor, v: Tensor, heads: u64, kv_heads: u64, steps: u64, weights: [f32], gy: Tensor) -> AttentionGrads needs { Products } {
+    let n = steps
     let dk = q.cols / heads
     let dv = v.cols / kv_heads
-    let out = AttentionGrads { q: Vec.filled(q.data.len(), 0.0f32), k: Vec.filled(k.data.len(), 0.0f32), v: Vec.filled(v.data.len(), 0.0f32) }
+    let out = AttentionGrads { q: Tensor.filled(q.rows, q.cols, 0.0), k: Tensor.filled(k.rows, k.cols, 0.0), v: Tensor.filled(v.rows, v.cols, 0.0) }
     let by = 1.0 / std.f32.sqrt(dk.to_f32())
-    let pulls = Vec.filled(steps, 0.0f32)
-    for i in 0..q.rows {
-        let first = i - i % steps
-        let n = i - first + 1
-        for h in 0..heads {
-            let g = h * kv_heads / heads
-            let cell = i * heads + h
-            let row = weights[cell * steps..cell * steps + n]
-            let pull = gy[cell * dv..(cell + 1) * dv]
-            for j in 0..n {
-                pulls[j] = dot(pull, part(v, first + j, g, dv))
-                let at = (first + j) * v.cols + g * dv
-                axpy(row[j], pull, mut out.v.items.slice_mut(at, at + dv))
+    let (qh, kg, vg, gyh) = (Vec.filled(n * dk, 0.0f32), Vec.filled(n * dk, 0.0f32), Vec.filled(n * dv, 0.0f32), Vec.filled(n * dv, 0.0f32))
+    let (gq, gk, gv) = (Vec.filled(n * dk, 0.0f32), Vec.filled(n * dk, 0.0f32), Vec.filled(n * dv, 0.0f32))
+    let gs = Vec.filled(n * n, 0.0f32)
+    let share = heads / kv_heads
+    for b in 0..q.rows / n {
+        for g in 0..kv_heads {
+            gather(k, b * n, n, g, dk, mut kg)
+            gather(v, b * n, n, g, dv, mut vg)
+            std.slice.fill(mut gk[..], 0.0f32)
+            std.slice.fill(mut gv[..], 0.0f32)
+            for h in g * share..(g + 1) * share {
+                gather(q, b * n, n, h, dk, mut qh)
+                gather(gy, b * n, n, h, dv, mut gyh)
+                let p = weights[(b * heads + h) * n * n..(b * heads + h + 1) * n * n]
+                product(p, true, gyh, false, 1.0, mut gv, n, n, dv)
+                product(gyh, false, vg, true, 0.0, mut gs, n, dv, n)
+                for i in 0..n {
+                    let row = p[i * n..i * n + i + 1]
+                    let pulls = gs.items.slice_mut(i * n, i * n + i + 1)
+                    let mean = dot(row, pulls)
+                    for j in 0..i + 1 { pulls[j] = by * row[j] * (pulls[j] - mean) }
+                    std.slice.fill(mut gs.items.slice_mut(i * n + i + 1, (i + 1) * n), 0.0f32)
+                }
+                product(gs, false, kg, false, 0.0, mut gq, n, n, dk)
+                scatter(gq, b * n, n, h, dk, mut out.q)
+                product(gs, true, qh, false, 1.0, mut gk, n, n, dk)
             }
-            let mean = dot(row, pulls[0..n])
-            for j in 0..n {
-                let score = by * row[j] * (pulls[j] - mean)
-                axpy(score, part(k, first + j, g, dk), mut out.q.items.slice_mut(cell * dk, (cell + 1) * dk))
-                let at = (first + j) * k.cols + g * dk
-                axpy(score, part(q, i, h, dk), mut out.k.items.slice_mut(at, at + dk))
-            }
+            scatter(gk, b * n, n, g, dk, mut out.k)
+            scatter(gv, b * n, n, g, dv, mut out.v)
         }
     }
     out

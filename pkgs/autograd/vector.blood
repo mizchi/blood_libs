@@ -24,3 +24,90 @@ priv fn axpy(alpha: f32, x: [f32], mut y: [f32]) {
     }
     for j in i..x.len() { y[j] += alpha * x[j] }
 }
+
+/// e^x for 8 lanes, within 2 ulp of `std.f32.exp` for x in [-87, 88]. Below that it gives about 1e-38 instead of 0.
+@inline
+priv fn exp8(x: simd<f32, 8>) -> simd<f32, 8> {
+    let x = x.clamp(-87.3, 88.3)
+    // 128 を足すと切り捨てが床関数になる。
+    let n = (x * std.simd.f32x8.splat(1.44269504) + std.simd.f32x8.splat(128.5)).to_i32().to_f32() - std.simd.f32x8.splat(128.0)
+    let r = x - n * std.simd.f32x8.splat(0.693359375) + n * std.simd.f32x8.splat(2.12194440e-4)
+    let p = std.simd.f32x8.splat(1.9875691500e-4)
+    p = p * r + std.simd.f32x8.splat(1.3981999507e-3)
+    p = p * r + std.simd.f32x8.splat(8.3334519073e-3)
+    p = p * r + std.simd.f32x8.splat(4.1665795894e-2)
+    p = p * r + std.simd.f32x8.splat(1.6666665459e-1)
+    p = p * r + std.simd.f32x8.splat(5.0000001201e-1)
+    let y = p * r * r + r + std.simd.f32x8.splat(1.0)
+    // 2^n は、指数部に n + 127 を置いた f32 のビット列。
+    let bits = [0u8; 32]
+    ((n + std.simd.f32x8.splat(127.0)) * std.simd.f32x8.splat(8388608.0)).to_i32().store(mut bits, 0)
+    y * std.simd.f32x8.load(bits, 0)
+}
+
+/// xs ← e^xs
+priv fn exps(mut xs: [f32]) {
+    let i = 0u64
+    while xs.len() - i >= 8 {
+        exp8(std.simd.f32x8.load_slice(xs, i)).store_slice(mut xs, i)
+        i += 8
+    }
+    for j in i..xs.len() { xs[j] = std.f32.exp(xs[j]) }
+}
+
+/// y ← y + a ∘ b
+@inline
+priv fn mul_add(a: [f32], b: [f32], mut y: [f32]) requires a.len() == y.len() && b.len() == y.len() {
+    let i = 0u64
+    while y.len() - i >= 8 {
+        (std.simd.f32x8.load_slice(y, i) + std.simd.f32x8.load_slice(a, i) * std.simd.f32x8.load_slice(b, i)).store_slice(mut y, i)
+        i += 8
+    }
+    for j in i..y.len() { y[j] += a[j] * b[j] }
+}
+
+/// y ← y ∘ b
+@inline
+priv fn mul_in(b: [f32], mut y: [f32]) requires b.len() == y.len() {
+    let i = 0u64
+    while y.len() - i >= 8 {
+        (std.simd.f32x8.load_slice(y, i) * std.simd.f32x8.load_slice(b, i)).store_slice(mut y, i)
+        i += 8
+    }
+    for j in i..y.len() { y[j] *= b[j] }
+}
+
+/// s ← 1 / (1 + e^−x)
+priv fn logistics(x: [f32], mut s: [f32]) requires x.len() == s.len() {
+    let i = 0u64
+    let one = std.simd.f32x8.splat(1.0)
+    while x.len() - i >= 8 {
+        (one / (one + exp8(-std.simd.f32x8.load_slice(x, i)))).store_slice(mut s, i)
+        i += 8
+    }
+    for j in i..x.len() { s[j] = 1.0 / (1.0 + std.f32.exp(-x[j])) }
+}
+
+/// x ← αx
+@inline
+priv fn scale(alpha: f32, mut x: [f32]) {
+    let by = std.simd.f32x8.splat(alpha)
+    let i = 0u64
+    while x.len() - i >= 8 {
+        (std.simd.f32x8.load_slice(x, i) * by).store_slice(mut x, i)
+        i += 8
+    }
+    for j in i..x.len() { x[j] *= alpha }
+}
+
+/// xs[to..to + n] ← α xs[from..from + n] + y, where y has n elements and the two ranges do not overlap.
+priv fn shifted(mut xs: [f32], to: u64, from: u64, alpha: f32, y: [f32])
+    requires (to + y.len() <= from || from + y.len() <= to) && to + y.len() <= xs.len() && from + y.len() <= xs.len() {
+    let by = std.simd.f32x8.splat(alpha)
+    let i = 0u64
+    while y.len() - i >= 8 {
+        (std.simd.f32x8.load_slice(xs, from + i) * by + std.simd.f32x8.load_slice(y, i)).store_slice(mut xs, to + i)
+        i += 8
+    }
+    for j in i..y.len() { xs[to + j] = alpha * xs[from + j] + y[j] }
+}

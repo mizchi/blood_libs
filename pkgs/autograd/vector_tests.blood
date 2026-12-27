@@ -1,0 +1,18 @@
+namespace autograd
+
+test "exps stays within 2 ulp of std.f32.exp" {
+    let xs: Vec<f32> = []
+    let x = -87.0f32
+    while x < 88.0 {
+        xs.push(x)
+        x += 0.01373
+    }
+    for x in [0.0f32, -0.0, 1e-7, -1e-7, 0.5, -0.5, 0.6931472, -0.6931472, 1.0, -1.0, -20.0, 20.0] { xs.push(x) }
+    let ys = xs.clone()
+    exps(mut ys)
+    for i in 0..xs.len() {
+        let want = std.f32.exp(xs[i])
+        let gap = (ys[i] - want).abs() / want
+        assert gap < 2.4e-7
+    }
+}
