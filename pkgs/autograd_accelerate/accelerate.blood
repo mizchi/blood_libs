@@ -1,0 +1,18 @@
+namespace autograd_accelerate
+
+/// Both functions read only the caller's buffers and write only `c`.
+pub shareable extern service Native {
+    fn available() -> u32 = "blood_autograd_accelerate_available"
+    fn sgemm(a: [f32], ta: u32, b: [f32], tb: u32, beta: f32, mut c: [f32], m: u64, k: u64, n: u64) -> u32 = "blood_autograd_accelerate_sgemm"
+}
+
+/// Whether products go to Accelerate. False outside Apple's systems, where `Accelerate` falls back to Blood.
+pub fn available() -> bool needs { Native } { Native.available() != 0 }
+
+/// Matrix products with `cblas_sgemm` of Apple's Accelerate.
+pub layer Accelerate: autograd.Products needs { Native } {
+    fn sgemm(a: [f32], ta: bool, b: [f32], tb: bool, beta: f32, mut c: [f32], m: u64, k: u64, n: u64) {
+        if Native.sgemm(a, if ta { 1u32 } else { 0 }, b, if tb { 1u32 } else { 0 }, beta, mut c, m, k, n) != 0 { return }
+        autograd.portable_sgemm(a, ta, b, tb, beta, mut c, m, k, n)
+    }
+}

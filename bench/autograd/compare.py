@@ -2,10 +2,11 @@
 
     just charlm-bench
 
-runs it for windows of 64 and 512 characters, on one CPU thread, on the threads PyTorch picks, and on the GPU (mps).
+runs it for windows of 64 and 512 characters, with Blood alone and with Accelerate, against PyTorch on one CPU thread, on the threads PyTorch picks, and on the GPU (mps).
 """
 import argparse
 import inspect
+import os
 import statistics
 import time
 
@@ -101,5 +102,5 @@ if __name__ == "__main__":
         theirs = weights[name + "/losses"].tolist()
         far = max(abs(x - y) for x, y in zip(losses, theirs))
         # 最初の 1 回は準備の時間を含むので除く。
-        print(f"{window}\t{name}\tPyTorch {how}\t{statistics.median(ms[1:]):.1f}"
+        print(f"{os.path.basename(a.trace)}\t{window}\t{name}\tPyTorch {how}\t{statistics.median(ms[1:]):.1f}"
               f"\tBlood\t{statistics.median(weights[name + '/ms'].tolist()[1:]):.1f}\tloss gap {far:.1e}\tfirst {losses[0]:.5f} {theirs[0]:.5f}", flush=True)

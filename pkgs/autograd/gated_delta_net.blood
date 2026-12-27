@@ -30,7 +30,7 @@ pub struct Memory { write: Write = .Replace, decay: bool = true }
 
 /// Runs the layer on `x`, whose sequences are `steps` rows each. `p` is in the order of `layer_params`.
 pub fn Tape.layer(mut t: Tape, s: LayerSize, p: [Var], x: Var, steps: u64, memory: Memory = Memory {}) -> Var
-    requires p.len() == 14 && s.heads > 0 && s.hidden % s.heads == 0 {
+    needs { Products } requires p.len() == 14 && s.heads > 0 && s.hidden % s.heads == 0 {
     let h = t.norm(s, x, p[0])
     let attended = t.gated_delta_net(s, p, h, steps, memory)
     let mid = t.add(x, attended)
@@ -38,7 +38,7 @@ pub fn Tape.layer(mut t: Tape, s: LayerSize, p: [Var], x: Var, steps: u64, memor
 }
 
 /// The second half of every layer: x + down(silu(gate(x)) · up(x)), after a normalization.
-fn Tape.feed_forward(mut t: Tape, s: LayerSize, x: Var, norm: Var, down: Var, gate: Var, up: Var) -> Var {
+fn Tape.feed_forward(mut t: Tape, s: LayerSize, x: Var, norm: Var, down: Var, gate: Var, up: Var) -> Var needs { Products } {
     let h = t.norm(s, x, norm)
     let a = t.linear(h, gate)
     let a = t.silu(a)
@@ -55,7 +55,7 @@ pub fn Tape.norm(mut t: Tape, s: LayerSize, x: Var, w: Var) -> Var {
     t.add(y, more)
 }
 
-priv fn Tape.gated_delta_net(mut t: Tape, s: LayerSize, p: [Var], h: Var, steps: u64, memory: Memory) -> Var {
+priv fn Tape.gated_delta_net(mut t: Tape, s: LayerSize, p: [Var], h: Var, steps: u64, memory: Memory) -> Var needs { Products } {
     let dim = s.hidden / s.heads
     let mixed = t.linear(h, p[6])
     let conv = t.causal_conv(mixed, p[2], steps)

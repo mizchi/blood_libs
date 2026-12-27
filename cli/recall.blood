@@ -52,7 +52,7 @@ priv fn Model.new(seed: u64, memory: autograd.Memory) -> Model {
 }
 
 /// 質問の行だけの、値ごとの点数。
-priv fn Model.scores(m: Model, mut t: autograd.Tape, b: Batch) -> (Vec<autograd.Var>, autograd.Var) {
+priv fn Model.scores(m: Model, mut t: autograd.Tape, b: Batch) -> (Vec<autograd.Var>, autograd.Var) needs { autograd.Products } {
     let p: Vec<autograd.Var> = []
     for x in m.params { p.push(t.leaf(x.value)) }
     let k = t.rows(p[0], b.keys)
@@ -67,7 +67,7 @@ priv fn Model.scores(m: Model, mut t: autograd.Tape, b: Batch) -> (Vec<autograd.
 
 priv struct Score { rewritten: f64, once: f64, loss: f64 }
 
-priv fn Model.train(mut m: Model, steps: u64, seed: u64, optimizer: blood_libs.ml.Optimizer) {
+priv fn Model.train(mut m: Model, steps: u64, seed: u64, optimizer: blood_libs.ml.Optimizer) needs { autograd.Products } {
     let r = rng.Pcg64.seeded(seed + 1000)
     let trainer = blood_libs.ml.Trainer.new(optimizer)
     let t = autograd.Tape.new()
@@ -82,7 +82,7 @@ priv fn Model.train(mut m: Model, steps: u64, seed: u64, optimizer: blood_libs.m
 }
 
 /// 学習には使わない 16 組の問題で採点する。
-priv fn Model.score(m: Model) -> Score {
+priv fn Model.score(m: Model) -> Score needs { autograd.Products } {
     let r = rng.Pcg64.seeded(999999)
     let right = [0u64; 2]
     let asked = [0u64; 2]
@@ -107,7 +107,7 @@ priv fn Model.score(m: Model) -> Score {
 }
 
 /// 重みと、1 組の問題とその点数を書き出す。tests/autograd/check.py が transformers で同じ点数になるかを見る。
-priv fn Model.save(m: Model, path: str) needs { std.sys.Fs } fails { std.sys.IoError, safetensors.Error } {
+priv fn Model.save(m: Model, path: str) needs { autograd.Products, std.sys.Fs } fails { std.sys.IoError, safetensors.Error } {
     let r = rng.Pcg64.seeded(999999)
     let b = Batch.draw(mut r)
     let t = autograd.Tape.new()
@@ -132,7 +132,7 @@ priv fn percent(x: f64) -> str {
     "${n / 10}.${n % 10}%"
 }
 
-priv fn run(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, std.Overflow, safetensors.Error } {
+priv fn run(args: [str]) -> u8 needs { autograd.Products, std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, std.Overflow, safetensors.Error } {
     let steps = 300u64
     let seed = 1u64
     let optimizer = blood_libs.ml.Optimizer.Muon
@@ -147,7 +147,7 @@ priv fn run(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.tasks.Task
             "--optimizer" if value == "adamw" => { optimizer = .AdamW }
             "--save" if value != "" => { save = .Some(value.to_owned()) }
             _ => {
-                std.sys.Stdio.eprintln("just recall [--steps 300] [--seed 1] [--optimizer muon|adamw] [--save FILE.safetensors]")
+                std.sys.Stdio.eprintln("just recall [--accelerate] [--steps 300] [--seed 1] [--optimizer muon|adamw] [--save FILE.safetensors]")
                 return 2
             }
         }
@@ -177,5 +177,10 @@ priv fn run(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.tasks.Task
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow, safetensors.Error } {
-    provide { std.tasks.PoolTasks } { run(std.os.args())? }
+    let (accelerate, args) = blood_libs.ml.accelerate(std.os.args())
+    if accelerate {
+        provide { std.tasks.PoolTasks, autograd_accelerate.Native, autograd_accelerate.Accelerate } { run(args)? }
+    } else {
+        provide { std.tasks.PoolTasks, autograd.Portable } { run(args)? }
+    }
 }

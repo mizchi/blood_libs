@@ -1,10 +1,10 @@
 namespace autograd
 
 /// Fills the gradients of everything that `loss` was made from. `loss` has one element.
-pub fn Tape.backward(mut t: Tape, loss: Var) requires t.values[loss.id].data.len() == 1 { t.pull(loss, [1.0f32]) }
+pub fn Tape.backward(mut t: Tape, loss: Var) needs { Products } requires t.values[loss.id].data.len() == 1 { t.pull(loss, [1.0f32]) }
 
 /// Like `backward`, for a value of any shape, given the gradient of the loss with respect to it.
-pub fn Tape.pull(mut t: Tape, from_var: Var, seed: [f32]) requires seed.len() == t.values[from_var.id].data.len() {
+pub fn Tape.pull(mut t: Tape, from_var: Var, seed: [f32]) needs { Products } requires seed.len() == t.values[from_var.id].data.len() {
     for g in mut t.grads { for x in mut g { x = 0.0 } }
     for i in 0..seed.len() { t.grads[from_var.id][i] = seed[i] }
     for back in 0..from_var.id + 1 {
@@ -18,7 +18,7 @@ pub fn Tape.pull(mut t: Tape, from_var: Var, seed: [f32]) requires seed.len() ==
     }
 }
 
-priv fn Tape.step(mut t: Tape, id: u64, op: Op, g: [f32]) {
+priv fn Tape.step(mut t: Tape, id: u64, op: Op, g: [f32]) needs { Products } {
     match op {
         .Leaf => {}
         .Linear { x, w } => {

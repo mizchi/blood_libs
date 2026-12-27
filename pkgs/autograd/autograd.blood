@@ -69,7 +69,7 @@ pub fn Tape.leaf(mut t: Tape, x: Tensor) -> Var { record(mut t, .Leaf, x.clone()
 
 /// x Wᵀ: `w` has one row for each output, as in PyTorch.
 pub fn Tape.linear(mut t: Tape, x: Var, w: Var) -> Var
-    requires t.values[x.id].cols == t.values[w.id].cols {
+    needs { Products } requires t.values[x.id].cols == t.values[w.id].cols {
     let rows = t.values[x.id].rows
     let cols = t.values[w.id].rows
     let out = Tensor.filled(rows, cols, 0.0)
@@ -78,17 +78,8 @@ pub fn Tape.linear(mut t: Tape, x: Var, w: Var) -> Var
 }
 
 /// C ← AB + βC, where A is m × k and B is k × n after the transpositions.
-priv fn product(a: [f32], ta: bool, b: [f32], tb: bool, beta: f32, mut c: [f32], m: u64, k: u64, n: u64) {
-    let left = if ta { blas.Layout.col_major(m, k) } else { blas.Layout.row_major(m, k) }
-    let right = blas.Layout.row_major(k, n)
-    let packed: Vec<f32> = []
-    if tb {
-        // sgemm が SIMD を使うのは、右の行列の行が連続しているときだけ。
-        packed = Vec.filled(k * n, 0.0f32)
-        for j in 0..n { for i in 0..k { packed[i * n + j] = b[j * k + i] } }
-    }
-    let done = try blas.sgemm(1.0, left.bind(a), right.bind(if tb { packed[..] } else { b }), beta, mut c, blas.Layout.row_major(m, n))
-    assert done.is_ok()
+priv fn product(a: [f32], ta: bool, b: [f32], tb: bool, beta: f32, mut c: [f32], m: u64, k: u64, n: u64) needs { Products } {
+    Products.sgemm(a, ta, b, tb, beta, mut c, m, k, n)
 }
 
 priv fn repeats(a: Tensor, b: Tensor) -> bool { (b.rows == a.rows || b.rows == 1) && b.cols > 0 && a.cols % b.cols == 0 }

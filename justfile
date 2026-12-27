@@ -71,10 +71,12 @@ charlm-bench:
     for window in 64 512; do
         just charlm --trace dist/charlm-$window.safetensors --steps 30 --window $window
         for how in "--threads 1" "" "--device mps"; do python3 bench/autograd/compare.py dist/charlm-$window.safetensors $how; done
+        just charlm --accelerate --trace dist/charlm-$window-accelerate.safetensors --steps 30 --window $window
+        python3 bench/autograd/compare.py dist/charlm-$window-accelerate.safetensors --threads 1
     done
 
 autograd-test:
-    blood test pkgs/autograd pkgs/safetensors --engine native
+    blood test pkgs/autograd pkgs/autograd_accelerate pkgs/safetensors --engine native
 
 linalg-gpu-test:
     bash tests/wgpu/run.sh compute

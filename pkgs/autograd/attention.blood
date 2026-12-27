@@ -128,7 +128,7 @@ pub fn attention_params(s: LayerSize, a: AttentionSize) -> Vec<(str, u64, u64)> 
 }
 
 /// A decoder layer of Qwen3.5 with gated softmax attention. `p` is in the order of `attention_params`.
-pub fn Tape.attention_layer(mut t: Tape, s: LayerSize, a: AttentionSize, p: [Var], x: Var, steps: u64) -> Var requires p.len() == 11 {
+pub fn Tape.attention_layer(mut t: Tape, s: LayerSize, a: AttentionSize, p: [Var], x: Var, steps: u64) -> Var needs { Products } requires p.len() == 11 {
     let h = t.norm(s, x, p[0])
     let both = t.linear(h, p[9])
     let q = t.columns(both, 0, a.head_dim, every: a.head_dim * 2)

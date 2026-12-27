@@ -2,13 +2,15 @@
 
 Trains small models on the CPU: reverse-mode differentiation of FP32 matrices, the two kinds of layer of Qwen3.5 (Gated DeltaNet and softmax attention), and the Muon and AdamW optimizers.
 
-Written here, for [Blood](https://blood-lang.org/) 0.0.25. The products come from [`blas`](../blas).
+Written here, for [Blood](https://blood-lang.org/) 0.0.25. The matrix products come from [`blas`](../blas), or from Apple's Accelerate through [`autograd_accelerate`](../autograd_accelerate).
 
 ```sh
 blood pkg add github:mizchi/blood_libs@autograd-v0.1.0 --path pkgs/autograd
 ```
 
 Add `blas` and `autograd` with `--caps Scheduler`, which `blas` asks for because of its parallel routines. Training itself runs without a task pool.
+
+A function that computes on a tape declares `needs { autograd.Products }`, the service that multiplies matrices. `main` or a test provides `autograd.Portable`, which uses `blas`, or the layer of `autograd_accelerate`.
 
 ```blood
 // Learn y = 2x.
@@ -17,7 +19,7 @@ let x = autograd.Tensor.new(3, 1, [1.0f32, 2.0, 3.0])
 let minus_y = autograd.Tensor.new(3, 1, [-2.0f32, -4.0, -6.0])
 let adam = autograd.AdamW.new(0.1)
 let tape = autograd.Tape.new()
-for _ in 0..200u64 {
+provide { autograd.Portable } { for _ in 0..200u64 {
     tape.clear()
     let weight = tape.leaf(w)
     let input = tape.leaf(x)
@@ -27,7 +29,7 @@ for _ in 0..200u64 {
     let squares = tape.mul(off, off)
     tape.pull(squares, [1.0f32, 1.0, 1.0])
     adam.step(0, mut w, tape.grad(weight))
-}
+} }
 assert (w.data[0] - 2.0).abs() < 0.01
 ```
 
@@ -40,6 +42,7 @@ assert (w.data[0] - 2.0).abs() < 0.01
 | `Tape.attention`, `Tape.rope` | Softmax attention over the past, with shared key and value heads, and rotary positions |
 | `Tape.layer`, `Tape.attention_layer` | The Gated DeltaNet and the softmax decoder layers of [Qwen3.5](https://huggingface.co/Qwen/Qwen3.5-0.8B), with the names of its checkpoints |
 | `DeltaState`, `AttentionState` | Run the same layers one step at a time after the training, without a tape |
+| `Products`, `Portable` | The service for matrix products and its layer in Blood |
 | Optimizers | [Muon](https://kellerjordan.github.io/posts/muon/) for the matrices inside a network, AdamW for the rest |
 
 ## Why the delta rule
@@ -94,16 +97,16 @@ Training takes 1 to 4 minutes, depending on the window and on what else the mach
 
 Time for one update of 1,024 characters, which includes the forward pass, the backward pass and both optimizers. The weights and characters are the same in each column, and PyTorch 2.16.0 runs the layers of transformers 5.27.1. Medians of 29 updates on an Apple M3 Pro, in milliseconds. Each Blood model runs on one thread.
 
-| Layers | Window | Blood | PyTorch, 1 thread | PyTorch, 6 threads | PyTorch, GPU (mps) |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| 3 linear + 1 softmax | 64 | 117 | 29 | 33 | 18 |
-| 4 linear | 64 | 124 | 34 | 34 | 18 |
-| 4 softmax | 64 | 95 | 14 | 18 | 15 |
-| 3 linear + 1 softmax | 512 | 133 | 39 | 44 | 28 |
-| 4 linear | 512 | 124 | 41 | 47 | 32 |
-| 4 softmax | 512 | 162 | 31 | 24 | 15 |
+| Layers | Window | Blood | Blood, Accelerate | PyTorch, 1 thread | PyTorch, 6 threads | PyTorch, GPU (mps) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 3 linear + 1 softmax | 64 | 117 | 48 | 29 | 33 | 18 |
+| 4 linear | 64 | 122 | 53 | 34 | 34 | 18 |
+| 4 softmax | 64 | 94 | 34 | 14 | 18 | 15 |
+| 3 linear + 1 softmax | 512 | 131 | 64 | 39 | 44 | 28 |
+| 4 linear | 512 | 121 | 52 | 41 | 47 | 32 |
+| 4 softmax | 512 | 159 | 101 | 31 | 24 | 15 |
 
-Blood is 3 to 7 times slower than PyTorch on one thread. Six tenths of its time go to matrix products in [`blas`](../blas), which PyTorch leaves to Apple's Accelerate. With `cblas_sgemm` of Accelerate in place of `blas.sgemm`, an experiment that is not in this repository, Blood took 35 to 66 ms, and 101 ms for softmax with windows of 512. What is left is the backward pass element by element, `exp`, and attention, which Blood computes one key at a time.
+In Blood alone, six tenths of the time go to the matrix products of [`blas`](../blas). `just charlm --accelerate` and `just recall --accelerate` give them to `cblas_sgemm` of Apple's Accelerate, which PyTorch also uses, and train 1.6 to 2.5 times as fast. The rest of the gap is the backward pass element by element, `exp`, and attention, which Blood computes one key at a time.
 
 The losses of Blood and PyTorch are the same to within 1e-5 at first. Rounding differences then grow, to 2e-2 after 30 updates for the stack of linear layers with windows of 64, and stay below 1e-5 for the others. `just charlm-bench` repeats the measurement.
 
