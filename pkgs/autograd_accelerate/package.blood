@@ -1,0 +1,11 @@
+Package {
+    name: "autograd_accelerate"
+    version: "0.1.0"
+    caps: [.Scheduler]
+    deps: [Dep { name: "autograd", caps: [.Scheduler] }]
+    ffi: Ffi {
+        symbols: ["blood_autograd_accelerate_available", "blood_autograd_accelerate_sgemm"]
+        common: Link { c_sources: ["shim.c"], c_flags: ["-O2", "-std=c11", "-DACCELERATE_NEW_LAPACK"] }
+        macos: Link { frameworks: ["Accelerate"] }
+    }
+}

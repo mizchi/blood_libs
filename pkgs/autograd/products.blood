@@ -1,0 +1,28 @@
+namespace autograd
+
+/// Computes the matrix products of a tape and of Muon. `main` can declare `needs { autograd.Products }` to get `Portable`,
+/// or provide another layer, such as the one of `autograd_accelerate`.
+pub shareable service Products default Portable {
+    /// C ← AB + βC for row-major matrices, where A is m × k and B is k × n after the transpositions.
+    fn sgemm(a: [f32], ta: bool, b: [f32], tb: bool, beta: f32, mut c: [f32], m: u64, k: u64, n: u64)
+}
+
+/// Products in Blood, with `blas.sgemm`.
+pub layer Portable: Products {
+    fn sgemm(a: [f32], ta: bool, b: [f32], tb: bool, beta: f32, mut c: [f32], m: u64, k: u64, n: u64) { portable_sgemm(a, ta, b, tb, beta, mut c, m, k, n) }
+}
+
+/// What `Portable` does, for layers that fall back to it.
+pub fn portable_sgemm(a: [f32], ta: bool, b: [f32], tb: bool, beta: f32, mut c: [f32], m: u64, k: u64, n: u64)
+    requires a.len() == m * k && b.len() == k * n && c.len() == m * n {
+    let left = if ta { blas.Layout.col_major(m, k) } else { blas.Layout.row_major(m, k) }
+    let right = blas.Layout.row_major(k, n)
+    let packed: Vec<f32> = []
+    if tb {
+        // sgemm が SIMD を使うのは、右の行列の行が連続しているときだけ。
+        packed = Vec.filled(k * n, 0.0f32)
+        for j in 0..n { for i in 0..k { packed[i * n + j] = b[j * k + i] } }
+    }
+    let done = try blas.sgemm(1.0, left.bind(a), right.bind(if tb { packed[..] } else { b }), beta, mut c, blas.Layout.row_major(m, n))
+    assert done.is_ok()
+}

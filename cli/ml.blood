@@ -1,0 +1,59 @@
+/// What the models of `recall` and `charlm` share.
+namespace blood_libs.ml
+
+pub struct Param { name: str, value: autograd.Tensor }
+
+pub fn random(mut r: rng.Pcg64, name: str, rows: u64, cols: u64, deviation: f64) -> Param {
+    let value = autograd.Tensor.filled(rows, cols, 0.0)
+    for x in mut value.data { x = distr.normal(mut r, 0.0, deviation).to_f32() }
+    Param { name: name.clone(), value }
+}
+
+/// The parameters of one layer, whose names start with `prefix`.
+pub fn add_layer(mut params: Vec<Param>, mut r: rng.Pcg64, prefix: str, names: [(str, u64, u64)]) {
+    for (name, rows, cols) in names {
+        let deviation = if rows > 1 { 1.0 / cols.to_f64().sqrt() } else { 0.0 }
+        let p = random(mut r, "$prefix$name", rows, cols, deviation)
+        match name {
+            "linear_attn.norm.weight" => { for x in mut p.value.data { x = 1.0 } }
+            // 1 ステップで失う量を約 2% から始める。
+            "linear_attn.dt_bias" => { for x in mut p.value.data { x = -4.0 } }
+            // 畳み込みは、今のステップをそのまま通す形から始める。
+            "linear_attn.conv1d.weight" => { for i in 0..p.value.data.len() { p.value.data[i] = if i % cols == cols - 1 { 1.0 } else { 0.0 } } }
+            _ => {}
+        }
+        params.push(p)
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Optimizer { Muon, AdamW }
+
+pub fn Optimizer.name(o: Optimizer) -> str { if o == .Muon { "Muon" } else { "AdamW" } }
+
+pub struct Trainer { optimizer: Optimizer, adam: autograd.AdamW, muon: autograd.Muon }
+
+pub fn Trainer.new(optimizer: Optimizer) -> Trainer { Trainer { optimizer, adam: autograd.AdamW.new(0.003), muon: autograd.Muon.new(0.02) } }
+
+/// 層の中の行列は Muon、残りは AdamW が受け持つ。
+priv fn is_hidden(name: str) -> bool {
+    name.ends_with("_proj.weight") || name.ends_with("_proj_qkv.weight") || name.ends_with("_proj_z.weight")
+}
+
+/// Updates every parameter with its gradient on the tape. `vars` is in the order of `params`.
+pub fn Trainer.step(mut o: Trainer, mut params: Vec<Param>, t: autograd.Tape, vars: [autograd.Var]) needs { autograd.Products } {
+    let hidden = 0u64
+    for i in 0..vars.len() {
+        if o.optimizer == .Muon && is_hidden(params[i].name) {
+            o.muon.step(hidden, mut params[i].value, t.grad(vars[i]))
+            hidden += 1
+        } else { o.adam.step(i - hidden, mut params[i].value, t.grad(vars[i])) }
+    }
+}
+
+/// `--accelerate` asks for the matrix products of Apple's Accelerate. Returns whether it is there, and the other arguments.
+pub fn accelerate(args: [str]) -> (bool, Vec<str>) {
+    let rest: Vec<str> = []
+    for a in args { if a != "--accelerate" { rest.push(a.clone()) } }
+    (rest.len() < args.len(), rest)
+}

@@ -4,7 +4,7 @@ My personal collection of libraries for [Blood](https://blood-lang.org/) 0.0.25.
 
 | | [My picks](#my-picks) | [Ports of the top crates](#ports-of-the-top-crates) |
 |---|---|---|
-| What is in it | 45 packages | 182 crates from crates.io, as 157 packages |
+| What is in it | 47 packages | 182 crates from crates.io, as 157 packages |
 | How they were chosen | By hand: libraries I keep reaching for, and that seemed to suit Blood | By rank: from the most downloaded crates, those that Blood does not already cover |
 | How they were made | Ported from my MoonBit libraries, or written here | Ported mechanically, going down the ranking |
 
@@ -52,6 +52,9 @@ The libraries I reach for out of habit, as far as they seemed to suit Blood.
 | [`blas_avx512`](pkgs/blas_avx512) | Optional AVX-512 FP64 kernel with runtime CPU dispatch | Written here |
 | [`blas_wgpu`](pkgs/blas_wgpu) | Optional tiled FP32 matrix multiplication with WebGPU compute | Written here |
 | [`lapack`](pkgs/lapack) | Parallel pivoted LU with optional look-ahead, mixed refinement, Cholesky, QR, least squares and symmetric eigenpairs | [Linear algebra design](https://github.com/mizchi/playground/tree/main/2026-12-20-linalg-lib-design) |
+| [`autograd`](pkgs/autograd) | Trains small models on the CPU, with Gated DeltaNet and softmax attention, and the Muon and AdamW optimizers | Written here, after [Qwen3.5](https://huggingface.co/Qwen/Qwen3.5-0.8B) and [PyTorch](https://pytorch.org/) |
+| [`autograd_accelerate`](pkgs/autograd_accelerate) | Optional matrix products of Apple's Accelerate for `autograd` | Written here |
+| [`safetensors`](pkgs/safetensors) | Reads and writes the weights of models in the format of Hugging Face | Written here, after [safetensors](https://crates.io/crates/safetensors) |
 | [`game_loop`](pkgs/game_loop) | Frame pacing, input bindings, tweens, animation time and seeded random numbers | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/kagura) |
 | [`pathfinding`](pkgs/pathfinding) | A* paths, weighted reachability and line traversal on rectangular grids | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/kagura) |
 | [`maxrects`](pkgs/maxrects) | Packs rectangles into a fixed area with the MaxRects best short side fit rule | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/kagura) |
@@ -97,6 +100,8 @@ just engine-smoke
 
 [`blas`](pkgs/blas) and [`lapack`](pkgs/lapack) provide serial and parallel CPU operations in pure Blood. The default DGEMM uses FP64. A reusable workspace can tune the block sizes and parallel threshold on the host. [`blas_avx512`](pkgs/blas_avx512) adds an optional native kernel. Select Ozaki-II explicitly to run the INT8 implementation. Both use the same layout for row-major, column-major, transposed and padded matrices. Run `just linalg-test` for native tests or `just linalg-bench` to [compare with system BLAS and LAPACK](bench/linalg) on identical inputs. For FP32 on a compute device, see [blas_wgpu](pkgs/blas_wgpu) and run `just linalg-gpu-test` or `just linalg-gpu-bench`. On macOS, [metal_mps](pkgs/metal_mps) is faster: run `just metal-test` or `just metal-bench`.
 
+[`autograd`](pkgs/autograd) learns from examples. `just recall` trains four small models in seconds and shows [which kind of linear attention can overwrite what it remembers](pkgs/autograd#why-the-delta-rule). `just charlm` [mixes linear and softmax attention](pkgs/autograd#mixing-both-kinds-of-attention) and learns to write. `just recall-check` gives the trained weights to transformers in Python and compares the scores. `--accelerate` trains [faster on macOS](pkgs/autograd#speed).
+
 ### Kagura
 
 The nine packages from `game_loop` through `game_audio` work without a window, GPU or audio device. They come from the [Blood port](https://github.com/mizchi/gamedesign/tree/main/experiments/blood) of [mizchi/kagura](https://github.com/mizchi/kagura). The tests include reference results from the MoonBit engine. To run the pathfinding tests alone, use `blood test pkgs/pathfinding`.
@@ -114,7 +119,7 @@ just wgpu-compare ../kagura  # render the same scenes in MoonBit and Blood and c
 
 [Lantern Run](tests/game/lantern) is a playable example. Jump over the spikes and catch ten lights on the way to the shrine. Space, Up, W, Enter or gamepad A start a run or jump. The left mouse button works on the menu and jumps during play. P or gamepad Start pauses and resumes. Escape exits.
 
-Follow the [GLFW setup guide](pkgs/wgpu_glfw). The game script also prepares [miniaudio](pkgs/audio_native). Set `LANTERN_FONT` to a Japanese font file to show the Japanese hint. The default uses the built-in pixel font. Screenshots use the same update and draw functions as live play.
+It runs on Apple silicon Macs and Linux x86_64. On Linux, first follow the [GLFW setup guide](pkgs/wgpu_glfw). The game script also prepares [miniaudio](pkgs/audio_native). Set `LANTERN_FONT` to a Japanese font file to show the Japanese hint. The default uses the built-in pixel font. Screenshots use the same update and draw functions as live play.
 
 ```sh
 just game

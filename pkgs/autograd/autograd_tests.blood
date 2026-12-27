@@ -1,0 +1,198 @@
+namespace autograd
+
+/// The largest difference, as a part of the largest expected number.
+priv fn gap(got: [f32], want: [f32]) -> f32 {
+    assert got.len() == want.len()
+    let far = 0.0f32
+    let top = 0.0f32
+    for i in 0..got.len() {
+        far = std.num.max(far, (got[i] - want[i]).abs())
+        top = std.num.max(top, want[i].abs())
+    }
+    far / top
+}
+
+/// Runs a layer on the weights of a file from tests/autograd/fixtures.py, and compares what comes out and all gradients.
+priv fn check_layer(path: str, names: [(str, u64, u64)], f: |mut Tape, [Var], Var| -> Var) needs { Products, std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, safetensors.Error } {
+    let bytes = std.sys.Fs.read(path)?
+    let file = safetensors.parse(bytes)?
+    let t = Tape.new()
+    let x = t.leaf(Tensor.new(12, 16, file.find("x")?.to_f32(bytes)?))
+    let p: Vec<Var> = []
+    for (name, rows, cols) in names { p.push(t.leaf(Tensor.new(rows, cols, file.find(name)?.to_f32(bytes)?))) }
+    let y = f(mut t, p, x)
+    assert gap(t.value(y).data, file.find("y")?.to_f32(bytes)?) < 0.00001
+    t.pull(y, file.find("pull")?.to_f32(bytes)?)
+    assert gap(t.grad(x), file.find("grad.x")?.to_f32(bytes)?) < 0.00001
+    for i in 0..names.len() {
+        let far = gap(t.grad(p[i]), file.find("grad.${names[i].0}")?.to_f32(bytes)?)
+        std.r#test.assert_eq(names[i].0, far < 0.00001, true)
+    }
+}
+
+priv const SMALL: LayerSize = LayerSize { hidden: 16, heads: 2, mlp: 24 }
+
+test "a Gated DeltaNet layer and its gradients equal those of Qwen3.5 in transformers" {
+    provide { Portable } {
+        provide { std.sys.SystemFs } {
+            check_layer("pkgs/autograd/testdata/layer.safetensors", layer_params(SMALL)) { mut t, p, x => t.layer(SMALL, p, x, 6) }?
+        }
+    }
+}
+
+test "an attention layer and its gradients equal those of Qwen3.5 in transformers" {
+    provide { Portable } {
+        provide { std.sys.SystemFs } {
+            let a = AttentionSize { heads: 4, kv_heads: 2, head_dim: 16, rotary: 4 }
+            check_layer("pkgs/autograd/testdata/attention.safetensors", attention_params(SMALL, a)) { mut t, p, x => t.attention_layer(SMALL, a, p, x, 6) }?
+        }
+    }
+}
+
+/// Feeds both sequences of a file step by step, each with a fresh state.
+priv fn check_steps(path: str, names: [(str, u64, u64)], f: |[Tensor], [f32]| -> Vec<f32>) needs { std.sys.Fs } fails { std.sys.IoError, safetensors.Error } {
+    let bytes = std.sys.Fs.read(path)?
+    let file = safetensors.parse(bytes)?
+    let p: Vec<Tensor> = []
+    for (name, rows, cols) in names { p.push(Tensor.new(rows, cols, file.find(name)?.to_f32(bytes)?)) }
+    let got = f(p, file.find("x")?.to_f32(bytes)?)
+    assert gap(got, file.find("y")?.to_f32(bytes)?) < 0.00001
+}
+
+test "layers give the same output one step at a time" {
+    provide { std.sys.SystemFs } {
+        check_steps("pkgs/autograd/testdata/layer.safetensors", layer_params(SMALL)) { p, x =>
+            let out: Vec<f32> = []
+            for s in 0..2u64 {
+                let m = DeltaState.new(SMALL)
+                let size = m.bytes()
+                for i in s * 6..s * 6 + 6 { for y in m.step(SMALL, p, x[i * 16..(i + 1) * 16]) { out.push(y) } }
+                assert m.bytes() == size
+            }
+            out
+        }?
+        let a = AttentionSize { heads: 4, kv_heads: 2, head_dim: 16, rotary: 4 }
+        check_steps("pkgs/autograd/testdata/attention.safetensors", attention_params(SMALL, a)) { p, x =>
+            let out: Vec<f32> = []
+            for s in 0..2u64 {
+                let m = AttentionState.new()
+                for i in s * 6..s * 6 + 6 { for y in m.step(SMALL, a, p, x[i * 16..(i + 1) * 16]) { out.push(y) } }
+                assert m.bytes() == 6 * 2 * 2 * 16 * 4
+            }
+            out
+        }?
+    }
+}
+
+test "attention does not see later steps or other sequences" {
+    provide { Portable } {
+        let x = Tensor.filled(6, 4, 0.0)
+        for i in 0..x.data.len() { x.data[i] = std.f32.sin(i.to_f32()) }
+        let t = Tape.new()
+        let a = t.leaf(x)
+        let before = t.attention(a, a, a, 2, 2, 3)
+        for j in 0..4u64 { x.data[2 * 4 + j] = 9.0 }
+        let b = t.leaf(x)
+        let after = t.attention(b, b, b, 2, 2, 3)
+        let (old, new) = (t.value(before).data[..], t.value(after).data[..])
+        assert old[0..8] == new[0..8] && old[12..24] == new[12..24]
+        assert old[8..12] != new[8..12]
+    }
+}
+
+test "optimizers take the same three steps as PyTorch" {
+    provide { Portable } {
+        provide { std.sys.SystemFs } {
+            let bytes = std.sys.Fs.read("pkgs/autograd/testdata/optim.safetensors")?
+            let file = safetensors.parse(bytes)?
+            for (name, rows, cols) in [("wide", 4u64, 9u64), ("tall", 9, 4)] {
+                let start = Tensor.new(rows, cols, file.find("$name.start")?.to_f32(bytes)?)
+                let a = start.clone()
+                let b = start.clone()
+                let adam = AdamW { lr: 0.02, decay: 0.1 }
+                let muon = Muon { lr: 0.02, decay: 0.1 }
+                for i in 0..3u64 {
+                    let g = file.find("$name.grad$i")?.to_f32(bytes)?
+                    adam.step(0, mut a, g)
+                    muon.step(0, mut b, g)
+                }
+                assert gap(a.data, file.find("$name.adamw")?.to_f32(bytes)?) < 0.00001
+                assert gap(b.data, file.find("$name.muon")?.to_f32(bytes)?) < 0.00001
+            }
+        }
+    }
+}
+
+test "writing a key again replaces its value only with the delta rule" {
+    for (write, kept) in [(Write.Replace, 5.0f32), (Write.Add, 7.0)] {
+        let t = Tape.new()
+        let key = t.leaf(Tensor.new(2, 2, [1.0f32, 0.0, 1.0, 0.0]))
+        let value = t.leaf(Tensor.new(2, 1, [2.0f32, 5.0]))
+        let beta = t.leaf(Tensor.filled(2, 1, 1.0))
+        let keep = t.leaf(Tensor.filled(2, 1, 0.0))
+        let y = t.delta_rule(key, key, value, beta, keep, 2, write)
+        assert t.value(y).data == [2.0f32, kept]
+    }
+}
+
+/// Compares the gradient of sum(pull · f(x)) with central differences.
+priv fn check(rows: u64, cols: u64, f: |mut Tape, Var| -> Var) needs { Products } {
+    let x = Tensor.filled(rows, cols, 0.0)
+    for i in 0..x.data.len() { x.data[i] = std.f32.sin(i.to_f32() * 1.7 + 0.4) }
+    let t = Tape.new()
+    let at = t.leaf(x)
+    let y = f(mut t, at)
+    let seed: Vec<f32> = []
+    for i in 0..t.value(y).data.len() { seed.push(std.f32.sin(i.to_f32() * 2.3 + 1.0)) }
+    t.pull(y, seed)
+    let want: Vec<f32> = []
+    for i in 0..x.data.len() {
+        let sides = [0.0f32, 0.0]
+        for side in 0..2u64 {
+            let moved = x.clone()
+            moved.data[i] += if side == 0 { -0.01f32 } else { 0.01 }
+            let u = Tape.new()
+            let start = u.leaf(moved)
+            let end = f(mut u, start)
+            sides[side] = dot(u.value(end).data, seed)
+        }
+        want.push((sides[1] - sides[0]) / 0.02)
+    }
+    assert gap(t.grad(at), want) < 0.005
+}
+
+test "gradients equal differences for the operations outside the layer" {
+    provide { Portable } {
+        check(3, 4) { mut t, x => t.cross_entropy(x, [1, 3, 0]) }
+        check(3, 4) { mut t, x => t.rows(x, [2, 0, 2]) }
+        check(3, 4) { mut t, x => t.mul(x, x) }
+        check(1, 2) { mut t, x =>
+            let a = t.leaf(Tensor.filled(3, 4, 0.7))
+            let b = t.mul(a, x)
+            t.add(b, x)
+        }
+        for write in [Write.Replace, .Add] {
+            check(4, 7) { mut t, x =>
+                let q = t.columns(x, 0, 2)
+                let k = t.columns(x, 2, 4)
+                let v = t.columns(x, 4, 5)
+                let beta = t.columns(x, 5, 6)
+                let decay = t.columns(x, 6, 7)
+                t.delta_rule(q, k, v, beta, decay, 2, write)
+            }
+        }
+    }
+}
+
+test "a cleared tape starts over" {
+    provide { Portable } {
+        let t = Tape.new()
+        let a = t.leaf(Tensor.filled(1, 1, 3.0))
+        let b = t.mul(a, a)
+        t.backward(b)
+        assert t.grad(a) == [6.0f32]
+        t.clear()
+        let c = t.leaf(Tensor.filled(1, 1, 2.0))
+        assert c == a && t.value(c).data == [2.0f32]
+    }
+}

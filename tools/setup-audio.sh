@@ -4,7 +4,9 @@ cd "$(dirname "$0")/.."
 dest=pkgs/audio_native/vendor
 version=0.11.24
 digest=c029554572ae71a94b7825ef1ab9bd7e646344a79e2e852a03f8b18e428c1443
-verify() { echo "$digest  $1" | sha256sum --check --status; }
+checksum=(sha256sum)
+if [[ $(uname) == Darwin ]]; then checksum=(shasum -a 256); fi
+verify() { echo "$digest  $1" | "${checksum[@]}" --check --status; }
 if [[ -f $dest/miniaudio.h ]] && verify "$dest/miniaudio.h"; then exit 0; fi
 mkdir -p "$dest"
 tmp=$(mktemp "$dest/header.XXXXXX")

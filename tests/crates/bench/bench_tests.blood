@@ -1,0 +1,12 @@
+namespace oracle.bench
+
+// 呼び出しの番号を結果にして、最後の周の値が返ることを確かめる。0 周なら、測る前に用意した 2 番目を返す。
+test "time returns the last pass" {
+    for passes in 0..6 {
+        let calls = [std.sync.Atomic.new(0u64)]
+        let c = Clock { passes, ns: 1 }
+        let last = time(mut c, calls, |n| n.fetch_add(1, .Relaxed) + 1)
+        assert last == c.passes + 2
+        if passes == 0 { assert c.ns == 0 }
+    }
+}

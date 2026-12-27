@@ -1,0 +1,57 @@
+namespace safetensors
+
+priv fn file(header: str, data: u64) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_u64_le(header.len())
+    out.push_str(header)
+    for _ in 0..data { out.push_byte(0) }
+    out.into_vec()
+}
+
+priv fn refusal(bytes: [u8]) -> Option<Error> {
+    match try parse(bytes) { .Ok(_) => .None, .Err(e) => .Some(e) }
+}
+
+test "safetensors round trip" {
+    let w = Writer.new()
+    w.metadata("format", "pt")
+    w.push_f32("b", [2, 1], [1.5f32, -2.0])?
+    w.push("a", .BF16, [2], [0x80u8, 0x3f, 0x00, 0xc0])?
+    w.push("half", .F16, [1], [0x00u8, 0x3e])?
+    let bytes = w.finish()
+    let h = parse(bytes)?
+    assert h.tensors.map { t => t.name.clone() } == ["b", "a", "half"]
+    assert h.metadata == [("format", "pt")]
+    assert h.find("b")?.shape == [2, 1] && h.find("b")?.to_f32(bytes)? == [1.5f32, -2.0]
+    assert h.find("a")?.to_f32(bytes)? == [1.0f32, -2.0]
+    assert h.find("half")?.to_f32(bytes)? == [1.5f32]
+    assert (h.find("b")?.start) % 8 == 0
+}
+
+test "safetensors writes the same bytes as the original" {
+    provide { std.sys.SystemFs } {
+        let bytes = std.sys.Fs.read("pkgs/autograd/testdata/layer.safetensors")?
+        let h = parse(bytes)?
+        let w = Writer.new()
+        for i in 0..h.tensors.len() {
+            let t = h.tensors[h.tensors.len() - 1 - i]
+            w.push(t.name, t.dtype, t.shape, t.bytes(bytes))?
+        }
+        assert w.finish() == bytes
+    }
+}
+
+test "safetensors refuses broken files" {
+    assert refusal([1u8, 2]) == .Some(.HeaderTooSmall)
+    assert refusal([255u8; 8]) == .Some(.HeaderTooLarge)
+    assert refusal([9u8, 0, 0, 0, 0, 0, 0, 0]) == .Some(.Header)
+    assert refusal(file("{", 0)) == .Some(.Header)
+    assert refusal(file(r#"{"a":{"dtype":"F99","shape":[1],"data_offsets":[0,4]}}"#, 4)) == .Some(.Dtype)
+    assert refusal(file(r#"{"a":{"dtype":"F32","shape":[2],"data_offsets":[0,4]}}"#, 4)) == .Some(.Shape)
+    assert refusal(file(r#"{"a":{"dtype":"F32","shape":[1],"data_offsets":[4,8]}}"#, 8)) == .Some(.Offsets)
+    assert refusal(file(r#"{"a":{"dtype":"F32","shape":[1],"data_offsets":[8,4]}}"#, 8)) == .Some(.Offsets)
+    assert refusal(file(r#"{"a":{"dtype":"F32","shape":[1],"data_offsets":[0,4]}}"#, 5)) == .Some(.Length)
+    assert refusal(file(r#"{"a":{"dtype":"F32","shape":[1],"data_offsets":[0,4]},"b":{"dtype":"F32","shape":[1],"data_offsets":[0,4]}}"#, 4)) == .Some(.Offsets)
+    assert refusal(file(r#"{"a":{"dtype":"F32","shape":[1],"data_offsets":[0,4]},"a":{"dtype":"F32","shape":[1],"data_offsets":[4,8]}}"#, 8)) == .Some(.Duplicate)
+    assert refusal(file(r#"{"a":{"dtype":"U8","shape":[0,9223372036854775807,4],"data_offsets":[0,0]}}"#, 0)) == .Some(.Shape)
+}

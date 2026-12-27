@@ -1,0 +1,186 @@
+namespace blood_libs.recall
+
+// 8 個のキーに 24 回書き、最後に書いた値を 8 回答える。書き込みは (キー, 値)、質問は (キー, BLANK) の 1 行。
+priv const KEYS: u64 = 8
+priv const VALUES: u64 = 16
+priv const WRITES: u64 = 24
+priv const READS: u64 = 8
+priv const STEPS: u64 = 32
+priv const BATCH: u64 = 32
+priv const SIZE: autograd.LayerSize = autograd.LayerSize { hidden: 64, heads: 4, mlp: 128 }
+
+priv struct Batch { keys: Vec<u64>, values: Vec<u64>, reads: Vec<u64>, answers: Vec<u64>, rewritten: Vec<bool> }
+
+priv fn Batch.draw(mut r: rng.Pcg64) -> Batch {
+    let b = Batch { keys: [], values: [], reads: [], answers: [], rewritten: [] }
+    for s in 0..BATCH {
+        let last = [0u64; 8]
+        let times = [0u64; 8]
+        let written: Vec<u64> = []
+        for _ in 0..WRITES {
+            let k = rng.below(mut r, KEYS)
+            let v = rng.below(mut r, VALUES)
+            last[k] = v
+            times[k] += 1
+            written.push(k)
+            b.keys.push(k)
+            b.values.push(v)
+        }
+        for i in 0..READS {
+            let k = written[rng.below(mut r, WRITES)]
+            b.keys.push(k)
+            b.values.push(VALUES)
+            b.reads.push(s * STEPS + WRITES + i)
+            b.answers.push(last[k])
+            b.rewritten.push(times[k] > 1)
+        }
+    }
+    b
+}
+
+priv struct Model { params: Vec<blood_libs.ml.Param>, memory: autograd.Memory }
+
+priv fn Model.new(seed: u64, memory: autograd.Memory) -> Model {
+    let r = rng.Pcg64.seeded(seed)
+    let params: Vec<blood_libs.ml.Param> = []
+    params.push(blood_libs.ml.random(mut r, "keys.weight", KEYS, SIZE.hidden, 1.0))
+    params.push(blood_libs.ml.random(mut r, "values.weight", VALUES + 1, SIZE.hidden, 1.0))
+    blood_libs.ml.add_layer(mut params, mut r, "layer.", autograd.layer_params(SIZE))
+    params.push(blood_libs.ml.random(mut r, "norm.weight", 1, SIZE.hidden, 0.0))
+    params.push(blood_libs.ml.random(mut r, "head.weight", VALUES, SIZE.hidden, 1.0 / SIZE.hidden.to_f64().sqrt()))
+    Model { params, memory }
+}
+
+/// 質問の行だけの、値ごとの点数。
+priv fn Model.scores(m: Model, mut t: autograd.Tape, b: Batch) -> (Vec<autograd.Var>, autograd.Var) needs { autograd.Products } {
+    let p: Vec<autograd.Var> = []
+    for x in m.params { p.push(t.leaf(x.value)) }
+    let k = t.rows(p[0], b.keys)
+    let v = t.rows(p[1], b.values)
+    let x = t.add(k, v)
+    let y = t.layer(SIZE, p[2..16], x, STEPS, m.memory)
+    let y = t.rows(y, b.reads)
+    let y = t.norm(SIZE, y, p[16])
+    let s = t.linear(y, p[17])
+    (p, s)
+}
+
+priv struct Score { rewritten: f64, once: f64, loss: f64 }
+
+priv fn Model.train(mut m: Model, steps: u64, seed: u64, optimizer: blood_libs.ml.Optimizer) needs { autograd.Products } {
+    let r = rng.Pcg64.seeded(seed + 1000)
+    let trainer = blood_libs.ml.Trainer.new(optimizer)
+    let t = autograd.Tape.new()
+    for _ in 0..steps {
+        let b = Batch.draw(mut r)
+        t.clear()
+        let (p, s) = m.scores(mut t, b)
+        let loss = t.cross_entropy(s, b.answers)
+        t.backward(loss)
+        trainer.step(mut m.params, t, p)
+    }
+}
+
+/// 学習には使わない 16 組の問題で採点する。
+priv fn Model.score(m: Model) -> Score needs { autograd.Products } {
+    let r = rng.Pcg64.seeded(999999)
+    let right = [0u64; 2]
+    let asked = [0u64; 2]
+    let loss = 0.0
+    let t = autograd.Tape.new()
+    for _ in 0..16u64 {
+        let b = Batch.draw(mut r)
+        t.clear()
+        let (_, s) = m.scores(mut t, b)
+        let e = t.cross_entropy(s, b.answers)
+        loss += t.value(e).data[0].to_f64() / 16.0
+        for i in 0..b.answers.len() {
+            let row = t.value(s).data[i * VALUES..(i + 1) * VALUES]
+            let best = 0u64
+            for j in 1..VALUES { if row[j] > row[best] { best = j } }
+            let kind = if b.rewritten[i] { 0u64 } else { 1 }
+            asked[kind] += 1
+            if best == b.answers[i] { right[kind] += 1 }
+        }
+    }
+    Score { rewritten: right[0].to_f64() / asked[0].to_f64(), once: right[1].to_f64() / asked[1].to_f64(), loss }
+}
+
+/// 重みと、1 組の問題とその点数を書き出す。tests/autograd/check.py が transformers で同じ点数になるかを見る。
+priv fn Model.save(m: Model, path: str) needs { autograd.Products, std.sys.Fs } fails { std.sys.IoError, safetensors.Error } {
+    let r = rng.Pcg64.seeded(999999)
+    let b = Batch.draw(mut r)
+    let t = autograd.Tape.new()
+    let (_, s) = m.scores(mut t, b)
+    let w = safetensors.Writer.new()
+    for p in m.params {
+        // PyTorch では、重みが 1 行のものは 1 次元、畳み込みは 3 次元になる。
+        let shape: Vec<u64> = if p.value.rows == 1 { [p.value.cols] } else if p.name.ends_with("conv1d.weight") { [p.value.rows, 1, p.value.cols] } else { [p.value.rows, p.value.cols] }
+        w.push_f32(p.name, shape, p.value.data)?
+    }
+    for (name, ids) in [("example.keys", b.keys.clone()), ("example.values", b.values.clone())] {
+        let bytes: Vec<u8> = []
+        for id in ids { bytes.push_u64_le(id) }
+        w.push(name, .I64, [BATCH, STEPS], bytes)?
+    }
+    w.push_f32("example.scores", [BATCH, READS, VALUES], t.value(s).data)?
+    std.sys.Fs.write(path, w.finish())?
+}
+
+priv fn percent(x: f64) -> str {
+    let n = (x * 1000.0 + 0.5).to_u64()
+    "${n / 10}.${n % 10}%"
+}
+
+priv fn run(args: [str]) -> u8 needs { autograd.Products, std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, std.Overflow, safetensors.Error } {
+    let steps = 300u64
+    let seed = 1u64
+    let optimizer = blood_libs.ml.Optimizer.Muon
+    let save: Option<str> = .None
+    let i = 0u64
+    while i < args.len() {
+        let value: view str = if i + 1 < args.len() { args[i + 1] } else { "" }
+        match args[i] {
+            "--steps" => { steps = std.num.parse_u64(value)? }
+            "--seed" => { seed = std.num.parse_u64(value)? }
+            "--optimizer" if value == "muon" => { optimizer = .Muon }
+            "--optimizer" if value == "adamw" => { optimizer = .AdamW }
+            "--save" if value != "" => { save = .Some(value.to_owned()) }
+            _ => {
+                std.sys.Stdio.eprintln("just recall [--accelerate] [--steps 300] [--seed 1] [--optimizer muon|adamw] [--save FILE.safetensors]")
+                return 2
+            }
+        }
+        i += 2
+    }
+    let plans: Vec<(str, autograd.Memory)> = [
+        ("Gated DeltaNet", autograd.Memory {}),
+        ("DeltaNet (no decay)", autograd.Memory { decay: false }),
+        ("Decay only", autograd.Memory { write: .Add }),
+        ("Plain linear attention", autograd.Memory { write: .Add, decay: false }),
+    ]
+    let start = std.perf.now_ns()
+    let models = std.tasks.par_map(plans) { plan =>
+        let m = Model.new(seed, plan.1)
+        m.train(steps, seed, optimizer)
+        m
+    }
+    let ms = (std.perf.now_ns() - start) / 1000000
+    std.sys.Stdio.write_out("8 keys, 24 writes, then 8 questions about the latest value. Chance is 6.3%.\n$steps steps with ${optimizer.name()}, seed $seed, four models at once in $ms ms\n\n")?
+    std.sys.Stdio.write_out("| Memory | Key written once | Key written again |\n| --- | ---: | ---: |\n")?
+    for i in 0..models.len() {
+        let s = models[i].score()
+        std.sys.Stdio.write_out("| ${plans[i].0} | ${percent(s.once)} | ${percent(s.rewritten)} |\n")?
+    }
+    if save is .Some(path) { models[0].save(path)? }
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow, safetensors.Error } {
+    let (accelerate, args) = blood_libs.ml.accelerate(std.os.args())
+    if accelerate {
+        provide { std.tasks.PoolTasks, autograd_accelerate.Native, autograd_accelerate.Accelerate } { run(args)? }
+    } else {
+        provide { std.tasks.PoolTasks, autograd.Portable } { run(args)? }
+    }
+}

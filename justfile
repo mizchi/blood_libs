@@ -32,6 +32,7 @@ crates-test:
     BLOOD_NO_VERDICT_CACHE=1 blood test pkgs
     python3 tests/crates/examples.py
     python3 tests/crates/check.py
+    cargo test --locked --manifest-path tests/crates/Cargo.toml --features harness --test harness
     python3 bench/crates.py --check 1000
 
 crates-tables *args:
@@ -49,6 +50,34 @@ linalg-test:
 
 linalg-bench *args:
     python3 bench/linalg/compare.py "$@"
+
+# 上書きできる線形注意と、できない線形注意を学習して比べる
+recall *args:
+    blood run --release blood_libs.recall.main -- "$@"
+
+# Blood で学習した重みを transformers に渡し、点数が同じかを見る（tests/autograd/requirements.txt の Python が要る）
+recall-check:
+    just recall --save dist/recall.safetensors
+    python3 tests/autograd/check.py dist/recall.safetensors
+
+# 線形注意 3 層と softmax 1 層を混ぜたモデルに、文章の次の 1 文字を学習させる
+charlm *args:
+    blood run --release blood_libs.charlm.main -- "$@"
+
+# charlm と同じ学習を PyTorch にもさせ、損失が同じことを確かめてから 1 回の更新の時間を比べる（tests/autograd/requirements.txt の Python が要る）
+charlm-bench:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p dist
+    for window in 64 512; do
+        just charlm --trace dist/charlm-$window.safetensors --steps 30 --window $window
+        for how in "--threads 1" "" "--device mps"; do python3 bench/autograd/compare.py dist/charlm-$window.safetensors $how; done
+        just charlm --accelerate --trace dist/charlm-$window-accelerate.safetensors --steps 30 --window $window
+        python3 bench/autograd/compare.py dist/charlm-$window-accelerate.safetensors --threads 1
+    done
+
+autograd-test:
+    blood test pkgs/autograd pkgs/autograd_accelerate pkgs/safetensors --engine native
 
 linalg-gpu-test:
     bash tests/wgpu/run.sh compute
