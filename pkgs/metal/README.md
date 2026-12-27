@@ -1,8 +1,8 @@
 # metal
 
-Compute, copies, textures and offscreen rendering with Apple's Metal on macOS.
+Compute, copies, textures and rendering with Apple's Metal on macOS.
 
-Covers the parts of the Rust crates [`metal`](https://crates.io/crates/metal) 0.33.0 and [`objc2-metal`](https://crates.io/crates/objc2-metal) 0.3.2 listed below, with an API designed for Blood instead of a copy of the Objective-C one. Written for [Blood](https://blood-lang.org/) 0.0.25. For ready-made kernels see [`metal_mps`](../metal_mps).
+Covers the parts of the Rust crates [`metal`](https://crates.io/crates/metal) 0.33.0 and [`objc2-metal`](https://crates.io/crates/objc2-metal) 0.3.2 listed below, with an API designed for Blood instead of a copy of the Objective-C one. Written for [Blood](https://blood-lang.org/) 0.0.25. For ready-made kernels see [`metal_mps`](../metal_mps), and for a window [`metal_window`](../metal_window).
 
 ```sh
 blood pkg add github:mizchi/blood_libs@metal-v0.1.0 --path pkgs/metal
@@ -43,6 +43,7 @@ provide { metal.Gpu } {
 | Copies | Buffer to buffer, buffer to texture and back, fill, mipmaps |
 | Textures | 2D in ten formats, MSAA, samplers |
 | Rendering | One colour attachment with depth, MSAA resolve, blending, culling, scissor, indexed and instanced draws |
+| Layers | Drawables of a `CAMetalLayer` and presenting them, with or without vsync |
 | Events | Ordering work between queues and with the CPU |
 
 ## Mistakes the types and checks catch
@@ -55,8 +56,8 @@ These are not checked: whether a kernel stays inside its buffers, whether everyt
 
 ## Differences from the crates
 
-- Not included: windows and `CAMetalLayer`, precompiled `.metallib` files, heaps, argument buffers, ray tracing, mesh shaders, several colour attachments, vertex descriptors (read vertices from a buffer with `[[vertex_id]]`), 3D and array textures, and Metal 4.
-- `Commands.as_raw` gives the `id<MTLCommandBuffer>` to packages that encode their own work, as `metal_mps` does. They report mistakes with `Commands.refuse`.
+- Not included: precompiled `.metallib` files, heaps, argument buffers, ray tracing, mesh shaders, several colour attachments, vertex descriptors (read vertices from a buffer with `[[vertex_id]]`), 3D and array textures, and Metal 4.
+- `Commands.as_raw` gives the `id<MTLCommandBuffer>` to packages that encode their own work, as `metal_mps` does. `Layer.as_raw` gives the `CAMetalLayer` to those that make their own window. Packages that encode report mistakes with `Commands.refuse`.
 
 ## Verification
 

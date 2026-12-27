@@ -22,6 +22,8 @@ pub fn Format.bytes(f: Format) -> u64 {
 const READ: u32 = 1
 const WRITE: u32 = 2
 const TARGET: u32 = 4
+/// `RawTexture.hidden` のビット。描く先にしか使えない画面の画像。
+const TARGET_ONLY: u32 = 2
 
 /// `write` はカーネルから書くとき、`target` は描く先にするときに立てる。
 @derive(Copy, Eq, Show)
@@ -68,7 +70,7 @@ fn RawTexture.at(d: RawTexture, level: u32) -> (u32, u32) { (std.num.max(d.width
 
 fn Texture.placed(t: Texture, b: Buffer, offset: u64, row: u64, level: u32) -> bool needs { Gpu } {
     let d = t.desc()
-    if level >= d.mipmaps || d.samples > 1 { return false }
+    if level >= d.mipmaps || d.samples > 1 || d.hidden & TARGET_ONLY != 0 { return false }
     let (w, h) = d.at(level)
     let pixel = pixel_bytes(d.format)
     let have = Gpu.buffer_length(b.raw)

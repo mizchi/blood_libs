@@ -1,0 +1,112 @@
+/// 回る立方体。矢印キーで向きを変え、スペースで止め、Escape で終わる。
+/// `--frames N` なら N 枚で終わり、1 枚にかかった時間を出す。`--shot` ならウィンドウを開かずに PNG を標準出力に書く。
+namespace metal_demo
+
+const SHADER: str = """
+#include <metal_stdlib>
+using namespace metal;
+struct Scene { float yaw, pitch, aspect, pad; };
+struct Out { float4 position [[position]]; float3 color; float3 normal; };
+vertex Out vs(uint i [[vertex_id]], constant Scene& s [[buffer(0)]]) {
+  const float2 corner[6] = { {-1,-1}, {1,-1}, {-1,1}, {-1,1}, {1,-1}, {1,1} };
+  uint face = i / 6; float2 c = corner[i % 6]; float side = face & 1 ? 1 : -1;
+  float3 p = float3(c * float2(side, 1), side), n = float3(0, 0, side);
+  if (face / 2 == 1) { p = p.zxy; n = n.zxy; }
+  if (face / 2 == 2) { p = p.yzx; n = n.yzx; }
+  float cy = cos(s.yaw), sy = sin(s.yaw), cx = cos(s.pitch), sx = sin(s.pitch);
+  float3x3 r = float3x3(float3(1,0,0), float3(0,cx,sx), float3(0,-sx,cx)) * float3x3(float3(cy,0,-sy), float3(0,1,0), float3(sy,0,cy));
+  float3 v = r * p + float3(0, 0, 5);
+  Out o;
+  o.position = float4(v.x * 1.8 / s.aspect, v.y * 1.8, (v.z - 1) * 10 / 9, v.z);
+  o.normal = r * n;
+  o.color = 0.55 + 0.45 * cos(float3(0, 2, 4) + float(face));
+  return o;
+}
+fragment float4 fs(Out in [[stage_in]]) {
+  float light = 0.35 + 0.65 * max(0.0, dot(normalize(in.normal), normalize(float3(-0.4, 0.7, -0.8))));
+  return float4(in.color * light, 1);
+}
+"""
+
+fn frames_wanted() -> u64 needs { std.sys.Env } {
+    let args = std.os.args()
+    for i in 1..args.len() { if args[i - 1] == "--frames" { return args[i].parse_u64() ?? 0 } }
+    0
+}
+
+pub fn main() needs { std.sys.Stdio, std.sys.Clock, std.sys.Env } fails { metal.Error, metal_window.Error, std.sys.IoError, png.Error } {
+    let limit = frames_wanted()
+    provide { metal.Gpu, metal_window.Cocoa, std.tasks.PoolTasks } {
+        let d = metal.Device.system_default()?
+        defer d.close()
+        let q = d.queue()?
+        defer q.close()
+        let l = d.library(SHADER)?
+        defer l.close()
+        let vs = l.function("vs")?
+        defer vs.close()
+        let fs = l.function("fs")?
+        defer fs.close()
+        let pipeline = d.render_pipeline(vs, fs, metal.Target { color: .Bgra8, depth: true, samples: 4 })?
+        defer pipeline.close()
+        let nearer = d.depth_state(.Less)?
+        defer nearer.close()
+        if std.os.args().contains("--shot") {
+            let to = d.texture(metal.TextureDesc { format: .Bgra8, width: 640, height: 480, target: true })?
+            defer to.close()
+            let _ = scene(d, q.commands()?, pipeline, nearer, to, 640, 480, 0.6, 0.5)?.run()?
+            let rgba = to.read()?
+            for i in 0..rgba.len() / 4 { let blue = rgba[i * 4]; rgba[i * 4] = rgba[i * 4 + 2]; rgba[i * 4 + 2] = blue }
+            let bytes = png.encode(png.Image { width: 640, height: 480, rgba: move rgba }, .Parallel)?
+            std.sys.Stdio.write_out(bytes.view_of())?
+            return
+        }
+        let w = metal_window.Window.open(d, "Blood + Metal", 640, 480, metal_window.Options { activate: limit == 0 })?
+        defer w.close()
+        let yaw: f32 = 0.6
+        let pitch: f32 = 0.5
+        let spinning = true
+        let drawn: u64 = 0
+        let cpu: Vec<u64> = []
+        let start = std.perf.now_ns()
+        while w.poll() && !w.keys.just_pressed(metal_window.KEY_ESCAPE) && (limit == 0 || drawn < limit) {
+            if w.keys.just_pressed(metal_window.KEY_SPACE) { spinning = !spinning }
+            if spinning { yaw += 0.01 }
+            if w.keys.is_pressed(metal_window.KEY_LEFT) { yaw -= 0.03 }
+            if w.keys.is_pressed(metal_window.KEY_RIGHT) { yaw += 0.03 }
+            if w.keys.is_pressed(metal_window.KEY_UP) { pitch -= 0.03 }
+            if w.keys.is_pressed(metal_window.KEY_DOWN) { pitch += 0.03 }
+            let commands = q.commands()?
+            let .Some(next) = w.next() else { commands.discard(); std.time.sleep(std.time.millis(16)); continue }
+            let begin = std.perf.now_ns()
+            let done = scene(d, move commands, pipeline, nearer, next.texture, w.width, w.height, yaw, pitch) catch { e => { next.discard(); fail e } }
+            done.present(move next)
+            done.commit()?.detach()
+            cpu.push(std.perf.now_ns() - begin)
+            drawn += 1
+        }
+        if limit > 0 && drawn > 0 {
+            cpu.sort()
+            let each = (std.perf.now_ns() - start) / drawn / 1000
+            std.sys.Stdio.write_out("${w.width}x${w.height} frames=$drawn hidden=${w.hidden} frame_us=$each median_encode_us=${cpu[cpu.len() / 2] / 1000}\n")?
+        }
+    }
+}
+
+/// 色と深度の画像は毎回作り直す。大きさが変わったときの扱いが要らない。
+fn scene(d: metal.Device, move c: metal.Commands, pipeline: metal.RenderPipeline, nearer: metal.DepthState, to: metal.Texture,
+    width: u32, height: u32, yaw: f32, pitch: f32) -> metal.Commands needs { metal.Gpu } fails { metal.Error } {
+    errdefer c.discard()
+    let many = d.texture(metal.TextureDesc { format: .Bgra8, width: width, height: height, samples: 4, target: true })?
+    defer many.close()
+    let depth = d.texture(metal.TextureDesc { format: .Depth32, width: width, height: height, samples: 4, target: true })?
+    defer depth.close()
+    let pass = metal.Pass.color(many, .Some([0.07, 0.09, 0.14, 1.0]))
+    pass.resolve(to)
+    pass.depth(depth)
+    let e = c.render(move pass)
+    e.depth(nearer)
+    e.f32s(.Vertex, 0, [yaw, pitch, width.to_f32() / height.to_f32(), 0.0])
+    e.draw(pipeline, .Triangle, 36)
+    e.end()
+}

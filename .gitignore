@@ -49,6 +49,7 @@ __pycache__/
 /pkgs/wgpu/vendor/
 /pkgs/wgpu_glfw/vendor/
 /dist/wgpu/
+/dist/metal/
 /pkgs/audio_native/vendor/
 /engine/tests/godot/.godot/
 /engine/web/node_modules/

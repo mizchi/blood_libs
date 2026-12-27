@@ -1,0 +1,53 @@
+/// 画面に出す画像の列 (`CAMetalLayer`)。
+///
+/// ウィンドウを作るのは別のパッケージ (`metal_window`)。`Layer.as_raw` をビューの `layer` に置けば、
+/// ほかの作り方のウィンドウにも出せる。
+namespace metal
+
+@repr(transparent) pub linear struct Layer { priv raw: u64 }
+
+/// 次に画面へ出す 1 枚。`texture` に描き、`Commands.present` に渡す。
+/// 長く持つと次の `Layer.next` が待たされる。
+pub linear struct Drawable { priv raw: u64, texture: Texture }
+
+/// `vsync` を切ると、画面の書き換えを待たずに出す。`readable` なら、出す前の絵を `Blit` で読める。
+pub fn Device.layer(d: Device, format: Format = .Bgra8, vsync: bool = true, readable: bool = false) -> Layer needs { Gpu } fails { Error } {
+    // CAMetalLayer が受けつけない形式を渡すと例外になる。
+    match format { .Bgra8 | .Bgra8Srgb | .Rgba16Float => {}, _ => fail Error.Create { what: "layer with this format" } }
+    Layer { raw: made(Gpu.layer(d.raw, format.code(), if vsync { 1 } else { 0 }, if readable { 1 } else { 0 }), "layer")? }
+}
+pub fn Layer.close(move l: Layer) needs { Gpu } { let Layer { raw } = l; Gpu.release(raw) }
+
+/// `CAMetalLayer *`。
+pub fn Layer.as_raw(l: Layer) -> u64 { l.raw }
+
+/// 画素の数。次の `next` から変わる。
+pub fn Layer.resize(l: Layer, width: u32, height: u32) needs { Gpu } fails { Error } {
+    if width == 0 || height == 0 || width > 16384 || height > 16384 { fail Error.Bounds }
+    Gpu.layer_resize(l.raw, width, height)
+}
+
+pub fn Layer.set_vsync(l: Layer, enabled: bool) needs { Gpu } { Gpu.layer_vsync(l.raw, if enabled { 1 } else { 0 }) }
+
+/// 空きができるまで待つ。1 秒待っても空かないか、大きさが決まっていなければ `.None`。
+pub fn Layer.next(l: Layer) -> Option<Drawable> needs { Gpu } {
+    let raw = Gpu.layer_next(l.raw)
+    if raw == 0 { return .None }
+    .Some(Drawable { raw: raw, texture: Texture { raw: Gpu.drawable_texture(raw) } })
+}
+
+/// `id<CAMetalDrawable>`。
+pub fn Drawable.as_raw(d: Drawable) -> u64 { d.raw }
+
+/// 画面に出さずに返す。
+pub fn Drawable.discard(move d: Drawable) needs { Gpu } {
+    let Drawable { raw, texture } = d
+    texture.close()
+    Gpu.release(raw)
+}
+
+/// ここまでのコマンドが終わったら画面に出す。
+pub fn Commands.present(c: Commands, move d: Drawable) needs { Gpu } {
+    Gpu.present(c.raw, d.raw)
+    d.discard()
+}

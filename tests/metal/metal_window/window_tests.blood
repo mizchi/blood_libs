@@ -1,0 +1,100 @@
+namespace metal_window
+
+pub extern service Inject {
+    fn watch(drawable: u64) = "bwin_test_watch"
+    fn handled() -> u32 = "bwin_test_handled"
+    fn shown() -> u32 = "bwin_test_shown"
+    fn key(w: u64, code: u32, down: u32, again: u32, flags: u32) = "bwin_test_key"
+    fn shift(w: u64, down: u32) = "bwin_test_shift"
+    fn mouse(w: u64, x: f64, y: f64, down: u32) = "bwin_test_mouse"
+    fn scroll(w: u64, lines: i32) = "bwin_test_scroll"
+    fn close_button(w: u64) = "bwin_test_close_button"
+    fn resign(w: u64) = "bwin_test_resign"
+}
+
+const QUIET: Options = Options { activate: false, readable: true }
+
+test "frames reach the screen, follow a resize, and the window opens again" {
+    provide { metal.Gpu, Cocoa, Inject } {
+        let d = metal.Device.system_default()?
+        defer d.close()
+        let q = d.queue()?
+        defer q.close()
+        assert try { Window.open(d, "bad", 0, 48, QUIET)?.close(); false } catch { Error.Open => true, _ => false }
+        for _ in 0..2u32 {
+            let w = Window.open(d, "ウィンドウ", 160, 120, QUIET)?
+            defer w.close()
+            let scale = w.width / 160
+            assert scale >= 1 && w.height == 120 * scale
+            for size in [160u32, 200, 160] {
+                w.set_size(size, 120)
+                let before = Inject.shown()
+                let handled = Inject.handled()
+                for _ in 0..200u32 {
+                    assert w.poll()
+                    let commands = q.commands()?
+                    let .Some(next) = w.next() else { commands.discard(); continue }
+                    let (width, height, _) = next.texture.size()
+                    assert width == size * scale && height == 120 * scale
+                    Inject.watch(next.as_raw())
+                    let c = commands.render(metal.Pass.color(next.texture, .Some([0.1, 0.4, 0.8, 1.0]))).end()
+                    c.present(move next)
+                    let _ = c.run()?
+                    if Inject.shown() > before + 2 || (w.hidden && Inject.handled() > handled + 2) { break }
+                }
+                // 画面のロック中や、ほかのウィンドウに隠れているときは、表示されないのが正しい。
+                assert Inject.shown() > before + 2 || (w.hidden && Inject.handled() > handled + 2)
+            }
+        }
+    }
+}
+
+test "keys, clicks and the wheel arrive through the event queue" {
+    provide { metal.Gpu, Cocoa, Inject } {
+        let d = metal.Device.system_default()?
+        defer d.close()
+        let w = Window.open(d, "input", 160, 120, QUIET)?
+        defer w.close()
+        // 更新の間に押して離しても、1 回は押したことになる。
+        Inject.key(w.raw, 0x31, 1, 0, 0)
+        Inject.key(w.raw, 0x31, 0, 0, 0)
+        Inject.mouse(w.raw, 20.0, 20.0, 1)
+        Inject.mouse(w.raw, 20.0, 20.0, 0)
+        Inject.scroll(w.raw, 3)
+        assert w.poll_events()
+        assert w.poll_events()
+        w.capture()
+        assert w.keys.just_pressed(KEY_SPACE) && w.mouse.just_pressed(MOUSE_LEFT) && w.wheel_y == 3.0
+        w.capture()
+        assert w.keys.just_released(KEY_SPACE) && w.mouse.just_released(MOUSE_LEFT) && w.wheel_y == 0.0
+        // 押し続けたときの繰り返しは、押し直しにしない。
+        Inject.key(w.raw, 0x0D, 1, 0, 0)
+        Inject.shift(w.raw, 1)
+        assert w.poll()
+        assert w.keys.just_pressed(87) && w.keys.just_pressed(KEY_SHIFT)
+        Inject.key(w.raw, 0x0D, 1, 1, 0)
+        assert w.poll()
+        assert w.keys.is_pressed(87) && !w.keys.just_pressed(87)
+        Inject.shift(w.raw, 0)
+        assert w.poll()
+        assert w.keys.just_released(KEY_SHIFT) && w.keys.is_pressed(87)
+        // 離したことが届かなくなる場面。
+        Inject.resign(w.raw)
+        assert w.poll()
+        assert w.keys.just_released(87)
+    }
+}
+
+test "the close button and Command+Q ask the caller to stop" {
+    provide { metal.Gpu, Cocoa, Inject } {
+        let d = metal.Device.system_default()?
+        defer d.close()
+        for by_key in [false, true] {
+            let w = Window.open(d, "close", 160, 120, QUIET)?
+            defer w.close()
+            assert w.poll()
+            if by_key { Inject.key(w.raw, 0x0C, 1, 0, 1 << 20) } else { Inject.close_button(w.raw) }
+            assert !w.poll()
+        }
+    }
+}
