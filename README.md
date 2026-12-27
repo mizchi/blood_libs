@@ -112,7 +112,7 @@ just wgpu-compare ../kagura  # render the same scenes in MoonBit and Blood and c
 
 [Lantern Run](tests/game/lantern) is a playable example. Jump over the spikes and catch ten lights on the way to the shrine. Space, Up, W, Enter or gamepad A start a run or jump. The left mouse button works on the menu and jumps during play. P or gamepad Start pauses and resumes. Escape exits.
 
-Follow the [GLFW setup guide](pkgs/wgpu_glfw). The game script also prepares [miniaudio](pkgs/audio_native). Set `LANTERN_FONT` to a Japanese font file to show the Japanese hint. The default uses the built-in pixel font. Screenshots use the same update and draw functions as live play.
+It runs on Apple silicon Macs and Linux x86_64. On Linux, first follow the [GLFW setup guide](pkgs/wgpu_glfw). The game script also prepares [miniaudio](pkgs/audio_native). Set `LANTERN_FONT` to a Japanese font file to show the Japanese hint. The default uses the built-in pixel font. Screenshots use the same update and draw functions as live play.
 
 ```sh
 just game
