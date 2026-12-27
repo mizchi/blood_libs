@@ -1,7 +1,7 @@
 Package {
     name: "engine"
     caps: [.Fs, .Env, .Stdio, .Scheduler]
-    ffi: Ffi {}
+    ffi: Ffi { symbols: ["tide_open", "tide_frame", "tide_draw"] }
     deps: [
         Dep { name: "character3d" }
         Dep { name: "collision3d" }

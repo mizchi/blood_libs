@@ -51,3 +51,7 @@ __pycache__/
 /dist/wgpu/
 /pkgs/audio_native/vendor/
 /engine/tests/godot/.godot/
+/engine/web/node_modules/
+/engine/web/.wrangler/
+/dist/tidegate/
+/dist/tidegate.zip

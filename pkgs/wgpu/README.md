@@ -14,6 +14,12 @@ just wgpu-demo
 
 The test and demo commands run setup automatically. Setup verifies the release archive's SHA-256 and installs its two headers and static library under ignored `vendor/` directories. To use an existing SDK, set `WGPU_NATIVE_DIR` to an absolute prefix containing `include/webgpu/{webgpu,wgpu}.h` and `lib/libwgpu_native.a` from the same release. The native files are excluded from Git. For a separate checkout, make these files available on the compiler and linker's system search paths or run setup in the checkout containing the packages.
 
+## Browser WebGPU
+
+[The browser bindings](browser.mjs) implement the subset of `Setup` and `Frame` used by `wgpu_render.Renderer.render_world`. The host requests a WebGPU adapter and device before instantiation. Pass `sceneImports(adapter, device).env` as the Wasm `env` module, then call `attach(instance.exports.memory)` on the same bindings before running the module. `withView(view, draw)` lends a canvas texture view to one synchronous draw. The browser retains submitted resources after the handle is released.
+
+The ABI follows [sys.blood](sys.blood) on wasm32. The descriptor offsets, vertex layouts and enum mappings in the bindings must match the Blood structs and [native shim](shim.c). See [Tidegate](../../engine/web) for the linker allowlist and surface lifecycle. These bindings cover 3D scene draws only. Compute, readback, post-processing and the 2D canvas still use the native backend.
+
 ## Adapter selection
 
 Allow FFI in the calling package with `ffi: Ffi {}` and `Dep { name: "wgpu", allow_ffi: true }`. This function reads the adapter properties without creating a device.

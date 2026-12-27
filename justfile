@@ -93,6 +93,12 @@ engine-test:
 engine-smoke:
     bash engine/run.sh smoke
 
+engine-web:
+    cd engine/web && npm run build && npm test
+
+engine-deploy:
+    cd engine/web && npm run deploy
+
 game *args:
     bash tests/game/run.sh play "$@"
 

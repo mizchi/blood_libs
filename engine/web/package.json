@@ -1,0 +1,12 @@
+{
+  "name": "tidegate-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node replay.mjs",
+    "dev": "wrangler dev --config wrangler.jsonc",
+    "deploy": "npm run build && npm test && wrangler deploy --config wrangler.jsonc"
+  },
+  "devDependencies": { "esbuild": "0.28.2", "wrangler": "4.170.0" }
+}

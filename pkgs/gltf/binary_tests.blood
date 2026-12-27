@@ -40,8 +40,10 @@ test "skin outside the default scene animates without instantiating the other sc
     assert stage.joints[0][3] == 3.0
     m.sample(.Some(0), 5.0)?
     assert m.world[2].rows()[3] == 5.0
+    m.set_world(0, geom3d.Mat4.translation(0.0, 3.0, 0.0))
+    assert m.world[0].rows()[7] == 3.0 && m.world[2].rows()[3] == 5.0
     m.sample(.None, 0.0)?
-    assert m.world[2].rows()[3] == 1.0
+    assert m.world[2].rows()[3] == 1.0 && m.world[0].rows()[7] == 0.0
     assert (try m.sample(.Some(1), 0.0)) is .Err(.Animation)
     b[36] = 1
     assert (try read(json, b[..])) is .Err(.Geometry)

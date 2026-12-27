@@ -18,6 +18,22 @@ fn Game.upload(mut g: Game, mut r: wgpu_render.Renderer, mut gpu: wgpu_render.Sc
         distance: 24.0, near: 0.1, far: 55.0, bias: 0.001 })
 }
 
+// Decorations move relative to the imported world pose. The collision boxes
+// and the trigger volumes stay in the fixed rest pose used by the level.
+fn Game.animate_level(mut g: Game) {
+    let drift = v((g.time * 0.52).sin() * 0.65, 0.0, 0.0).wide(0.0)
+    for (id, base) in g.level.foam {
+        g.model.set_world(id, geom3d.Mat4 { c3: base.c3 + drift, ..base })
+    }
+    for i in 0..g.level.stones.len() {
+        let (id, base) = g.level.stones[i]
+        let lift = (g.time * 2.8 + i.to_f64()).sin() * 0.075
+        let spin = geom3d.Mat4.rotation_y(g.time * 1.4 + i.to_f64())
+        let pose = geom3d.Mat4.translation(0.0, lift, 0.0).multiply(base).multiply(spin)
+        g.model.set_world(id, pose)
+    }
+}
+
 fn part(mut stage: scene3d.Stage, id: u32, root: geom3d.Mat4, p: geom3d.Vec3, size: geom3d.Vec3, color: u32) {
     let m = root.multiply(geom3d.Mat4.translation(p.x, p.y, p.z)).multiply(geom3d.Mat4.scaling(size.x, size.y, size.z))
     stage.put(id, m, raster2d.Color.hex(color), scene3d.Material.new(0.05, 0.73, 0.03))
@@ -66,20 +82,34 @@ fn Game.overlay(g: Game, mut hud: raster2d.Canvas) {
     }
 }
 
+fn Game.camera(g: Game, p: geom3d.Vec3, aspect: f64) -> geom3d.Camera3d {
+    let pivot = p.add(v(0.0, 0.48, 0.0))
+    let target = p.add(v(0.0, 0.73, -1.8))
+    let boom = v(0.0, 3.18, 5.2)
+    // Keep the crossing and the courier above the thumb controls in portrait.
+    if aspect < 0.93 {
+        boom = boom.add(v(0.0, 1.5, 1.6))
+        target.y -= 0.45
+    }
+    if g.level.world.sweep(pivot, v(0.14, 0.14, 0.14), boom, SOLID, .None) is .Some(hit) {
+        boom = boom.scale((hit.fraction - 0.02).max(0.0))
+    }
+    let fov = (2.0 * (0.47 / aspect).atan()).max(0.97).min(1.50)
+    geom3d.Camera3d.perspective(pivot.add(boom), target, fov, aspect, 0.05, 100.0)
+}
+
+fn Game.scene(g: Game, mut stage: scene3d.Stage, alpha: f64, aspect: f64) fails { wgpu_render.NoGpu } {
+    let p = g.last.lerp(g.player.center, alpha)
+    stage.begin(g.camera(p, aspect))
+    g.model.place(mut stage, g.ids[..], geom3d.Mat4.identity()) ?? fail wgpu_render.NoGpu { what: "scene mesh handles" }
+    g.courier(mut stage, p)
+}
+
 impl game_app.Game3d for Game {
     fn update(mut g: Game, input: game_app.Input) -> bool { g.step(input) }
 
     fn draw(g: Game, mut stage: scene3d.Stage, mut hud: raster2d.Canvas, alpha: f32) fails { wgpu_render.NoGpu } {
-        let p = g.last.lerp(g.player.center, alpha.to_f64())
-        let pivot = p.add(v(0.0, 0.48, 0.0))
-        let target = p.add(v(0.0, 0.73, -1.8))
-        let boom = v(0.0, 3.18, 5.2)
-        if g.level.world.sweep(pivot, v(0.14, 0.14, 0.14), boom, SOLID, .None) is .Some(hit) {
-            boom = boom.scale((hit.fraction - 0.02).max(0.0))
-        }
-        stage.begin(geom3d.Camera3d.perspective(pivot.add(boom), target, 0.97, WIDTH.to_f64() / HEIGHT.to_f64(), 0.05, 100.0))
-        g.model.place(mut stage, g.ids[..], geom3d.Mat4.identity()) ?? fail wgpu_render.NoGpu { what: "scene mesh handles" }
-        g.courier(mut stage, p)
+        g.scene(mut stage, alpha.to_f64(), WIDTH.to_f64() / HEIGHT.to_f64())?
         g.overlay(mut hud)
     }
 }

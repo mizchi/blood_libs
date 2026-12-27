@@ -21,6 +21,28 @@ WASD or arrows move, Space jumps, R resets and Escape exits. Collect all three s
 
 `just engine-shot [tick] [path.glb]` writes `dist/wgpu/tidegate.png` at a replay tick from 0 to 600. The [replay](replay.blood) uses the same inputs and drawing code as live play. `just engine-test` checks the packages, the blocked and successful paths, respawning, the Godot room and offscreen rendering. `just engine-smoke` runs a short window session using Xvfb if DISPLAY is unset.
 
+## Browser and Cloudflare Workers
+
+[Play Tidegate on Cloudflare Workers](https://tidegate-blood.mizchi.workers.dev/)
+
+The browser requires WebGPU on HTTPS or localhost. The [Wasm entry points](web_api.blood) run the same Blood game, GLB loader, camera and [wgpu renderer](../pkgs/wgpu_render) as the native version. Both builds call `Game.scene` and use the same WGSL for shadows, materials and sky. The [WebGPU bindings](../pkgs/wgpu/browser.mjs) forward the renderer's calls to the browser. JavaScript also owns the canvas, controls and HTML HUD.
+
+Use WASD or the arrow keys to move, Space to jump, R to restart and P or Escape to pause. Touch screens have a movement pad and a jump button.
+
+Install Blood, Node.js 22.12+ and `wasm-ld` (from LLVM lld or the stable Rust toolchain). Set `BLOOD_WASM_LD` to override the linker. From the repository root, run
+
+```sh
+npm --prefix engine/web ci
+just engine-web
+npm --prefix engine/web run dev
+```
+
+Open the local URL printed by Wrangler. `just engine-web` builds into `dist/tidegate/` and runs a headless replay against the compiled Wasm, including a blocked gate, a win and a fall into the sea.
+
+To check GPU rendering in Chromium, install the dependencies in `.e2e` with `pnpm --dir .e2e install --frozen-lockfile` and install its Chromium with `pnpm --dir .e2e exec playwright install chromium`. While the local server is running, pass its URL to `node .e2e/tidegate.mjs http://127.0.0.1:8787/`. This uses SwiftShader for repeatable testing, checks both render passes and plays through the gate. To compare the initial scene with the native renderer, run `just engine-shot 0` and append `dist/wgpu/tidegate.png` after the URL. The comparison excludes both HUDs.
+
+After authenticating Wrangler for the intended account, run `just engine-deploy` to rebuild, test and publish the game to the `tidegate-blood` Worker. [Wrangler](web/wrangler.jsonc) serves only the static files in `dist/tidegate/`. Gameplay and state stay in the browser.
+
 ## Author a level
 
 Use a single GLB with a default scene, triangle meshes and embedded PNG base colors. The world is Y-up with one unit per metre. The camera looks toward negative Z. Set the string property `kagura_kind` on the relevant nodes. All untagged meshes remain scenery.

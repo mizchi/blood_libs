@@ -1,0 +1,35 @@
+import { sceneImports } from '../../pkgs/wgpu/browser.mjs'
+
+// A canvas owns the device and the Wasm instance for the lifetime of the page.
+export async function openSurface(canvas, onFailure) {
+  const adapter = await navigator.gpu?.requestAdapter({powerPreference:'high-performance'})
+  if (!adapter) throw Error('WebGPU unavailable')
+  const device = await adapter.requestDevice()
+  const context = canvas.getContext('webgpu')
+  if (!context) throw Error('WebGPU canvas unavailable')
+  device.lost.then(info => onFailure(Error('GPU device lost: ' + info.message)))
+  device.addEventListener('uncapturederror', event => onFailure(event.error))
+  const format = navigator.gpu.getPreferredCanvasFormat()
+  const code = format === 'bgra8unorm' ? 0x1b : 0x16
+  context.configure({device,format,alphaMode:'opaque'})
+  const compact = matchMedia('(pointer: coarse)').matches
+  const samples = compact ? 1 : 4
+  function resize() {
+    const w = canvas.clientWidth, h = canvas.clientHeight
+    if (!w || !h) return
+    const scale = Math.min(devicePixelRatio, compact ? 1.5 : 2,
+      Math.sqrt(2600000 / (w*h)), device.limits.maxTextureDimension2D / Math.max(w,h))
+    const width = Math.max(1,Math.floor(w*scale)), height = Math.max(1,Math.floor(h*scale))
+    if (canvas.width !== width) canvas.width = width
+    if (canvas.height !== height) canvas.height = height
+  }
+  resize()
+  new ResizeObserver(resize).observe(canvas)
+  return {
+    gpu:sceneImports(adapter,device),
+    render(draw,alpha) {
+      const view = context.getCurrentTexture().createView()
+      return draw(view,code,canvas.width,canvas.height,samples,alpha)
+    }
+  }
+}

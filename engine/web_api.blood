@@ -1,0 +1,77 @@
+namespace engine
+
+// One Wasm instance owns one session. GPU resources are allocated on the
+// first draw so the same build can replay input headlessly.
+struct Graphics { renderer: wgpu_render.Renderer, scenery: wgpu_render.Scenery, stage: scene3d.Stage }
+struct Session { game: Game, input: game_app.Input, graphics: Option<Graphics> = .None }
+const SESSION_KEY: std.hot.BoxKey<Session> = std.hot.box_key<Session>()
+
+@export("tide_open")
+pub fn tide_open(glb: [u8]) -> u64 {
+    let model = gltf.read_glb(glb) ?? return 0
+    let game: Option<Game> = try Game.new(move model)
+    let .Some(g) = move game else { return 0 }
+    std.hot.box_new<Session>(Session { game: move g, input: game_app.Input.new() })
+}
+
+// Only the position and HUD state cross back to JS. The stage stays in Blood.
+@export("tide_frame")
+pub fn tide_frame(session: u64, buttons: u32, ticks: u32, mut out: [f64]) -> u32 {
+    if ticks > 5 || out.len() < 6 { return 0 }
+    let claim = std.hot.try_box_lease<Session>(session, SESSION_KEY)
+    let .Claimed((lease, s)) = move claim else { return 0 }
+    let keys = [0u32; 6]
+    let count = 0u64
+    for i in 0..6u32 {
+        if buttons & (1u32 << i) != 0 { keys[count] = i; count += 1 }
+    }
+    for _ in 0..ticks {
+        s.input.advance(keys[..count])
+        let _ = s.game.step(s.input)
+    }
+    let p = s.game.player.center
+    out[0] = p.x
+    out[1] = p.y - config().half.y
+    out[2] = p.z
+    out[3] = s.game.collected.to_f64()
+    out[4] = s.game.level.total.to_f64()
+    out[5] = if s.game.won { 1.0 } else { 0.0 }
+    std.hot.box_restore(move lease, move s)
+    6
+}
+
+fn Graphics.new(mut game: Game, samples: u32) -> Graphics needs { wgpu.Setup, wgpu.Frame } fails { wgpu_render.NoGpu, gltf.Error } {
+    let r = wgpu_render.Renderer.offscreen()?
+    errdefer r.close()
+    let gpu = wgpu_render.Scenery.new(r, 1024, samples)?
+    errdefer gpu.close()
+    let stage = scene3d.Stage.new()
+    game.upload(mut r, mut gpu, mut stage)?
+    Graphics { renderer: move r, scenery: move gpu, stage: move stage }
+}
+
+fn Graphics.draw(mut g: Graphics, game: Game, view: wgpu.TextureView, format: u32, width: u32, height: u32, alpha: f64) -> u32
+    needs { wgpu.Setup, wgpu.Frame } fails { wgpu_render.NoGpu } {
+    let screen = wgpu_render.Screen { device: g.renderer.device, view: view, format: format, width: width, height: height }
+    game.scene(mut g.stage, alpha, width.to_f64() / height.to_f64())?
+    g.renderer.render_world(mut g.scenery, g.stage, screen)?
+    g.scenery.stats.draws
+}
+
+// The host borrows the current canvas texture view for one synchronous draw.
+@export("tide_draw")
+pub fn tide_draw(session: u64, view: wgpu.TextureView, format: u32, width: u32, height: u32, samples: u32, alpha: f64) -> u32
+    needs { wgpu.Setup, wgpu.Frame } {
+    if width == 0 || height == 0 || (samples != 1 && samples != 4) { return 0 }
+    let claim = std.hot.try_box_lease<Session>(session, SESSION_KEY)
+    let .Claimed((lease, s)) = move claim else { return 0 }
+    if s.graphics.is_none() { s.graphics = try Graphics.new(mut s.game, samples) }
+    let count = 0u32
+    if s.graphics.take() is .Some(g) {
+        let result: Option<u32> = try g.draw(s.game, view, format, width, height, alpha)
+        count = result ?? 0
+        s.graphics = .Some(move g)
+    }
+    std.hot.box_restore(move lease, move s)
+    count
+}

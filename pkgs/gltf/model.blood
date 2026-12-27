@@ -174,6 +174,12 @@ pub fn read(json: [u8], bytes: [u8]) -> Model fails { Error } {
     model
 }
 
+/// Override one scene node in world space after sampling. Descendants keep
+/// their existing world poses. Calling sample again restores the hierarchy.
+pub fn Model.set_world(mut m: Model, index: u64, pose: geom3d.Mat4) {
+    m.world[m.nodes[index].node] = pose
+}
+
 /// Register each part once with Scenery.add, then pass those IDs in the same order.
 pub fn Model.place(m: Model, mut stage: scene3d.Stage, ids: [u32], root: geom3d.Mat4) fails { Error } {
     if ids.len() != m.parts.len() { fail .Bounds }

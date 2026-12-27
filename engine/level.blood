@@ -14,6 +14,8 @@ struct Level {
     world: collision3d.World
     objects: Vec<Object>
     total: u64
+    stones: Vec<(u64, geom3d.Mat4)>
+    foam: Vec<(u64, geom3d.Mat4)>
 }
 
 @derive(Show)
@@ -30,9 +32,11 @@ fn Level.load(m: gltf.Model) -> Level fails { Invalid, prefab.Error, gltf.Error 
     let spawn: Option<geom3d.Vec3> = .None
     let objects: Vec<Object> = []
     let boxes: Vec<collision3d.Box> = []
-    let total = 0u64
+    let stones: Vec<(u64, geom3d.Mat4)> = []
+    let foam: Vec<(u64, geom3d.Mat4)> = []
     for i in 0..instance.nodes.len() {
         let n = instance.nodes[i]
+        if n.name.starts_with("Foam") { foam.push((i, instance.world[i])) }
         let .Some(tag) = n.properties.get_view("kagura_kind") else { continue }
         let .Str { value } = tag else { fail Invalid { reason: "Expected a string on ${n.name}" } }
         let world = instance.world[i]
@@ -52,12 +56,13 @@ fn Level.load(m: gltf.Model) -> Level fails { Invalid, prefab.Error, gltf.Error 
         let .Some(shape) = collision3d.Box.transformed(gltf_prefab.box_transform(m, i, world)?, layer) else {
             fail Invalid { reason: "Sheared or degenerate box on ${n.name}" }
         }
-        if kind == .Pickup { total += 1 }
+        if kind == .Pickup { stones.push((i, world)) }
         objects.push(Object { node: i, kind: kind, shape: shape })
         boxes.push(shape)
     }
     let .Some(start) = spawn else { fail Invalid { reason: "Missing player_spawn" } }
-    Level { spawn: start, world: collision3d.World.new(move boxes), objects: move objects, total: total }
+    Level { spawn: start, world: collision3d.World.new(move boxes), objects: move objects,
+        total: stones.len(), stones: move stones, foam: move foam }
 }
 
 struct Game {
@@ -68,6 +73,7 @@ struct Game {
     areas: trigger.Tracker
     collected: u64 = 0
     won: bool = false
+    time: f64 = 0.0
     phase: f64 = 0.0
     facing: f64 = 0.0
     ids: Vec<u32> = []
@@ -97,6 +103,8 @@ fn Game.enable(mut g: Game, i: u64, on: bool) {
 fn Game.reset(mut g: Game) {
     g.last = g.level.spawn
     g.player = character3d.Motor.new(g.last)
+    g.time = 0.0
+    g.animate_level()
     g.phase = 0.0
     g.facing = 0.0
     g.areas = trigger.Tracker.new()
@@ -132,6 +140,8 @@ fn Game.step(mut g: Game, input: game_app.Input) -> bool {
     g.player.tick(g.level.world, config(), d, a.just_pressed(JUMP), 1.0 / 60.0)
     let pos = g.player.center
     if pos.y < g.level.spawn.y - 7.0 { g.reset(); return true }
+    g.time += 1.0 / 60.0
+    g.animate_level()
     g.phase += pos.sub(g.last).length() * 3.0
     g.areas.update(g.level.world, pos, config().half, SENSE)
     for k in 0..g.areas.events.len() {

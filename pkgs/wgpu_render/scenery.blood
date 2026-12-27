@@ -365,11 +365,25 @@ fn Scenery.fit(mut s: Scenery, to: Screen) -> Backing needs { wgpu.Setup } fails
 
 // ---- 1フレーム ----------------------------------------------------------
 
-/// 場面を描き、その上に `c` を重ねる。
-pub fn Renderer.render_scene(mut r: Renderer, mut s: Scenery, stage: scene3d.Stage, c: raster2d.Canvas, screen: Screen) needs { wgpu.Setup, wgpu.Frame } fails { NoGpu } {
+/// Render the 3D passes directly to a surface with an external HUD.
+pub fn Renderer.render_world(r: Renderer, mut s: Scenery, stage: scene3d.Stage, screen: Screen) needs { wgpu.Setup, wgpu.Frame } fails { NoGpu } {
+    r.check_scene(s, stage, screen)?
+    let backing = s.fit(screen)?
+    let encoder = wgpu.Frame.encoder(r.device, .None)
+    errdefer wgpu.Frame.release_encoder(encoder)
+    s.encode(r, encoder, stage, screen, backing, false)?
+    r.submit(encoder)
+}
+
+fn Renderer.check_scene(r: Renderer, s: Scenery, stage: scene3d.Stage, screen: Screen) fails { NoGpu } {
     if screen.device != r.device || s.device != r.device || stage.buckets.len() != s.models.len() || !r.info.limits.fits(screen.width, screen.height) {
         fail NoGpu { what: "scene owner or screen size" }
     }
+}
+
+/// 場面を描き、その上に `c` を重ねる。
+pub fn Renderer.render_scene(mut r: Renderer, mut s: Scenery, stage: scene3d.Stage, c: raster2d.Canvas, screen: Screen) needs { wgpu.Setup, wgpu.Frame } fails { NoGpu } {
+    r.check_scene(s, stage, screen)?
     let encoder = wgpu.Frame.encoder(r.device, .None)
     errdefer wgpu.Frame.release_encoder(encoder)
     let format = if r.post_fx.is_some() { wgpu.FORMAT_RGBA16_FLOAT } else { screen.format }
