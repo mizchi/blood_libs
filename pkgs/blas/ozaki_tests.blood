@@ -1,0 +1,89 @@
+namespace blas
+
+test "Ozaki recovers cancellation lost to sequential binary64 addition" {
+    let w = Workspace.new()
+    let x = [36028797018963968.0f64, 1.0, -36028797018963968.0]
+    let y = [1.0f64; 3]
+    let row = Layout.row_major(1, 3)
+    let out = Layout.row_major(1, 1)
+    let c = [std.f64.NAN]
+    w.kernel = .OzakiExact
+    w.dgemm(1.0, row.bind(x), row.transpose().bind(y), 0.0, mut c, out)?
+    assert w.last == .Ozaki(15) && c[0] == 1.0
+    w.kernel = .Ozaki(8)
+    w.dgemm(1.0, row.bind(x), row.transpose().bind(y), 0.0, mut c, out)?
+    assert w.last == .Ozaki(8) && c[0] == 0.0
+    w.kernel = .Ozaki(7)
+    assert (try w.dgemm(1.0, row.bind(x), row.transpose().bind(y), 1.0, mut c, out)) is .Err(.Moduli)
+    assert c[0] == 0.0
+}
+
+test "exact conversion preserves the low bits of a product through cancellation" {
+    let work = Workspace.new()
+    work.kernel = .OzakiExact
+    let eps = std.f64.from_bits(1.0f64.to_bits() + 1) - 1.0
+    let a = [1.0 + eps, 1.0]
+    let b = [1.0 - eps, -1.0]
+    let s = Layout.row_major(1, 2)
+    let c = [0.0f64]
+    // Rounding the first multiplication to binary64 would give 1.
+    work.dgemm(1.0, s.bind(a), s.transpose().bind(b), 0.0, mut c, Layout.row_major(1, 1))?
+    assert work.last is .Ozaki(_)
+    assert c[0] == -(eps * eps)
+}
+
+test "binary scaling handles subnormals and falls back before a lossy or nonfinite conversion" {
+    let w = Workspace.new()
+    w.kernel = .OzakiExact
+    let one = Layout.row_major(1, 1)
+    let tiny = [std.f64.from_bits(1)]
+    let c = [0.0f64]
+    w.dgemm(1.0, one.bind(tiny), one.bind([1.0]), 0.0, mut c, one)?
+    assert w.last == .Ozaki(8) && c[0].to_bits() == 1
+    let s = Layout.row_major(1, 2)
+    let y = [0.0f64, 1.0]
+    w.dgemm(1.0, s.bind([1e200, 1e-200]), s.transpose().bind(y), 0.0, mut c, one)?
+    assert w.last == .Fallback(.Inexact) && c[0] == 1e-200
+    w.dgemm(1.0, s.bind([1.0, std.f64.NAN]), s.transpose().bind(y), 0.0, mut c, one)?
+    assert w.last == .Fallback(.NonFinite) && c[0].is_nan()
+    w.dgemm(0.0, s.bind([1.0, std.f64.NAN]), s.transpose().bind(y), 0.0, mut c, one)?
+    assert w.last == .Native && c[0] == 0.0
+}
+
+test "INT8 products use signed residues and agree across pools and strides" {
+    provide { std.tasks.PoolTasks } {
+        let w = Workspace.new()
+        let a = Layout { rows: 47, cols: 65, rs: 67, cs: 1, offset: 2 }
+        let b = Layout.col_major(65, 51)
+        let x = [((i * 37 + 11) % 511).to_f64() - 255.0 for i in 0..47 * 67u64]
+        let y = [((i * 13) % 257).to_f64() - 128.0 for i in 0..65 * 51u64]
+        for s in [Layout { rows: 47, cols: 51, rs: 105, cs: 2, offset: 1 }, Layout.col_major(47, 51)] {
+            let n = s.index(46, 50) + 5
+            let expected = Vec.filled(n, 3.0f64)
+            dgemm(-1.5, a.bind(x[..]), b.bind(y[..]), 0.5, mut expected.view_of_mut(), s)?
+            for count in [8u64, 12, 14, 16] {
+                w.kernel = .Ozaki(count)
+                for workers in [1u64, 3] {
+                    let c = Vec.filled(n, 3.0f64)
+                    w.dgemm_parallel(-1.5, a.bind(x[..]), b.bind(y[..]), 0.5, mut c.view_of_mut(), s, workers)?
+                    assert w.last == .Ozaki(count)
+                    assert c == expected
+                }
+            }
+        }
+    }
+}
+
+test "safe signed accumulator boundary and depth fallback" {
+    let w = Workspace.new()
+    w.kernel = .Ozaki(16)
+    let c = [0.0f64]
+    let x = Vec.filled(131072, -128i8)
+    assert int8_dot(x[0..131040], x[0..131040]) == 2146959360
+    x[131071] = 0
+    assert int8_dot(x[..], x[..]) == 2147467264
+    let a = Vec.filled(131072, 1.0f64)
+    let s = Layout.row_major(1, a.len())
+    w.dgemm(1.0, s.bind(a[..]), s.transpose().bind(a[..]), 0.0, mut c, Layout.row_major(1, 1))?
+    assert c[0] == 131072.0 && w.last == .Fallback(.Depth)
+}

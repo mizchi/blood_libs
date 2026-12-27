@@ -1,0 +1,123 @@
+namespace blas
+
+test "vector operations and scaled norm at extreme exponents" {
+    let x = [1.0f64, 2.0, -3.0, 4.0, -4.0]
+    let y = [0.0f64; 5]
+    dcopy(x, mut y)?
+    assert ddot(x, y)? == 46.0 && idamax(y) == .Some(3) && dasum(y) == 14.0
+    daxpy(-0.5, x, mut y)?
+    dscal(4.0, mut y)
+    dswap(mut x, mut y)?
+    assert x[4] == -8.0 && y[0] == 1.0 && idamax([]) == .None
+    assert (dnrm2([3e300, 4e300]) / 5e300 - 1.0).abs() < 1e-15
+    assert (dnrm2([3e-300, 4e-300]) / 5e-300 - 1.0).abs() < 1e-15
+    assert dnrm2([]) == 0.0 && dnrm2([std.f64.INFINITY, std.f64.NAN]).is_nan()
+}
+
+test "outer product and transposed matrix vector product" {
+    let a = [0.0f64; 6]
+    let s = Layout.row_major(3, 2)
+    dger(2.0, [1.0, 2.0, 3.0], [4.0, 5.0], mut a, s)?
+    let out = [std.f64.NAN; 2]
+    dgemv(1.0, s.bind(a).transpose(), [1.0, 0.0, 1.0], 0.0, mut out)?
+    assert out == [32.0, 40.0]
+}
+
+test "invalid layouts and shapes leave the output untouched" {
+    let huge = Layout { rows: 3, cols: 1, rs: std.u64.MAX, cs: 1 }
+    assert (try huge.check(4)) is .Err(.Bounds)
+    let collision = Layout { rows: 4, cols: 3, rs: 4, cs: 6 }
+    assert (try collision.check(40)) is .Err(.Overlap)
+    let ok = Layout.row_major(2, 2)
+    assert (try ok.sub(1, 1, std.u64.MAX, 1)) is .Err(.Bounds)
+    let out = [42.0f64; 4]
+    let x = [1.0f64; 4]
+    assert (try dgemm(1.0, ok.bind(x), ok.bind(x), 0.0, mut out, Layout { rs: 1, ..ok })) is .Err(.Overlap)
+    assert (try dgemm(1.0, ok.bind(x), Layout.row_major(1, 2).bind(x), 0.0, mut out, ok)) is .Err(.Shape)
+    assert out == [42.0; 4]
+}
+
+test "zero coefficients skip unused operands including zero depth" {
+    let c = [std.f64.NAN; 6]
+    let s = Layout.row_major(2, 3)
+    let x = [std.f64.NAN; 6]
+    dgemm(0.0, Layout.row_major(2, 2).bind(x), s.bind(x), 0.0, mut c, s)?
+    assert c == [0.0; 6]
+    c[3] = 5.0
+    dgemm(1.0, Layout.row_major(2, 0).bind([]), Layout.row_major(0, 3).bind([]), -2.0, mut c, s)?
+    assert c[3] == -10.0
+}
+
+test "all GEMM kernels handle padding, transpose, scattered tiles and split K" {
+    let work = Workspace.new()
+    for (m, n, k) in [(2u64, 1u64, 3u64), (4, 8, 16), (5, 17, 11), (7, 9, 131), (25, 515, 5)] {
+        let a = Layout { rows: m, cols: k, rs: 1, cs: m + 2, offset: 1 }
+        let b = Layout { rows: k, cols: n, rs: n + 1, cs: 1, offset: 2 }
+        let x = [(i % 13).to_f64() - 6.0 for i in 0..(m + 2) * k + 1]
+        let y = [(i % 17).to_f64() - 8.0 for i in 0..k * (n + 1) + 2]
+        for s in [Layout.row_major(m, n), Layout.col_major(m, n), Layout { rows: m, cols: n, rs: n * 2 + 1, cs: 2, offset: 3 }] {
+            let size = s.index(m - 1, n - 1) + 3
+            let expected = Vec.filled(size, 3.0f64)
+            for i in 0..m {
+                for j in 0..n {
+                    let sum = 0.0f64
+                    for p in 0..k { sum += x[a.index(i, p)] * y[b.index(p, j)] }
+                    expected[s.index(i, j)] = 0.5 * sum - 6.0
+                }
+            }
+            for kernel in [Kernel.Auto, .Direct, .Packed] {
+                let c = Vec.filled(size, 3.0f64)
+                work.kernel = kernel
+                work.dgemm(0.5, a.bind(x[..]), b.bind(y[..]), -2.0, mut c.view_of_mut(), s)?
+                assert c == expected
+            }
+        }
+    }
+}
+
+test "single precision GEMM handles all edge tiles and both major orders" {
+    for s in [Layout.row_major(11, 11), Layout.col_major(11, 11)] {
+        let a = [i.to_f32() - 33.0 for i in 0..121u64]
+        let b = [(i % 5).to_f32() for i in 0..121u64]
+        let c = [std.f32.NAN; 121]
+        sgemm(1.0, s.bind(a[..]), s.bind(b[..]), 0.0, mut c, s)?
+        for i in 0..11 {
+            for j in 0..11 {
+                let total = 0.0f32
+                for k in 0..11 { total += a[s.index(i, k)] * b[s.index(k, j)] }
+                assert c[s.index(i, j)] == total
+            }
+        }
+    }
+}
+
+test "triangular solve ignores unit diagonal and rank-k update preserves unused triangle" {
+    let s = Layout.row_major(2, 2)
+    let t = [std.f64.NAN, std.f64.NAN, 3.0, std.f64.NAN]
+    let v = [2.0f64, 7.0]
+    dtrsv(.Lower, .Unit, s.bind(t), mut v)?
+    assert v == [2.0, 1.0]
+    let a = [1.0f64, -1.0, 1.0, 3.0]
+    let c = [42.0f64; 4]
+    dsyrk(.Upper, 0.5, s.bind(a), 0.0, mut c, s)?
+    assert c == [1.0, -1.0, 42.0, 5.0]
+    assert (try dtrsv(.Upper, .NonUnit, s.bind([1.0, 1.0, 0.0, 0.0]), mut v)) is .Err(.Singular(1))
+    assert v == [2.0, 1.0]
+}
+
+test "a strided trailing update supports gaps and checks disjointness" {
+    let s = Layout { rows: 6, cols: 7, rs: 15, cs: 2, offset: 3 }
+    let data = [i.to_f64() for i in 0..94u64]
+    let expected = data.clone()
+    for i in 3..6 {
+        for j in 4..7 {
+            for p in 0..2 { expected[s.index(i, j)] -= data[s.index(i, p)] * data[s.index(p, j)] }
+        }
+    }
+    let w = Workspace.new()
+    w.kernel = .Packed
+    w.update_trailing(mut data.view_of_mut(), s, 2, 3, 4)?
+    assert data == expected
+    assert (try w.update_trailing(mut data.view_of_mut(), s, 4, 3, 4)) is .Err(.Shape)
+    assert data == expected
+}

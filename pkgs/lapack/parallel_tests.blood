@@ -1,0 +1,24 @@
+namespace lapack
+
+test "parallel recursive LU preserves pivots, updates and padding with native and Ozaki kernels" {
+    provide { std.tasks.PoolTasks } {
+        let w = blas.Workspace.new()
+        for s in [blas.Layout { rows: 101, cols: 101, rs: 106, cs: 1, offset: 3 },
+                  blas.Layout { rows: 101, cols: 101, rs: 1, cs: 105, offset: 1 }] {
+            let a = sample(s)
+            let rhs = blas.Layout.col_major(101, 3)
+            let b = sample(rhs)
+            for kernel in [blas.Kernel.Auto, .Ozaki(16), .OzakiExact] {
+                w.kernel = kernel
+                let f = a.clone()
+                let expected = getrf_with(mut f.view_of_mut(), s, .Recursive, mut w)?
+                let g = a.clone()
+                let x = b.clone()
+                let lu = gesv_parallel(mut g.view_of_mut(), s, mut x.view_of_mut(), rhs, mut w, 3)?
+                assert lu.pivots == expected.pivots && f == g
+                assert factor_error(s.bind(a[..]), s.bind(g[..]), lu)? < 30.0
+                assert solve_error(s.bind(a[..]), rhs.bind(x[..]), rhs.bind(b[..]))? < 16.0
+            }
+        }
+    }
+}

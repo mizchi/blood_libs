@@ -1,0 +1,189 @@
+namespace lapack
+
+@derive(Copy, Eq, Show)
+pub enum Algorithm { Recursive, Blocked(u64), Unblocked }
+
+/// Zero-based swap targets in elimination order. Singular factors can still be inspected.
+pub struct Lu { pivots: Vec<u64>, singular: Option<u64> = .None }
+
+pub fn getrf(mut a: [f64], s: blas.Layout) -> Lu fails { blas.Error } {
+    let work = blas.Workspace.new()
+    getrf_with(mut a, s, .Recursive, mut work)?
+}
+
+/// P A = L U. The strictly lower part stores L without its unit diagonal.
+pub fn getrf_with(mut a: [f64], s: blas.Layout, algorithm: Algorithm, mut work: blas.Workspace) -> Lu fails { blas.Error } {
+    work.kernel.check()?
+    s.check(a.len())?
+    let steps = std.num.min(s.rows, s.cols)
+    let lu = Lu { pivots: Vec.with_capacity(steps) }
+    match algorithm {
+        .Unblocked => panel(mut a, s, mut lu, 0, s.cols)
+        .Recursive => recursive(mut a, s, mut lu, mut work, 0, s.cols)?
+        .Blocked(width) => {
+            if width == 0 { fail blas.Error.Shape }
+            let start = 0u64
+            while start < steps {
+                let end = start + std.num.min(steps - start, width)
+                panel(mut a, s, mut lu, start, end)
+                update(mut a, s, mut work, start, end, s.cols)?
+                start = end
+            }
+        }
+    }
+    lu
+}
+
+fn recursive(mut a: [f64], s: blas.Layout, mut lu: Lu, mut work: blas.Workspace, start: u64, end: u64) fails { blas.Error } {
+    let count = std.num.min(s.rows, end) - start
+    if count <= 24 {
+        panel(mut a, s, mut lu, start, end)
+        return
+    }
+    let mid = start + count / 2
+    recursive(mut a, s, mut lu, mut work, start, mid)?
+    update(mut a, s, mut work, start, mid, end)?
+    recursive(mut a, s, mut lu, mut work, mid, end)?
+}
+
+@overflow(wrap)
+fn swap_rows(mut a: [f64], s: blas.Layout, x: u64, y: u64) {
+    if x == y { return }
+    for j in 0..s.cols {
+        let p = s.index(x, j)
+        let q = s.index(y, j)
+        let t = a[p]
+        a[p] = a[q]
+        a[q] = t
+    }
+}
+
+// Every pivot swaps the complete rows, including already computed L and columns
+// beyond the current panel. Only the rank-one updates stop at the panel boundary.
+@overflow(wrap)
+fn panel(mut a: [f64], s: blas.Layout, mut lu: Lu, start: u64, end: u64) {
+    for i in start..std.num.min(s.rows, end) {
+        let pivot = i
+        for p in i + 1..s.rows {
+            if a[s.index(p, i)].abs() > a[s.index(pivot, i)].abs() { pivot = p }
+        }
+        lu.pivots.push(pivot)
+        swap_rows(mut a, s, i, pivot)
+        let d = a[s.index(i, i)]
+        if d == 0.0 {
+            if lu.singular is .None { lu.singular = .Some(i) }
+            continue
+        }
+        if s.rs == 1 {
+            let base = s.index(i, i)
+            let count = s.rows - i
+            for r in 1..count { a[base + r] /= d }
+            for j in i + 1..end {
+                let col = s.index(i, j)
+                let u = a[col]
+                for r in 1..count { a[col + r] -= u * a[base + r] }
+            }
+        } else {
+            for r in i + 1..s.rows {
+                let l = a[s.index(r, i)] / d
+                a[s.index(r, i)] = l
+                for j in i + 1..end { a[s.index(r, j)] -= l * a[s.index(i, j)] }
+            }
+        }
+    }
+}
+
+// Solve L11 U12 = A12, then update A22 using the same workspace as GEMM.
+fn update(mut a: [f64], s: blas.Layout, mut work: blas.Workspace, start: u64, mid: u64, end: u64) fails { blas.Error } {
+    if mid == end { return }
+    solve_panel(mut a, s, mut work, start, mid, mid, end)?
+    work.schur(mut a, s.sub(start, start, s.rows - start, end - start)?, mid - start)?
+}
+
+// L is unit lower triangular. The top half of the solution becomes an
+// input to the lower half, turning most of the work into packed GEMM.
+@overflow(wrap)
+fn solve_panel(mut a: [f64], s: blas.Layout, mut work: blas.Workspace, start: u64, stop: u64, col: u64, end: u64) fails { blas.Error } {
+    if stop - start > 24 {
+        let split = start + (stop - start) / 2
+        solve_panel(mut a, s, mut work, start, split, col, end)?
+        let tile = s.sub(start, start, stop - start, end - start)?
+        work.update_trailing(mut a, tile, split - start, split - start, col - start)?
+        solve_panel(mut a, s, mut work, split, stop, col, end)?
+    } else if s.rs == 1 {
+        for j in col..end {
+            let rhs = s.index(start, j)
+            for p in 0..stop - start {
+                let base = s.index(start, start + p)
+                let v = a[rhs + p]
+                for i in p + 1..stop - start { a[rhs + i] -= a[base + i] * v }
+            }
+        }
+    } else {
+        for i in start + 1..stop {
+            for p in start..i {
+                let l = a[s.index(i, p)]
+                for j in col..end { a[s.index(i, j)] -= l * a[s.index(p, j)] }
+            }
+        }
+    }
+}
+
+pub fn getrs(a: blas.Matrix<f64>, lu: Lu, mut b: [f64], rhs: blas.Layout) fails { blas.Error } {
+    solve_lu(a, lu, mut b, rhs, false)?
+}
+
+pub fn getrs_transposed(a: blas.Matrix<f64>, lu: Lu, mut b: [f64], rhs: blas.Layout) fails { blas.Error } {
+    solve_lu(a, lu, mut b, rhs, true)?
+}
+
+fn validate_factors(a: blas.Matrix<f64>, lu: Lu) fails { blas.Error } {
+    a.check()?
+    let n = a.layout.rows
+    if a.layout.cols != n || lu.pivots.len() != n { fail blas.Error.Shape }
+    if lu.singular is .Some(i) { fail blas.Error.Singular(i) }
+    for i in 0..n {
+        if lu.pivots[i] < i || lu.pivots[i] >= n { fail blas.Error.Bounds }
+        if a.at(i, i) == 0.0 { fail blas.Error.Singular(i) }
+    }
+}
+
+fn solve_lu(a: blas.Matrix<f64>, lu: Lu, mut b: [f64], rhs: blas.Layout, transpose: bool) fails { blas.Error } {
+    let n = a.layout.rows
+    if rhs.rows != n { fail blas.Error.Shape }
+    rhs.check(b.len())?
+    validate_factors(a, lu)?
+    if transpose {
+        blas.dtrsm(.Lower, .NonUnit, 1.0, a.transpose(), mut b, rhs)?
+        blas.dtrsm(.Upper, .Unit, 1.0, a.transpose(), mut b, rhs)?
+        for step in 0..n {
+            let i = n - 1 - step
+            swap_rows(mut b, rhs, i, lu.pivots[i])
+        }
+    } else {
+        for i in 0..n { swap_rows(mut b, rhs, i, lu.pivots[i]) }
+        blas.dtrsm(.Lower, .Unit, 1.0, a, mut b, rhs)?
+        blas.dtrsm(.Upper, .NonUnit, 1.0, a, mut b, rhs)?
+    }
+}
+
+/// Overwrite A with its factors and B with X. Shape errors leave both intact.
+pub fn gesv(mut a: [f64], s: blas.Layout, mut b: [f64], rhs: blas.Layout) -> Lu fails { blas.Error } {
+    if s.rows != s.cols || s.rows != rhs.rows { fail blas.Error.Shape }
+    rhs.check(b.len())?
+    let lu = getrf(mut a, s)?
+    getrs(s.bind(a), lu, mut b, rhs)?
+    lu
+}
+
+/// Form the inverse in a separate output buffer. Keep the LU factors reusable.
+pub fn getri(a: blas.Matrix<f64>, lu: Lu, mut inverse: [f64], out: blas.Layout) fails { blas.Error } {
+    let n = a.layout.rows
+    if out.rows != n || out.cols != n { fail blas.Error.Shape }
+    out.check(inverse.len())?
+    validate_factors(a, lu)?
+    for i in 0..n {
+        for j in 0..n { inverse[out.index(i, j)] = if i == j { 1.0 } else { 0.0 } }
+    }
+    getrs(a, lu, mut inverse, out)?
+}

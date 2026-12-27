@@ -1,0 +1,5 @@
+/// Dense real factorizations and solvers with zero-based pivot and failure indices.
+namespace lapack
+
+@derive(Copy, Eq, Show)
+pub enum Error { NotPositiveDefinite(u64), RankDeficient(u64), NonFinite, NoConvergence }

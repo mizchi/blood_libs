@@ -1,0 +1,5 @@
+Package {
+    name: "compare_linalg"
+    caps: [.Stdio, .Env, .Scheduler]
+    deps: [Dep { name: "blas" }, Dep { name: "lapack" }]
+}

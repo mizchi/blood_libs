@@ -1,0 +1,45 @@
+namespace blas
+
+test "mixed radix recovery keeps both words and both signs" {
+    for count in 8u64..17 {
+        let plan = Crt.new(count, 1)
+        let v = (1u64 << plan.bits.to_u32()) - 1
+        let square = Wide { lo: v }.times(v)
+        for sign in [-1i32, 1] {
+            let got = Wide {}
+            for i in 0..count {
+                let m = MODULI[i]
+                let small = (v % m).to_i32()
+                got = plan.stages[i].append(got, m, sign * small * small)
+            }
+            assert got == if sign == 1 { square } else { plan.product.sub(square) }
+            // v may have more than 53 bits. Use the exact power of two
+            // before rounding the square, rather than rounding v first.
+            let base = (v + 1).to_f64()
+            assert plan.finish(got, 0) == sign.to_f64() * (base * base - 2.0 * base + 1.0)
+        }
+    }
+}
+
+test "CRT conversion handles ties, sticky bits and the binary64 exponent limits" {
+    assert Wide { lo: 1 }.scaled(-1075) == 0.0
+    assert Wide { lo: 3 }.scaled(-1075).to_bits() == 2
+    assert Wide { lo: 1 }.scaled(1024) == std.f64.INFINITY
+    assert Wide { lo: 1 }.scaled(0) == 1.0
+    let one = Wide { hi: 1u64 << 60 }
+    let half = Wide { hi: 1u64 << 7 }
+    assert one.add(half).scaled(-124) == 1.0
+    assert one.add(half).add(Wide { lo: 1 }).scaled(-124).to_bits() == 1.0f64.to_bits() + 1
+}
+
+test "reduction matches remainders at both ends of the unsigned range" {
+    let plan = Crt.new(16, 131071)
+    for i in 0..16u64 {
+        let m = MODULI[i]
+        let s = plan.stages[i]
+        assert s.bias.to_u64() % m == 0
+        for x in [0u64, m - 1, m, m + 1, 1u64 << 63, std.u64.MAX - m, std.u64.MAX] {
+            assert s.reduce(x, m) == x % m
+        }
+    }
+}

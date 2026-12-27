@@ -1,0 +1,73 @@
+namespace compare_linalg
+
+// Matrices written out here are passed byte-for-byte to the system libraries.
+fn random(mut seed: u64, count: u64) -> Vec<f64> {
+    let v: Vec<f64> = Vec.with_capacity(count)
+    for _ in 0..count {
+        seed = seed * 48271 % 2147483647
+        v.push(seed.to_f64() / 2147483647.0 - 0.5)
+    }
+    v
+}
+
+fn emit(x: [f64]) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let bytes: Vec<u8> = Vec.with_capacity(x.len() * 8)
+    for v in x { bytes.push_u64_le(v.to_bits()) }
+    std.sys.Stdio.write_out(bytes[..])?
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow, blas.Error } {
+    let args = std.os.args()
+    let n = std.num.parse_u64(args[0])?
+    let rounds = std.num.parse_u64(args[1])?
+    let workers = std.num.parse_u64(args[2])?
+    let kernel: blas.Kernel = match args[3] {
+        "native" => .Auto
+        "exact" => .OzakiExact
+        _ => .Ozaki(std.num.parse_u64(args[3])?)
+    }
+    provide { std.tasks.PoolTasks } { compare(n, rounds, workers, kernel)? }
+}
+
+fn compare(n: u64, rounds: u64, workers: u64, kernel: blas.Kernel) needs { std.tasks.Tasks, std.sys.Stdio } fails { std.sys.IoError, blas.Error } {
+    let seed = 427u64
+    let s = blas.Layout.col_major(n, n)
+    let rhs = blas.Layout.col_major(n, 3)
+    let a = random(mut seed, n * n)
+    let b = random(mut seed, n * n)
+    let y = random(mut seed, n * 3)
+    // Well-conditioned but pivoting across panel boundaries.
+    for j in 0..n { a[s.index(n - 1 - j, j)] += n.to_f64() }
+    let c = Vec.filled(n * n, 0.0f64)
+    let work = blas.Workspace.new()
+    work.kernel = kernel
+    let route: blas.Route = .Native
+    let mult: Vec<u64> = []
+    let solve: Vec<u64> = []
+    let x: Vec<f64> = []
+    let check = 0.0f64
+    for r in 0..rounds + 1 {
+        let start = std.perf.now_ns()
+        work.dgemm_parallel(1.0, s.bind(a[..]), s.bind(b[..]), 0.0, mut c.view_of_mut(), s, workers)?
+        let elapsed = std.perf.now_ns() - start
+        route = work.last
+        if r > 0 { mult.push(elapsed) }
+        let f = a.clone()
+        x = y.clone()
+        let begin = std.perf.now_ns()
+        let lu = lapack.gesv_parallel(mut f.view_of_mut(), s, mut x.view_of_mut(), rhs, mut work, workers)?
+        let dt = std.perf.now_ns() - begin
+        if r > 0 { solve.push(dt) }
+        if r == rounds { check = lapack.factor_error(s.bind(a[..]), s.bind(f[..]), lu)? }
+    }
+    mult.sort()
+    solve.sort()
+    let error = lapack.solve_error(s.bind(a[..]), rhs.bind(x[..]), rhs.bind(y[..]))?
+    let used = match route { .Native => 0.0f64, .Fallback(_) => -1.0, .Ozaki(count) => count.to_f64() }
+    emit([mult[rounds / 2].to_f64(), solve[rounds / 2].to_f64(), check, error, used, std.tasks.Tasks.width().to_f64()])?
+    emit(a[..])?
+    emit(b[..])?
+    emit(y[..])?
+    emit(c[..])?
+    emit(x[..])?
+}

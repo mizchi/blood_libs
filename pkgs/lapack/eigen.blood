@@ -1,0 +1,81 @@
+namespace lapack
+
+pub struct Eigen { values: Vec<f64>, vectors: Vec<f64> }
+
+/// Eigenvectors in columns, in the same order as the ascending eigenvalues.
+pub fn Eigen.basis(e: Eigen) -> blas.Matrix<f64> from { e } {
+    blas.Layout.row_major(e.values.len(), e.values.len()).bind(e.vectors[..])
+}
+
+/// Cyclic Jacobi rotations for small dense real symmetric matrices.
+/// Only the specified half of the input is read.
+pub fn syev(triangle: blas.Triangle, a: blas.Matrix<f64>) -> Eigen fails { blas.Error, Error } {
+    a.check()?
+    let n = a.layout.rows
+    if a.layout.cols != n { fail blas.Error.Shape }
+    let lower = if triangle == .Lower { a } else { a.transpose() }
+    let h = Vec.filled(n * n, 0.0f64)
+    let v = Vec.filled(n * n, 0.0f64)
+    for i in 0..n {
+        v[i * n + i] = 1.0
+        for j in 0..i + 1 {
+            let x = lower.at(i, j)
+            if !x.is_finite() { fail Error.NonFinite }
+            h[i * n + j] = x
+            h[j * n + i] = x
+        }
+    }
+    for _ in 0..64 {
+        let changed = false
+        for p in 0..n {
+            for q in p + 1..n {
+                let b = h[p * n + q]
+                if b == 0.0 { continue }
+                let x = h[p * n + p]
+                let y = h[q * n + q]
+                let scale = x.abs().max(y.abs()).max(b.abs())
+                // Normalize first so y - x and the hypotenuse cannot overflow.
+                let z = b / scale
+                if z.abs() <= EPS { continue }
+                let d = (y / scale - x / scale) * 0.5
+                let r = d.hypot(z)
+                let t = z / (if d >= 0.0 { d + r } else { d - r })
+                let c = 1.0 / (1.0 + t * t).sqrt()
+                let s = t * c
+                let lo = x - t * b
+                let hi = y + t * b
+                if !lo.is_finite() || !hi.is_finite() { fail Error.NonFinite }
+                h[p * n + p] = lo
+                h[q * n + q] = hi
+                h[p * n + q] = 0.0
+                h[q * n + p] = 0.0
+                for i in 0..n {
+                    let u = v[i * n + p]
+                    let w = v[i * n + q]
+                    v[i * n + p] = c * u - s * w
+                    v[i * n + q] = s * u + c * w
+                    if i == p || i == q { continue }
+                    let hp = h[i * n + p]
+                    let hq = h[i * n + q]
+                    h[i * n + p] = c * hp - s * hq
+                    h[i * n + q] = s * hp + c * hq
+                    h[p * n + i] = h[i * n + p]
+                    h[q * n + i] = h[i * n + q]
+                }
+                changed = true
+            }
+        }
+        if !changed {
+            let values = [h[i * n + i] for i in 0..n]
+            for i in 0..n {
+                let first = i
+                for j in i + 1..n { if values[j] < values[first] { first = j } }
+                if first == i { continue }
+                values.swap(i, first)
+                for j in 0..n { v.swap(j * n + i, j * n + first) }
+            }
+            return Eigen { values: move values, vectors: move v }
+        }
+    }
+    fail Error.NoConvergence
+}

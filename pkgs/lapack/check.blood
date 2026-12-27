@@ -1,0 +1,83 @@
+namespace lapack
+
+const EPS: f64 = 2.220446049250313e-16
+
+fn ratio(error: f64, scale: f64, n: u64) -> f64 {
+    if !error.is_finite() || !scale.is_finite() { return std.f64.INFINITY }
+    if error == 0.0 { return 0.0 }
+    if scale == 0.0 || n == 0 { return std.f64.INFINITY }
+    (error / scale) / (EPS * n.to_f64())
+}
+
+/// LAPACK-style check of ||P A - L U||_1 / (n ||A||_1 eps).
+/// Reconstruct with independent scalar products instead of the factorization kernel.
+pub fn factor_error(a: blas.Matrix<f64>, factors: blas.Matrix<f64>, lu: Lu) -> f64 fails { blas.Error } {
+    a.check()?
+    factors.check()?
+    let (m, n) = (a.layout.rows, a.layout.cols)
+    let k = std.num.min(m, n)
+    if m != factors.layout.rows || n != factors.layout.cols || lu.pivots.len() != k { fail blas.Error.Shape }
+    if k == 0 { return 0.0 }
+    let order = [i for i in 0..m]
+    for i in 0..k {
+        let j = lu.pivots[i]
+        if j < i || j >= m { fail blas.Error.Bounds }
+        let t = order[j]
+        order[j] = order[i]
+        order[i] = t
+    }
+    let error = 0.0f64
+    let scale = 0.0f64
+    for j in 0..n {
+        let diff = 0.0f64
+        let col = 0.0f64
+        for i in 0..m {
+            let value = if i <= j { factors.at(i, j) } else { 0.0 }
+            for p in 0..std.num.min(i, j + 1) { value += factors.at(i, p) * factors.at(p, j) }
+            let original = a.at(order[i], j)
+            diff += (original - value).abs()
+            col += original.abs()
+        }
+        if !diff.is_finite() || !col.is_finite() { return std.f64.INFINITY }
+        error = error.max(diff)
+        scale = scale.max(col)
+    }
+    ratio(error, scale, n)
+}
+
+/// Maximum HPL scaled residual over all right-hand sides.
+pub fn solve_error(a: blas.Matrix<f64>, x: blas.Matrix<f64>, b: blas.Matrix<f64>) -> f64 fails { blas.Error } {
+    let discard: Vec<f64> = []
+    residual(a, x, b, mut discard)?
+}
+
+fn residual(a: blas.Matrix<f64>, x: blas.Matrix<f64>, b: blas.Matrix<f64>, mut correction: Vec<f64>) -> f64 fails { blas.Error } {
+    a.check()?
+    x.check()?
+    b.check()?
+    let n = a.layout.rows
+    if n != a.layout.cols || x.layout.rows != n || b.layout.rows != n || x.layout.cols != b.layout.cols { fail blas.Error.Shape }
+    if n == 0 || b.layout.cols == 0 { return 0.0 }
+    let norm = 0.0f64
+    for i in 0..n {
+        let row = 0.0f64
+        for j in 0..n { row += a.at(i, j).abs() }
+        if !row.is_finite() { return std.f64.INFINITY }
+        norm = norm.max(row)
+    }
+    let worst = 0.0f64
+    for j in 0..b.layout.cols {
+        let (diff, nx, nb) = (0.0f64, 0.0f64, 0.0f64)
+        for i in 0..n {
+            let r = b.at(i, j)
+            for p in 0..n { r -= a.at(i, p) * x.at(p, j) }
+            if !correction.is_empty() { correction[i * b.layout.cols + j] = r }
+            if !r.is_finite() { return std.f64.INFINITY }
+            diff = diff.max(r.abs())
+            nx = nx.max(x.at(i, j).abs())
+            nb = nb.max(b.at(i, j).abs())
+        }
+        worst = worst.max(ratio(diff, norm * nx + nb, n))
+    }
+    worst
+}

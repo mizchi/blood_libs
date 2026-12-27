@@ -1,0 +1,150 @@
+namespace blas
+
+/// Fixed-count Ozaki truncates to a shared binary scale per row or column.
+/// OzakiExact chooses the smallest lossless plan or falls back.
+@derive(Copy, Eq, Show)
+pub enum Reason { Depth, NonFinite, Inexact, Size }
+
+@derive(Copy, Eq, Show)
+pub enum Route { Native, Ozaki(u64), Fallback(Reason) }
+
+struct Residues {
+    shifts: Vec<i64>
+    bytes: Vec<i8>
+}
+
+struct Product { plan: Crt, left: Residues, right: Residues, pitch: u64 }
+
+pub fn Kernel.check(kernel: Kernel) fails { Error } {
+    if kernel is .Ozaki(n) && (n < 8 || n > 16) { fail Error.Moduli }
+}
+
+fn Kernel.is_ozaki(kernel: Kernel) -> bool {
+    kernel is .Ozaki(_) || kernel == .OzakiExact
+}
+
+// The leading bit determines the binary shift. For exact mode the trailing
+// nonzero bit also tells us how many significand bits the entire row needs.
+struct Range { tops: Vec<i64>, needed: i64 }
+
+fn analyze(a: Matrix<f64>, exact: bool) -> Range fails { Reason } {
+    let tops: Vec<i64> = Vec.with_capacity(a.layout.rows)
+    let needed = 0i64
+    for i in 0..a.layout.rows {
+        let peak = 0u64
+        let low = 1024i64
+        for j in 0..a.layout.cols {
+            let raw = a.at(i, j).abs().to_bits()
+            if raw >= 0x7ff0000000000000 { fail Reason.NonFinite }
+            peak = std.num.max(peak, raw)
+            if exact && raw != 0 {
+                let exponent = (raw >> 52).to_i64()
+                let mantissa = raw & ((1u64 << 52) - 1)
+                if exponent != 0 { mantissa |= 1u64 << 52 }
+                let bottom = std.num.max(1i64, exponent) - 1075 + mantissa.trailing_zeros().to_i64()
+                low = std.num.min(low, bottom)
+            }
+        }
+        let biased = (peak >> 52).to_i64()
+        let top = if biased > 0 { biased - 1023 } else { -1011 - peak.leading_zeros().to_i64() }
+        tops.push(top)
+        needed = std.num.max(needed, top - low + 1)
+    }
+    Range { tops: move tops, needed: needed }
+}
+
+fn allocate(kernel: Kernel, a: Matrix<f64>, b: Matrix<f64>) -> Product fails { Reason } {
+    let k = a.layout.cols
+    // Every partial sum fits i32 because each product is bounded by 128^2.
+    if k == 0 || k >= 131072 { fail Reason.Depth }
+    let exact = kernel == .OzakiExact
+    let x = analyze(a, exact)?
+    let y = analyze(b.transpose(), exact)?
+    let need = std.num.max(x.needed, y.needed)
+    let count = if kernel is .Ozaki(n) { n } else { 8u64 }
+    let plan = Crt.new(count, k)
+    while plan.bits < need {
+        if count == 16 { fail Reason.Inexact }
+        count += 1
+        plan = Crt.new(count, k)
+    }
+    let pitch = (k + 31) / 32 * 32
+    let stride = count * pitch
+    if a.layout.rows > std.u64.MAX / stride || b.layout.cols > std.u64.MAX / stride { fail Reason.Size }
+    let left = Residues { shifts: [plan.bits - 1 - t for t in x.tops], bytes: Vec.filled(a.layout.rows * stride, 0i8) }
+    let right = Residues { shifts: [plan.bits - 1 - t for t in y.tops], bytes: Vec.filled(b.layout.cols * stride, 0i8) }
+    Product { plan: move plan, left: move left, right: move right, pitch: pitch }
+}
+
+fn prepare(kernel: Kernel, a: Matrix<f64>, b: Matrix<f64>) -> Product fails { Reason } {
+    let p = allocate(kernel, a, b)?
+    encode(a, p.plan, p.pitch, p.left.shifts[..], 0, mut p.left.bytes.view_of_mut())
+    encode(b.transpose(), p.plan, p.pitch, p.right.shifts[..], 0, mut p.right.bytes.view_of_mut())
+    p
+}
+
+// Split the binary64 significand and exponent instead of materializing the
+// scale factor. Even the smallest subnormal can then be scaled to an integer.
+@inline(always)
+fn quantize(x: f64, shift: i64) -> i64 {
+    let raw = x.abs().to_bits()
+    let exponent = (raw >> 52).to_i64()
+    let mantissa = raw & ((1u64 << 52) - 1)
+    if exponent != 0 { mantissa |= 1u64 << 52 }
+    let delta = std.num.max(1i64, exponent) - 1075 + shift
+    if delta <= -64 || mantissa == 0 { return 0 }
+    let mag = if delta >= 0 { mantissa << delta.to_u32() } else { mantissa >> (-delta).to_u32() }
+    if x < 0.0 { -mag.to_i64() } else { mag.to_i64() }
+}
+
+@overflow(wrap)
+fn encode(a: Matrix<f64>, plan: Crt, pitch: u64, shifts: [i64], first: u64, mut bytes: [i8]) {
+    let count = plan.stages.len()
+    let stride = count * pitch
+    let ints = Vec.filled(a.layout.cols, 0i64)
+    for i in 0..bytes.len() / stride {
+        let shift = shifts[first + i]
+        for p in 0..a.layout.cols { ints[p] = quantize(a.at(first + i, p), shift) }
+        for l in 0..count {
+            let m = MODULI[l]
+            let stage = plan.stages[l]
+            let start = i * stride + l * pitch
+            for p in 0..a.layout.cols {
+                let r = stage.reduce((ints[p] + stage.bias).to_u64(), m)
+                let signed = if r > (m - 1) / 2 { r.to_i64() - m.to_i64() } else { r.to_i64() }
+                bytes[start + p] = signed.to_i8()
+            }
+        }
+    }
+}
+
+@inline(always) @overflow(wrap)
+fn int8_dot(a: [i8], b: [i8]) -> i32 {
+    let accum = std.simd.i32x8.splat(0)
+    for p in 0..std.num.min(a.len(), b.len()) / 32 {
+        let x = std.simd.i8x32.load_slice(a, p * 32)
+        let y = std.simd.i8x32.load_slice(b, p * 32)
+        accum = std.simd.i8x32.sdot(accum, x, y)
+    }
+    std.simd.i32x8.reduce_add(accum)
+}
+
+@overflow(wrap)
+fn Product.write(p: Product, alpha: f64, beta: f64, mut c: [f64], out: Layout, start: u64) {
+    let count = p.plan.stages.len()
+    let step = p.pitch
+    for i in 0..out.rows {
+        for j in 0..out.cols {
+            let x = Wide {}
+            for l in 0..count {
+                let left = ((start + i) * count + l) * step
+                let right = (j * count + l) * step
+                let dot = int8_dot(p.left.bytes[left..left + step], p.right.bytes[right..right + step])
+                x = p.plan.stages[l].append(x, MODULI[l], dot)
+            }
+            let v = p.plan.finish(x, -p.left.shifts[start + i] - p.right.shifts[j])
+            let dest = out.index(i, j)
+            c[dest] = if beta == 0.0 { alpha * v } else { alpha * v + beta * c[dest] }
+        }
+    }
+}

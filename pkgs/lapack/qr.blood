@@ -1,0 +1,79 @@
+namespace lapack
+
+/// Compact Householder QR of an m x n matrix. The upper trapezoid stores R.
+/// Below the diagonal are the tails of the reflectors with implicit leading 1.
+pub fn geqrf(mut a: [f64], s: blas.Layout) -> Vec<f64> fails { blas.Error, Error } {
+    s.check(a.len())?
+    let k = std.num.min(s.rows, s.cols)
+    let tau = Vec.filled(k, 0.0f64)
+    for j in 0..k {
+        let alpha = a[s.index(j, j)]
+        let tail = 0.0f64
+        for i in j + 1..s.rows { tail = tail.hypot(a[s.index(i, j)]) }
+        if !alpha.is_finite() || !tail.is_finite() { fail Error.NonFinite }
+        if tail == 0.0 { continue }
+        let norm = alpha.hypot(tail)
+        if !norm.is_finite() { fail Error.NonFinite }
+        let beta = if alpha >= 0.0 { -norm } else { norm }
+        tau[j] = 1.0 - alpha / beta
+        a[s.index(j, j)] = beta
+        // Divide in two stages so alpha - beta cannot overflow.
+        for i in j + 1..s.rows { a[s.index(i, j)] = -(a[s.index(i, j)] / beta) / tau[j] }
+        for col in j + 1..s.cols {
+            let dot = a[s.index(j, col)]
+            for i in j + 1..s.rows { dot += a[s.index(i, j)] * a[s.index(i, col)] }
+            dot *= tau[j]
+            a[s.index(j, col)] -= dot
+            for i in j + 1..s.rows { a[s.index(i, col)] -= dot * a[s.index(i, j)] }
+        }
+    }
+    tau
+}
+
+/// Apply Q or Q^T from the left, in place, without materializing Q.
+pub fn ormqr(qr: blas.Matrix<f64>, tau: [f64], transpose: bool, mut b: [f64], rhs: blas.Layout) fails { blas.Error } {
+    qr.check()?
+    rhs.check(b.len())?
+    let k = std.num.min(qr.layout.rows, qr.layout.cols)
+    if tau.len() != k || rhs.rows != qr.layout.rows { fail blas.Error.Shape }
+    for t in 0..k {
+        let j = if transpose { t } else { k - 1 - t }
+        if tau[j] == 0.0 { continue }
+        for col in 0..rhs.cols {
+            let dot = b[rhs.index(j, col)]
+            for i in j + 1..rhs.rows { dot += qr.at(i, j) * b[rhs.index(i, col)] }
+            dot *= tau[j]
+            b[rhs.index(j, col)] -= dot
+            for i in j + 1..rhs.rows { b[rhs.index(i, col)] -= dot * qr.at(i, j) }
+        }
+    }
+}
+
+/// Form the first out.cols columns of Q, up to the full m x m matrix.
+pub fn orgqr(qr: blas.Matrix<f64>, tau: [f64], mut q: [f64], out: blas.Layout) fails { blas.Error } {
+    qr.check()?
+    out.check(q.len())?
+    if out.rows != qr.layout.rows || out.cols > out.rows || tau.len() != std.num.min(qr.layout.rows, qr.layout.cols) { fail blas.Error.Shape }
+    if out.cols == 0 { return }
+    for i in 0..out.rows {
+        for j in 0..out.cols { q[out.index(i, j)] = if i == j { 1.0 } else { 0.0 } }
+    }
+    ormqr(qr, tau, false, mut q, out)?
+}
+
+/// Full-column-rank least squares, m >= n. The first n rows of B become X.
+/// The remaining rows contain the orthogonal residual coordinates.
+pub fn gels(mut a: [f64], s: blas.Layout, mut b: [f64], rhs: blas.Layout) fails { blas.Error, Error } {
+    if s.rows < s.cols || s.rows != rhs.rows { fail blas.Error.Shape }
+    rhs.check(b.len())?
+    let tau = geqrf(mut a, s)?
+    let scale = 0.0f64
+    for i in 0..s.cols { scale = scale.max(a[s.index(i, i)].abs()) }
+    let threshold = EPS * s.rows.to_f64() * scale
+    for i in 0..s.cols {
+        if a[s.index(i, i)].abs() <= threshold { fail Error.RankDeficient(i) }
+    }
+    ormqr(s.bind(a), tau[..], true, mut b, rhs)?
+    let r = s.sub(0, 0, s.cols, s.cols)?
+    blas.dtrsm(.Upper, .NonUnit, 1.0, r.bind(a), mut b, rhs.sub(0, 0, s.cols, rhs.cols)?)?
+}

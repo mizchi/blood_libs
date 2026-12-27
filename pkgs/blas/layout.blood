@@ -1,0 +1,76 @@
+namespace blas
+
+@derive(Copy, Eq, Show)
+pub enum Error { Shape, Bounds, Overlap, Moduli, Singular(u64) }
+
+/// Element strides. The backing buffer is passed separately for mutable outputs.
+@derive(Copy, Eq, Show)
+pub struct Layout { rows: u64, cols: u64, rs: u64, cs: u64, offset: u64 = 0 }
+
+pub fn Layout.row_major(rows: u64, cols: u64) -> Layout {
+    Layout { rows: rows, cols: cols, rs: cols, cs: 1 }
+}
+
+pub fn Layout.col_major(rows: u64, cols: u64) -> Layout {
+    Layout { rows: rows, cols: cols, rs: 1, cs: rows }
+}
+
+pub fn Layout.transpose(s: Layout) -> Layout {
+    Layout { rows: s.cols, cols: s.rows, rs: s.cs, cs: s.rs, offset: s.offset }
+}
+
+@inline(always)
+pub fn Layout.index(s: Layout, i: u64, j: u64) -> u64 { s.offset + i * s.rs + j * s.cs }
+
+/// Check the largest address without ever evaluating an overflowing product.
+/// A collision needs a row difference of cs/gcd and a column difference of rs/gcd.
+pub fn Layout.check(s: Layout, len: u64) fails { Error } {
+    if s.offset > len { fail .Bounds }
+    if s.rows == 0 || s.cols == 0 { return }
+    if s.offset == len { fail .Bounds }
+    if (s.rows > 1 && s.rs == 0) || (s.cols > 1 && s.cs == 0) { fail .Overlap }
+    let left = len - 1 - s.offset
+    if s.rs > 0 && s.rows - 1 > left / s.rs { fail .Bounds }
+    left -= (s.rows - 1) * s.rs
+    if s.cs > 0 && s.cols - 1 > left / s.cs { fail .Bounds }
+    if s.rows > 1 && s.cols > 1 {
+        let x = s.rs
+        let y = s.cs
+        while y != 0 {
+            let t = x % y
+            x = y
+            y = t
+        }
+        if s.cs / x < s.rows && s.rs / x < s.cols { fail .Overlap }
+    }
+}
+
+pub fn Layout.sub(s: Layout, i: u64, j: u64, rows: u64, cols: u64) -> Layout fails { Error } {
+    if i > s.rows || j > s.cols || rows > s.rows - i || cols > s.cols - j { fail .Bounds }
+    s.check(std.u64.MAX)?
+    let start = if rows == 0 || cols == 0 { s.offset } else { s.index(i, j) }
+    Layout { rows: rows, cols: cols, offset: start, ..s }
+}
+
+@derive(Copy)
+pub struct Matrix<T> { data: [T], layout: Layout }
+
+pub fn Layout.bind<T>(s: Layout, data: [T]) -> Matrix<T> from { data } {
+    Matrix { data: data, layout: s }
+}
+
+pub fn Matrix.transpose<T>(a: Matrix<T>) -> Matrix<T> from { a } {
+    Matrix { data: a.data, layout: a.layout.transpose() }
+}
+
+pub fn Matrix.check<T>(a: Matrix<T>) fails { Error } { a.layout.check(a.data.len())? }
+
+@inline(always)
+pub fn Matrix.at<T: Copy>(a: Matrix<T>, i: u64, j: u64) -> T { a.data[a.layout.index(i, j)] }
+
+fn validate<T>(a: Matrix<T>, b: Matrix<T>, len: u64, out: Layout) fails { Error } {
+    if a.layout.cols != b.layout.rows || a.layout.rows != out.rows || b.layout.cols != out.cols { fail .Shape }
+    a.check()?
+    b.check()?
+    out.check(len)?
+}

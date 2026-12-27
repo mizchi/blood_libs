@@ -1,0 +1,96 @@
+namespace blas
+
+pub fn ddot(x: [f64], y: [f64]) -> f64 fails { Error } {
+    if x.len() != y.len() { fail .Shape }
+    let sum = std.simd.f64x4.splat(0.0)
+    let i = 0u64
+    while x.len() - i >= 4 {
+        sum = madd(std.simd.f64x4.load_slice(x, i), std.simd.f64x4.load_slice(y, i), sum)
+        i += 4
+    }
+    let a = std.simd.f64x4.to_array(sum)
+    let result = (a[0] + a[1]) + (a[2] + a[3])
+    for j in i..x.len() { result += x[j] * y[j] }
+    result
+}
+
+pub fn daxpy(alpha: f64, x: [f64], mut y: [f64]) fails { Error } {
+    if x.len() != y.len() { fail .Shape }
+    if alpha != 0.0 { for i in 0..x.len() { y[i] += alpha * x[i] } }
+}
+
+pub fn dscal(alpha: f64, mut x: [f64]) { for i in 0..x.len() { x[i] *= alpha } }
+
+pub fn dcopy(x: [f64], mut y: [f64]) fails { Error } {
+    if x.len() != y.len() { fail .Shape }
+    for i in 0..x.len() { y[i] = x[i] }
+}
+
+pub fn dswap(mut x: [f64], mut y: [f64]) fails { Error } {
+    if x.len() != y.len() { fail .Shape }
+    for i in 0..x.len() { let t = x[i]; x[i] = y[i]; y[i] = t }
+}
+
+pub fn dasum(x: [f64]) -> f64 {
+    let total = 0.0f64
+    for v in x { total += v.abs() }
+    total
+}
+
+/// First index of the maximum magnitude, zero-based.
+pub fn idamax(x: [f64]) -> Option<u64> {
+    if x.len() == 0 { return .None }
+    let best = 0u64
+    for i in 1..x.len() { if x[i].abs() > x[best].abs() { best = i } }
+    .Some(best)
+}
+
+/// Accumulate squares relative to the largest magnitude seen so far.
+pub fn dnrm2(x: [f64]) -> f64 {
+    let scale = 0.0f64
+    let squares = 1.0f64
+    for value in x {
+        let v = value.abs()
+        if v.is_nan() { return v }
+        if v == 0.0 || !scale.is_finite() { continue }
+        if scale < v {
+            let ratio = scale / v
+            squares = 1.0 + squares * ratio * ratio
+            scale = v
+        } else {
+            let ratio = v / scale
+            squares += ratio * ratio
+        }
+    }
+    scale * squares.sqrt()
+}
+
+pub fn dgemv(alpha: f64, a: Matrix<f64>, x: [f64], beta: f64, mut y: [f64]) fails { Error } {
+    a.check()?
+    let s = a.layout
+    if s.cols != x.len() || s.rows != y.len() { fail .Shape }
+    for i in 0..s.rows {
+        let v = if beta == 0.0 { 0.0 } else { beta * y[i] }
+        if alpha != 0.0 && s.cols > 0 {
+            let dot = 0.0f64
+            for j in 0..s.cols { dot += a.at(i, j) * x[j] }
+            v += alpha * dot
+        }
+        y[i] = v
+    }
+}
+
+pub fn dger(alpha: f64, x: [f64], y: [f64], mut a: [f64], s: Layout) fails { Error } {
+    s.check(a.len())?
+    if s.rows != x.len() || s.cols != y.len() { fail .Shape }
+    if alpha == 0.0 || s.cols == 0 { return }
+    for i in 0..s.rows {
+        let v = alpha * x[i]
+        for j in 0..s.cols { a[s.index(i, j)] += v * y[j] }
+    }
+}
+
+@inline(always)
+fn madd(a: simd<f64, 4>, b: simd<f64, 4>, c: simd<f64, 4>) -> simd<f64, 4> {
+    if std.os.target() is .Wasm { a * b + c } else { std.simd.f64x4.fma(a, b, c) }
+}

@@ -1,0 +1,27 @@
+namespace blas
+
+test "parallel products keep serial summation order and padded row boundaries" {
+    provide { std.tasks.PoolTasks } {
+        let w = Workspace.new()
+        let a = Layout.row_major(93, 131)
+        let b = Layout.col_major(131, 77)
+        let x = [(i % 107).to_f64() / 107.0 for i in 0..a.rows * a.cols]
+        let y = [(i % 53).to_f64() / 53.0 for i in 0..b.rows * b.cols]
+        let xf = [v.to_f32() for v in x]
+        let yf = [v.to_f32() for v in y]
+        for s in [Layout { rows: 93, cols: 77, rs: 80, cs: 1, offset: 3 }, Layout { rows: 93, cols: 77, rs: 1, cs: 96, offset: 1 }] {
+            let n = s.index(92, 76) + 3
+            let expected = Vec.filled(n, 3.0f64)
+            let small = Vec.filled(n, 3.0f32)
+            w.dgemm(0.5, a.bind(x[..]), b.bind(y[..]), -2.0, mut expected.view_of_mut(), s)?
+            sgemm(0.5, a.bind(xf[..]), b.bind(yf[..]), -2.0, mut small.view_of_mut(), s)?
+            for threads in [1u64, 2, 3, 4, 0] {
+                let c = Vec.filled(n, 3.0f64)
+                let cf = Vec.filled(n, 3.0f32)
+                w.dgemm_parallel(0.5, a.bind(x[..]), b.bind(y[..]), -2.0, mut c.view_of_mut(), s, threads)?
+                sgemm_parallel(0.5, a.bind(xf[..]), b.bind(yf[..]), -2.0, mut cf.view_of_mut(), s, threads)?
+                assert c == expected && cf == small
+            }
+        }
+    }
+}

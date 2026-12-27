@@ -1,0 +1,114 @@
+namespace blas
+
+// Pairwise coprime integers, chosen greedily from 256 down. Their product
+// has 126 bits. Two words cover every partial reconstruction exactly.
+const MODULI: [u64; 16] = [256, 255, 253, 251, 247, 241, 239, 233, 229, 227, 223, 217, 211, 199, 197, 193]
+
+@derive(Copy, Eq)
+struct Wide { hi: u64 = 0, lo: u64 = 0 }
+
+@inline(always) @overflow(wrap)
+fn Wide.times(a: Wide, m: u64) -> Wide {
+    Wide { hi: a.hi * m + std.u64.mul_hi(a.lo, m), lo: a.lo * m }
+}
+
+@inline(always) @overflow(wrap)
+fn Wide.add(a: Wide, b: Wide) -> Wide {
+    let lo = a.lo + b.lo
+    Wide { hi: a.hi + b.hi + if lo < a.lo { 1 } else { 0 }, lo: lo }
+}
+
+@inline(always) @overflow(wrap)
+fn Wide.sub(a: Wide, b: Wide) -> Wide {
+    Wide { hi: a.hi - b.hi - if a.lo < b.lo { 1 } else { 0 }, lo: a.lo - b.lo }
+}
+
+fn Wide.bits(a: Wide) -> u64 {
+    if a.hi == 0 { 64 - a.lo.leading_zeros() } else { 128 - a.hi.leading_zeros() }
+}
+
+@derive(Copy)
+struct Stage { base: Wide, inverse: u64, radix: u64, reciprocal: u64, bias: i64 }
+
+// The reciprocal is rounded down. Its high product underestimates the
+// quotient by at most one, so a single subtraction gives the exact remainder.
+@inline(always) @overflow(wrap)
+fn Stage.reduce(s: Stage, x: u64, m: u64) -> u64 {
+    let r = x - std.u64.mul_hi(x, s.reciprocal) * m
+    if r >= m { r - m } else { r }
+}
+
+@inline(always) @overflow(wrap)
+fn Wide.rem(a: Wide, m: u64, radix: u64) -> u64 {
+    // Each limb is first reduced separately. radix = 2^64 mod m.
+    if a.hi == 0 { return a.lo % m }
+    (a.lo % m + a.hi % m * radix) % m
+}
+
+struct Crt { stages: Vec<Stage>, product: Wide, bits: i64 }
+
+fn Crt.new(count: u64, k: u64) -> Crt {
+    let product = Wide { lo: 1 }
+    let stages: Vec<Stage> = Vec.with_capacity(count)
+    for i in 0..count {
+        let m = MODULI[i]
+        let radix = (std.u64.MAX % m + 1) % m
+        let r = product.rem(m, radix)
+        let inv = 1u64
+        while inv * r % m != 1 { inv += 1 }
+        // Add a multiple of m to signed inputs before unsigned reduction.
+        let bias = ((1u64 << 62) / m * m).to_i64()
+        stages.push(Stage { base: product, inverse: inv, radix: radix, reciprocal: std.u64.MAX / m, bias: bias })
+        product = product.times(m)
+    }
+    // Every quantized entry has magnitude < 2^bits, so k * 2^(2*bits)
+    // is at most M/4. A signed dot product has a unique representative.
+    let log_k = 64 - (k - 1).leading_zeros()
+    let bits = (product.bits() - 3 - log_k) / 2
+    Crt { stages: move stages, product: product, bits: bits.to_i64() }
+}
+
+// Append one mixed radix digit. The new value still matches every earlier
+// residue, since the previous moduli all divide stage.base.
+@inline(always) @overflow(wrap)
+fn Stage.append(stage: Stage, value: Wide, m: u64, dot: i32) -> Wide {
+    let old = stage.reduce(value.lo, m) + stage.reduce(value.hi, m) * stage.radix
+    let residue = stage.reduce((dot.to_i64() + stage.bias).to_u64(), m)
+    let digit = stage.reduce((residue + (m << 9) - old) * stage.inverse, m)
+    value.add(stage.base.times(digit))
+}
+
+fn Crt.finish(plan: Crt, x: Wide, shift: i64) -> f64 {
+    let neg = plan.product.sub(x)
+    if neg.hi < x.hi || (neg.hi == x.hi && neg.lo < x.lo) { -neg.scaled(shift) }
+    else { x.scaled(shift) }
+}
+
+// Round x * 2^shift once, including ties and subnormals. Retain a guard bit
+// and all discarded information until the final round-to-nearest-even.
+fn Wide.scaled(x: Wide, shift: i64) -> f64 {
+    let length = x.bits().to_i64()
+    if length == 0 { return 0.0 }
+    let drop = std.num.max(length - 53, -1074 - shift)
+    if drop > length { return 0.0 }
+    let exponent = shift + drop + 1074
+    if exponent >= 2046 { return std.f64.INFINITY }
+    let sig = 0u64
+    if drop <= 0 {
+        sig = x.lo << (-drop).to_u32()
+    } else {
+        let cut = (drop - 1).to_u32()
+        let guarded = x.lo
+        let sticky = false
+        if cut >= 64 {
+            guarded = x.hi >> (cut - 64)
+            sticky = x.lo != 0 || (x.hi & ((1u64 << (cut - 64)) - 1)) != 0
+        } else if cut > 0 {
+            guarded = (x.hi << (64 - cut)) | (x.lo >> cut)
+            sticky = (x.lo & ((1u64 << cut) - 1)) != 0
+        }
+        sig = guarded >> 1
+        if guarded & 1 != 0 && (sticky || sig & 1 != 0) { sig += 1 }
+    }
+    std.f64.from_bits((exponent.to_u64() << 52) + sig)
+}

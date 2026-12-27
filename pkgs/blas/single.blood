@@ -1,0 +1,50 @@
+namespace blas
+
+/// Single-precision GEMM. Use four output rows and eight columns whenever B is contiguous.
+pub fn sgemm(alpha: f32, a: Matrix<f32>, b: Matrix<f32>, beta: f32, mut c: [f32], out: Layout) fails { Error } {
+    validate(a, b, c.len(), out)?
+    if out.rows == 0 || out.cols == 0 { return }
+    if out.rs == 1 && out.cs != 1 {
+        single(alpha, b.transpose(), a.transpose(), beta, mut c, out.transpose())
+    } else { single(alpha, a, b, beta, mut c, out) }
+}
+
+@overflow(wrap)
+fn single(alpha: f32, a: Matrix<f32>, b: Matrix<f32>, beta: f32, mut c: [f32], out: Layout) {
+    let depth = if alpha == 0.0 { 0u64 } else { a.layout.cols }
+    let wide = if b.layout.cs == 1 && out.cs == 1 && depth > 0 { out.cols / 8 } else { 0u64 }
+    let start = 0u64
+    while start < out.rows {
+        let rows = std.num.min(4, out.rows - start)
+        for block in 0..wide {
+            let j = block * 8
+            let sums: [simd<f32, 8>; 4] = [std.simd.f32x8.splat(0.0); 4]
+            for p in 0..depth {
+                let v = std.simd.f32x8.load_slice(b.data, b.layout.index(p, j))
+                for i in 0..4u64 {
+                    let u = std.simd.f32x8.splat(a.at(start + std.num.min(i, rows - 1), p))
+                    sums[i] = if std.os.target() is .Wasm { u * v + sums[i] } else { std.simd.f32x8.fma(u, v, sums[i]) }
+                }
+            }
+            for i in 0..rows {
+                let at = out.index(start + i, j)
+                let v = sums[i] * std.simd.f32x8.splat(alpha)
+                if beta != 0.0 { v += std.simd.f32x8.load_slice(c, at) * std.simd.f32x8.splat(beta) }
+                v.store_slice(mut c, at)
+            }
+        }
+        for i in start..start + rows {
+            for j in wide * 8..out.cols {
+                let idx = out.index(i, j)
+                let v = if beta == 0.0 { 0.0f32 } else { beta * c[idx] }
+                if depth > 0 {
+                    let sum = 0.0f32
+                    for p in 0..depth { sum += a.at(i, p) * b.at(p, j) }
+                    v += alpha * sum
+                }
+                c[idx] = v
+            }
+        }
+        start += rows
+    }
+}

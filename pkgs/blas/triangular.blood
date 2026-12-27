@@ -1,0 +1,61 @@
+namespace blas
+
+@derive(Copy, Eq)
+pub enum Triangle { Lower, Upper }
+
+@derive(Copy, Eq)
+pub enum Diagonal { Unit, NonUnit }
+
+/// Solve op(A) X = alpha B in place. Supply the triangle of the view, after
+/// transposition. A right-side solve uses transposed views of both operands.
+pub fn dtrsm(triangle: Triangle, diagonal: Diagonal, alpha: f64, a: Matrix<f64>, mut b: [f64], rhs: Layout) fails { Error } {
+    a.check()?
+    rhs.check(b.len())?
+    let n = rhs.rows
+    if a.layout.cols != n || a.layout.rows != n { fail .Shape }
+    if n == 0 || rhs.cols == 0 { return }
+    if alpha == 0.0 { scale(mut b, rhs, alpha); return }
+    if diagonal == .NonUnit {
+        for i in 0..n { if a.at(i, i) == 0.0 { fail .Singular(i) } }
+    }
+    scale(mut b, rhs, alpha)
+    for step in 0..n {
+        let i = if triangle == .Lower { step } else { n - 1 - step }
+        let begin = if triangle == .Lower { 0u64 } else { i + 1 }
+        let end = if triangle == .Lower { i } else { n }
+        for k in begin..end {
+            let v = a.at(i, k)
+            for j in 0..rhs.cols { b[rhs.index(i, j)] -= v * b[rhs.index(k, j)] }
+        }
+        if diagonal == .NonUnit {
+            let d = a.at(i, i)
+            for j in 0..rhs.cols { b[rhs.index(i, j)] /= d }
+        }
+    }
+}
+
+pub fn dtrsv(triangle: Triangle, diagonal: Diagonal, a: Matrix<f64>, mut x: [f64]) fails { Error } {
+    let n = x.len()
+    dtrsm(triangle, diagonal, 1.0, a, mut x, Layout.col_major(n, 1))?
+}
+
+/// Update one triangle of C <- alpha A A^T + beta C.
+pub fn dsyrk(triangle: Triangle, alpha: f64, a: Matrix<f64>, beta: f64, mut c: [f64], out: Layout) fails { Error } {
+    a.check()?
+    out.check(c.len())?
+    if out.rows != out.cols || a.layout.rows != out.rows { fail .Shape }
+    for i in 0..out.rows {
+        let begin = if triangle == .Lower { 0u64 } else { i }
+        let end = if triangle == .Lower { i + 1 } else { out.cols }
+        for j in begin..end {
+            let idx = out.index(i, j)
+            let value = if beta == 0.0 { 0.0 } else { beta * c[idx] }
+            if alpha != 0.0 && a.layout.cols > 0 {
+                let dot = 0.0f64
+                for p in 0..a.layout.cols { dot += a.at(i, p) * a.at(j, p) }
+                value += alpha * dot
+            }
+            c[idx] = value
+        }
+    }
+}

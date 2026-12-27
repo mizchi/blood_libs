@@ -1,0 +1,103 @@
+namespace lapack
+
+fn sample(s: blas.Layout) -> Vec<f64> {
+    let a = Vec.filled(s.index(s.rows - 1, s.cols - 1) + 2, -999.0f64)
+    let state = 3285u64
+    for i in 0..s.rows {
+        for j in 0..s.cols {
+            state = state * 48271 % 2147483647
+            a[s.index(i, j)] = state.to_f64() / 2147483647.0 - 0.5
+        }
+    }
+    a
+}
+
+test "recursive, blocked and scalar LU preserve padded rectangular matrices" {
+    let work = blas.Workspace.new()
+    for (m, n) in [(29u64, 35u64), (35, 27), (49, 49)] {
+        let s = blas.Layout { rows: m, cols: n, rs: 1, cs: m + 2, offset: 1 }
+        let a = sample(s)
+        let baseline = a.clone()
+        let scalar = getrf_with(mut baseline.view_of_mut(), s, .Unblocked, mut work)?
+        for algo in [Algorithm.Recursive, .Blocked(7), .Blocked(1), .Unblocked] {
+            for kernel in [blas.Kernel.Direct, .Packed] {
+                work.kernel = kernel
+                let f = a.clone()
+                let lu = getrf_with(mut f.view_of_mut(), s, algo, mut work)?
+                assert lu.pivots == scalar.pivots && lu.singular is .None
+                assert factor_error(s.bind(a[..]), s.bind(f[..]), lu)? < 30.0
+                for j in 0..n { assert f[j * (m + 2)] == -999.0 }
+            }
+        }
+    }
+}
+
+test "reuse factors to solve A and transpose(A) for multiple right hand sides" {
+    let s = blas.Layout.row_major(53, 53)
+    let a = sample(s)
+    let f = a.clone()
+    let lu = getrf(mut f.view_of_mut(), s)?
+    let rhs = blas.Layout { rows: s.rows, cols: 3, rs: 4, cs: 1 }
+    let b = sample(rhs)
+    let x = b.clone()
+    getrs(s.bind(f[..]), lu, mut x.view_of_mut(), rhs)?
+    assert solve_error(s.bind(a[..]), rhs.bind(x[..]), rhs.bind(b[..]))? < 16.0
+    let y = b.clone()
+    getrs_transposed(s.bind(f[..]), lu, mut y.view_of_mut(), rhs)?
+    assert solve_error(s.transpose().bind(a[..]), rhs.bind(y[..]), rhs.bind(b[..]))? < 16.0
+    for i in 0..s.rows { assert x[i * 4 + 3] == -999.0 && y[i * 4 + 3] == -999.0 }
+}
+
+test "singular LU reports the first zero pivot and leaves the RHS unchanged" {
+    let s = blas.Layout.row_major(3, 3)
+    let a = [0.0f64; 9]
+    let f = a
+    let lu = getrf(mut f, s)?
+    assert lu.singular == .Some(0) && lu.pivots == [0, 1, 2]
+    assert factor_error(s.bind(a), s.bind(f), lu)? == 0.0
+    f[0] = 1.0
+    assert factor_error(s.bind(a), s.bind(f), lu)? == std.f64.INFINITY
+    let b = [9.0f64; 3]
+    assert (try gesv(mut f, s, mut b, blas.Layout.col_major(3, 1))) is .Err(.Singular(1))
+    assert b == [9.0; 3]
+    let empty: Vec<f64> = []
+    assert getrf(mut empty.view_of_mut(), blas.Layout.row_major(0, 3))?.pivots.is_empty()
+}
+
+test "mixed precision solves reuse a single factorization and check every RHS" {
+    let s = blas.Layout.col_major(29, 29)
+    let rhs = blas.Layout.row_major(29, 3)
+    let a = sample(s)
+    let b = sample(rhs)
+    let x = solve(s.bind(a[..]), rhs.bind(b[..]), .Mixed(8))?
+    assert x.path == .Mixed && x.iterations > 0 && x.iterations <= 8
+    assert solve_error(s.bind(a[..]), x.view(), rhs.bind(b[..]))? <= 1.0
+    let y = solve(s.bind(a[..]), rhs.bind(b[..]), .Mixed(0))?
+    assert y.path == .Fallback && y.residual < 16.0
+}
+
+test "fallback handles a lost single precision pivot and out of range exponents" {
+    let s = blas.Layout.row_major(2, 2)
+    let rhs = blas.Layout.col_major(2, 1)
+    let a = [1.0f64, 1.0, 1.0, 1.0 + 1e-10]
+    let b = [2.0f64, 2.0 + 1e-10]
+    let x = solve(s.bind(a), rhs.bind(b), .Mixed(4))?
+    assert x.path == .Fallback && x.residual < 16.0
+    let huge = [1e100f64, 0.0, 0.0, 1e100]
+    let y = solve(s.bind(huge), rhs.bind(b), .Mixed(4))?
+    assert y.path == .Fallback && y.residual < 16.0
+    let z = solve(s.bind(a), rhs.bind(b), .Double)?
+    assert z.path == .Double && z.values == x.values
+}
+
+test "inverse uses the LU swaps and supports a different output layout" {
+    let s = blas.Layout.row_major(3, 3)
+    let a = [0.0f64, 1.0, 1.0, 0.0, 2.0, 4.0, 3.0, -1.0, 1.0]
+    let f = a
+    let lu = getrf(mut f, s)?
+    let inv = [0.0f64; 9]
+    getri(s.bind(f), lu, mut inv, s.transpose())?
+    let eye = [0.0f64; 9]
+    blas.dgemm(1.0, s.bind(a), s.transpose().bind(inv), 0.0, mut eye, s)?
+    for i in 0..9 { assert (eye[i] - if i % 4 == 0 { 1.0 } else { 0.0 }).abs() < 1e-13 }
+}

@@ -1,0 +1,145 @@
+namespace lapack
+
+/// Mixed specifies the maximum number of single-precision correction solves.
+@derive(Copy, Eq, Show)
+pub enum Precision { Double, Mixed(u32) }
+
+@derive(Copy, Eq, Show)
+pub enum Path { Double, Mixed, Fallback }
+
+pub struct Solution {
+    values: Vec<f64>
+    layout: blas.Layout
+    path: Path
+    iterations: u32
+    residual: f64
+}
+
+pub fn Solution.view(x: Solution) -> blas.Matrix<f64> from { x } { x.layout.bind(x.values[..]) }
+
+fn dense(a: blas.Matrix<f64>) -> Vec<f64> fails { Error } {
+    let v: Vec<f64> = Vec.with_capacity(a.layout.rows * a.layout.cols)
+    for i in 0..a.layout.rows {
+        for j in 0..a.layout.cols {
+            let x = a.at(i, j)
+            if !x.is_finite() { fail Error.NonFinite }
+            v.push(x)
+        }
+    }
+    v
+}
+
+/// Preserve both inputs. Mixed precision accepts a solution only if every
+/// right-hand side passes the double-precision residual test.
+pub fn solve(a: blas.Matrix<f64>, b: blas.Matrix<f64>, precision: Precision) -> Solution fails { blas.Error, Error } {
+    a.check()?
+    b.check()?
+    let (n, cols) = (a.layout.rows, b.layout.cols)
+    if n != a.layout.cols || b.layout.rows != n { fail blas.Error.Shape }
+    let rhs = blas.Layout.row_major(n, cols)
+    let iterations = 0u32
+    let x = dense(b)?
+    if precision is .Mixed(limit) {
+        if factor32(a)? is .Some(lu) {
+            let r = x.clone()
+            let single = Vec.filled(r.len(), 0.0f32)
+            let previous = std.f64.INFINITY
+            while true {
+                if !lu.correction(r[..], mut single.view_of_mut(), cols) { break }
+                for i in 0..x.len() {
+                    let dx = single[i].to_f64()
+                    x[i] = if iterations == 0 { dx } else { x[i] + dx }
+                }
+                let err = residual(a, rhs.bind(x[..]), b, mut r)?
+                if err <= 1.0 {
+                    return Solution { values: move x, layout: rhs, path: .Mixed, iterations: iterations, residual: err }
+                }
+                if iterations >= limit || err >= previous { break }
+                previous = err
+                iterations += 1
+            }
+            x = dense(b)?
+        }
+    }
+    let f = dense(a)?
+    let _ = gesv(mut f.view_of_mut(), blas.Layout.row_major(n, n), mut x.view_of_mut(), rhs)?
+    let err = solve_error(a, rhs.bind(x[..]), b)?
+    if !err.is_finite() { fail Error.NonFinite }
+    let path: Path = if precision == .Double { .Double } else { .Fallback }
+    Solution { values: move x, layout: rhs, path: path, iterations: iterations, residual: err }
+}
+
+struct SingleLu { data: Vec<f32>, pivots: Vec<u64> }
+
+// A failed narrowing or zero pivot in single precision is not evidence that
+// the original matrix was singular. Retry in f64 using the untouched inputs.
+fn factor32(a: blas.Matrix<f64>) -> Option<SingleLu> fails { Error } {
+    let n = a.layout.rows
+    let f: Vec<f32> = Vec.with_capacity(n * n)
+    for i in 0..n {
+        for j in 0..n {
+            let x = a.at(i, j)
+            if !x.is_finite() { fail Error.NonFinite }
+            if x.abs() > 3.4028234663852886e38 { return .None }
+            f.push(x.to_f32())
+        }
+    }
+    let pivots: Vec<u64> = Vec.with_capacity(n)
+    for k in 0..n {
+        let p = k
+        for i in k + 1..n { if f[i * n + k].abs() > f[p * n + k].abs() { p = i } }
+        let d = f[p * n + k]
+        if d == 0.0 || !d.is_finite() { return .None }
+        pivots.push(p)
+        if k != p { for j in 0..n { f.swap(p * n + j, k * n + j) } }
+        for i in k + 1..n {
+            let m = f[i * n + k] / d
+            f[i * n + k] = m
+            let j = k + 1
+            while n - j >= 8 {
+                let x = std.simd.f32x8.load_slice(f[..], i * n + j)
+                let y = std.simd.f32x8.load_slice(f[..], k * n + j)
+                let z = x - std.simd.f32x8.splat(m) * y
+                let out = f.view_of_mut()
+                z.store_slice(mut out, i * n + j)
+                j += 8
+            }
+            while j < n { f[i * n + j] -= m * f[k * n + j]; j += 1 }
+        }
+    }
+    .Some(SingleLu { data: move f, pivots: move pivots })
+}
+
+fn SingleLu.correction(lu: SingleLu, r: [f64], mut x: [f32], cols: u64) -> bool {
+    let n = lu.pivots.len()
+    for i in 0..r.len() {
+        if r[i].abs() > 3.4028234663852886e38 { return false }
+        x[i] = r[i].to_f32()
+    }
+    for i in 0..n {
+        for j in 0..cols {
+            let q = lu.pivots[i] * cols + j
+            let v = x[q]
+            x[q] = x[i * cols + j]
+            x[i * cols + j] = v
+        }
+    }
+    for i in 0..n {
+        for k in 0..i {
+            let l = lu.data[i * n + k]
+            for j in 0..cols { x[i * cols + j] -= l * x[k * cols + j] }
+        }
+    }
+    for t in 0..n {
+        let i = n - 1 - t
+        for k in i + 1..n {
+            let u = lu.data[i * n + k]
+            for j in 0..cols { x[i * cols + j] -= u * x[k * cols + j] }
+        }
+        for j in 0..cols {
+            x[i * cols + j] /= lu.data[i * n + i]
+            if !x[i * cols + j].is_finite() { return false }
+        }
+    }
+    true
+}

@@ -1,0 +1,37 @@
+namespace lapack
+
+/// Cholesky factorization. Only the selected triangle is read or overwritten.
+pub fn potrf(triangle: blas.Triangle, mut a: [f64], layout: blas.Layout) fails { blas.Error, Error } {
+    layout.check(a.len())?
+    if layout.rows != layout.cols { fail blas.Error.Shape }
+    let s = if triangle == .Lower { layout } else { layout.transpose() }
+    for j in 0..s.rows {
+        let d = a[s.index(j, j)]
+        for k in 0..j {
+            let v = a[s.index(j, k)]
+            d -= v * v
+        }
+        if !d.is_finite() { fail Error.NonFinite }
+        if d <= 0.0 { fail Error.NotPositiveDefinite(j) }
+        d = d.sqrt()
+        a[s.index(j, j)] = d
+        for i in j + 1..s.rows {
+            let v = a[s.index(i, j)]
+            for k in 0..j { v -= a[s.index(i, k)] * a[s.index(j, k)] }
+            a[s.index(i, j)] = v / d
+        }
+    }
+}
+
+pub fn potrs(triangle: blas.Triangle, a: blas.Matrix<f64>, mut b: [f64], rhs: blas.Layout) fails { blas.Error } {
+    let lower = if triangle == .Lower { a } else { a.transpose() }
+    blas.dtrsm(.Lower, .NonUnit, 1.0, lower, mut b, rhs)?
+    blas.dtrsm(.Upper, .NonUnit, 1.0, lower.transpose(), mut b, rhs)?
+}
+
+pub fn posv(triangle: blas.Triangle, mut a: [f64], s: blas.Layout, mut b: [f64], rhs: blas.Layout) fails { blas.Error, Error } {
+    if s.rows != rhs.rows { fail blas.Error.Shape }
+    rhs.check(b.len())?
+    potrf(triangle, mut a, s)?
+    potrs(triangle, s.bind(a), mut b, rhs)?
+}

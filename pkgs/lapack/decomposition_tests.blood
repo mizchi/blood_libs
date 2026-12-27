@@ -1,0 +1,79 @@
+namespace lapack
+
+test "both Cholesky triangles solve without reading the other half" {
+    let s = blas.Layout.row_major(3, 3)
+    for triangle in [blas.Triangle.Lower, .Upper] {
+        let a = [4.0f64, std.f64.NAN, std.f64.NAN, 12.0, 37.0, std.f64.NAN, -16.0, -43.0, 98.0]
+        let t = if triangle == .Lower { s } else { s.transpose() }
+        let b = [0.0f64, 6.0, 39.0]
+        posv(triangle, mut a, t, mut b, blas.Layout.col_major(3, 1))?
+        assert a[1].is_nan() && a[2].is_nan() && a[5].is_nan()
+        assert a[0] == 2.0 && a[4] == 1.0 && a[8] == 3.0
+        for x in b { assert (x - 1.0).abs() < 1e-12 }
+    }
+    let bad = [1.0f64, 2.0, 2.0, 1.0]
+    let rejected = try { potrf(.Upper, mut bad, blas.Layout.row_major(2, 2))?; false } catch { Error.NotPositiveDefinite(1) => true, _ => false }
+    assert rejected
+}
+
+test "Householder reflectors reconstruct rectangular A and produce orthonormal columns" {
+    for s in [blas.Layout.row_major(9, 5), blas.Layout.col_major(4, 7)] {
+        let k = std.num.min(s.rows, s.cols)
+        let original = sample(s)
+        let f = original.clone()
+        let tau = geqrf(mut f.view_of_mut(), s)?
+        let out = blas.Layout.row_major(s.rows, k)
+        let q = Vec.filled(s.rows * k, 0.0f64)
+        orgqr(s.bind(f[..]), tau[..], mut q.view_of_mut(), out)?
+        for i in 0..k {
+            for j in 0..k {
+                let dot = 0.0f64
+                for r in 0..s.rows { dot += q[out.index(r, i)] * q[out.index(r, j)] }
+                assert (dot - if i == j { 1.0 } else { 0.0 }).abs() < 1e-13
+            }
+        }
+        for i in 0..s.rows {
+            for j in 0..s.cols {
+                let total = 0.0f64
+                for r in 0..std.num.min(k, j + 1) { total += q[out.index(i, r)] * f[s.index(r, j)] }
+                assert (total - original[s.index(i, j)]).abs() < 1e-13
+            }
+        }
+    }
+}
+
+test "least squares fits a line with nonzero residual and rejects dependent columns" {
+    let s = blas.Layout.row_major(4, 2)
+    let a = [1.0f64, 0.0, 1.0, 1.0, 1.0, 2.0, 1.0, 3.0]
+    let b = [2.0f64, 2.0, 4.0, 8.0]
+    let rhs = blas.Layout.col_major(4, 1)
+    gels(mut a, s, mut b, rhs)?
+    assert (b[0] - 1.0).abs() < 1e-13 && (b[1] - 2.0).abs() < 1e-13
+    assert (b[2] * b[2] + b[3] * b[3] - 4.0).abs() < 1e-13
+    let bad = [1.0f64; 8]
+    let rejected = try { gels(mut bad, s, mut b, rhs)?; false } catch { Error.RankDeficient(1) => true, _ => false }
+    assert rejected
+}
+
+test "symmetric eigenpairs are sorted, orthogonal and satisfy A V = V D" {
+    let s = blas.Layout.row_major(4, 4)
+    let a = [3.0f64, 1.0, -2.0, 0.0, 1.0, 4.0, 1.5, 0.5, -2.0, 1.5, 0.0, -1.0, 0.0, 0.5, -1.0, 2.0]
+    let e = syev(.Lower, s.bind(a))?
+    let v = e.basis()
+    for i in 0..4 {
+        if i > 0 { assert e.values[i] >= e.values[i - 1] }
+        for j in 0..4 {
+            let dot = 0.0f64
+            let av = 0.0f64
+            for k in 0..4 {
+                dot += v.at(k, i) * v.at(k, j)
+                av += a[s.index(i, k)] * v.at(k, j)
+            }
+            assert (dot - if i == j { 1.0 } else { 0.0 }).abs() < 1e-13
+            assert (av - v.at(i, j) * e.values[j]).abs() < 1e-13
+        }
+    }
+    let huge = [1e300f64, 1e300, std.f64.NAN, -1e300]
+    let roots = syev(.Upper, blas.Layout.row_major(2, 2).bind(huge))?
+    assert (roots.values[1] / 1e300 - 2.0f64.sqrt()).abs() < 1e-14
+}

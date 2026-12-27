@@ -1,0 +1,153 @@
+namespace blas
+
+/// Maximum number of independent row bands. Zero requests the entire pool.
+/// Keep the full reduction in one task so worker count cannot change the sum.
+fn band_height(s: Layout, k: u64, workers: u64) -> u64 needs { std.tasks.Tasks } {
+    let width = std.tasks.Tasks.width()
+    let count = if workers == 0 { width } else { std.num.min(workers, width) }
+    if count < 2 || s.rows < 2 || s.cols == 0 || k == 0 { return s.rows }
+    if s.rs <= (s.cols - 1) * s.cs { return s.rows }
+    let limit = std.num.min(count, s.rows)
+    let height = 1 + (s.rows - 1) / limit
+    if height <= 32768 / k / s.cols { return s.rows }
+    height
+}
+
+fn Layout.band(s: Layout, start: u64, count: u64) -> Layout {
+    Layout { rows: std.num.min(count, s.rows - start), offset: s.index(start, 0), ..s }
+}
+
+/// Like dgemm, with at most workers independent tasks on the caller's pool.
+pub fn Workspace.dgemm_parallel(mut w: Workspace, alpha: f64, a: Matrix<f64>, b: Matrix<f64>, beta: f64, mut c: [f64], out: Layout, workers: u64)
+    needs { std.tasks.Tasks } fails { Error } {
+    w.kernel.check()?
+    w.last = .Native
+    validate(a, b, c.len(), out)?
+    if out.rows == 0 || out.cols == 0 { return }
+    if alpha == 0.0 || a.layout.cols == 0 { scale(mut c, out, beta); return }
+    if out.rs == 1 && out.cs != 1 {
+        w.parallel(alpha, b.transpose(), a.transpose(), beta, mut c, out.transpose(), workers)
+    } else {
+        w.parallel(alpha, a, b, beta, mut c, out, workers)
+    }
+}
+
+fn Workspace.parallel(mut w: Workspace, alpha: f64, a: Matrix<f64>, b: Matrix<f64>, beta: f64, mut c: [f64], out: Layout, workers: u64)
+    needs { std.tasks.Tasks } {
+    let rows = band_height(out, a.layout.cols, workers)
+    if rows == out.rows {
+        w.multiply(alpha, a.layout, b.layout, .Some((a.data, b.data)), beta, mut c, out)
+        return
+    }
+    if w.kernel.is_ozaki() {
+        match try prepare_parallel(w.kernel, a, b, workers) {
+            .Ok(p) => {
+                w.last = .Ozaki(p.plan.stages.len())
+                p.parallel_write(alpha, beta, mut c, out, rows)
+                return
+            }
+            .Err(reason) => w.last = .Fallback(reason)
+        }
+    }
+    // The last band may be too short to select the same kernel on its own.
+    let kernel = w.kernel.resolve(out.rows, out.cols, a.layout.cols)
+    let end = out.index(out.rows - 1, out.cols - 1) + 1
+    std.tasks.par_for_chunks_mut(mut c[out.offset..end], rows * out.rs, |i: u64, mut band: [f64]| -> () {
+        let local = Workspace { kernel: kernel }
+        let left = a.layout.band(i * rows, rows)
+        let dst = Layout { offset: 0, rows: left.rows, ..out }
+        local.native(alpha, left, b.layout, .Some((a.data, b.data)), beta, mut band, dst)
+    })
+}
+
+pub fn sgemm_parallel(alpha: f32, a: Matrix<f32>, b: Matrix<f32>, beta: f32, mut c: [f32], out: Layout, workers: u64)
+    needs { std.tasks.Tasks } fails { Error } {
+    validate(a, b, c.len(), out)?
+    if out.rows == 0 || out.cols == 0 { return }
+    if out.rs == 1 && out.cs != 1 {
+        single_parallel(alpha, b.transpose(), a.transpose(), beta, mut c, out.transpose(), workers)
+    } else { single_parallel(alpha, a, b, beta, mut c, out, workers) }
+}
+
+fn single_parallel(alpha: f32, a: Matrix<f32>, b: Matrix<f32>, beta: f32, mut c: [f32], out: Layout, workers: u64)
+    needs { std.tasks.Tasks } {
+    let rows = band_height(out, a.layout.cols, workers)
+    if rows == out.rows { single(alpha, a, b, beta, mut c, out); return }
+    let end = out.index(out.rows - 1, out.cols - 1) + 1
+    std.tasks.par_for_chunks_mut(mut c[out.offset..end], rows * out.rs, |i: u64, mut band: [f32]| -> () {
+        let left = a.layout.band(i * rows, rows)
+        single(alpha, left.bind(a.data), b, beta, mut band, Layout { offset: 0, rows: left.rows, ..out })
+    })
+}
+
+fn Product.parallel_write(p: Product, alpha: f64, beta: f64, mut c: [f64], out: Layout, rows: u64) needs { std.tasks.Tasks } {
+    let end = out.index(out.rows - 1, out.cols - 1) + 1
+    std.tasks.par_for_chunks_mut(mut c[out.offset..end], rows * out.rs, |i: u64, mut band: [f64]| -> () {
+        let dst = Layout { offset: 0, rows: std.num.min(rows, out.rows - i * rows), ..out }
+        p.write(alpha, beta, mut band, dst, i * rows)
+    })
+}
+
+/// In-place Schur update. Workers share a packed upper panel. Each task
+/// owns full rows of the lower panel, including the multipliers it reads.
+pub fn Workspace.update_trailing_parallel(mut w: Workspace, mut data: [f64], s: Layout, k: u64, row: u64, col: u64, workers: u64)
+    needs { std.tasks.Tasks } fails { Error } {
+    w.kernel.check()?
+    w.last = .Native
+    let .Some((a, b, dst)) = trailing(s, k, row, col, data.len())? else { return }
+    let rows = band_height(dst, k, workers)
+    let last = dst.index(0, dst.cols - 1)
+    if rows == dst.rows || a.rs <= last - a.offset || w.kernel.resolve(dst.rows, dst.cols, k) == .Direct {
+        w.multiply(-1.0, a, b, .None, 1.0, mut data, dst)
+        return
+    }
+    if w.kernel.is_ozaki() {
+        match try prepare_parallel(w.kernel, a.bind(data), b.bind(data), workers) {
+            .Ok(p) => {
+                w.last = .Ozaki(p.plan.stages.len())
+                p.parallel_write(-1.0, 1.0, mut data, dst, rows)
+                return
+            }
+            .Err(reason) => w.last = .Fallback(reason)
+        }
+    }
+    let end = dst.index(dst.rows - 1, dst.cols - 1) + 1
+    let j0 = 0u64
+    while j0 < dst.cols {
+        let cols = std.num.min(NC, dst.cols - j0)
+        let p0 = 0u64
+        while p0 < k {
+            let depth = std.num.min(KC, k - p0)
+            pack_b(mut w.right, data, b, p0, j0, depth, cols)
+            let shared = w.right[..]
+            std.tasks.par_for_chunks_mut(mut data[a.offset..end], rows * a.rs, |i: u64, mut band: [f64]| -> () {
+                let count = std.num.min(rows, a.rows - rows * i)
+                let src = Layout { rows: count, offset: 0, ..a }
+                let out = Layout { rows: count, offset: dst.offset - a.offset, ..dst }
+                let buffer: Vec<[f64; 4]> = []
+                packed_rows(mut buffer, shared, .None, src, p0, j0, depth, cols, -1.0, 1.0, mut band, out)
+            })
+            p0 += depth
+        }
+        j0 += cols
+    }
+}
+
+fn prepare_parallel(kernel: Kernel, a: Matrix<f64>, b: Matrix<f64>, workers: u64) -> Product
+    needs { std.tasks.Tasks } fails { Reason } {
+    let p = allocate(kernel, a, b)?
+    encode_parallel(a, p.plan, p.pitch, mut p.left, workers)
+    encode_parallel(b.transpose(), p.plan, p.pitch, mut p.right, workers)
+    p
+}
+
+fn encode_parallel(a: Matrix<f64>, plan: Crt, pitch: u64, mut image: Residues, workers: u64) needs { std.tasks.Tasks } {
+    let width = std.tasks.Tasks.width()
+    let count = if workers == 0 { width } else { std.num.min(workers, width) }
+    let height = 1 + (a.layout.rows - 1) / count
+    let stride = plan.stages.len() * pitch
+    let shifts = image.shifts[..]
+    std.tasks.par_for_chunks_mut(mut image.bytes.view_of_mut(), height * stride, |i: u64, mut chunk: [i8]| -> () {
+        encode(a, plan, pitch, shifts, i * height, mut chunk)
+    })
+}

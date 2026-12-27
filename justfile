@@ -44,6 +44,12 @@ crates-bench *args:
 ports-bench *args:
     python3 bench/ports.py "$@"
 
+linalg-test:
+    blood test pkgs/blas pkgs/lapack --engine native
+
+linalg-bench *args:
+    python3 bench/linalg/compare.py "$@"
+
 wgpu-setup:
     bash tools/setup-wgpu.sh
 

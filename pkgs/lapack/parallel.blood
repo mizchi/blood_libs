@@ -1,0 +1,37 @@
+namespace lapack
+
+/// Recursive partial-pivoting LU with parallel trailing updates. All pivots
+/// and panel dependencies retain the order used by getrf_with(.Recursive).
+pub fn getrf_parallel(mut a: [f64], s: blas.Layout, mut work: blas.Workspace, workers: u64) -> Lu
+    needs { std.tasks.Tasks } fails { blas.Error } {
+    work.kernel.check()?
+    s.check(a.len())?
+    let lu = Lu { pivots: Vec.with_capacity(std.num.min(s.rows, s.cols)) }
+    factor_tree(mut a, s, mut lu, mut work, 0, s.cols, workers)?
+    lu
+}
+
+fn factor_tree(mut a: [f64], s: blas.Layout, mut lu: Lu, mut work: blas.Workspace, start: u64, end: u64, workers: u64)
+    needs { std.tasks.Tasks } fails { blas.Error } {
+    let count = std.num.min(s.rows, end) - start
+    if count <= 48 || workers == 1 {
+        recursive(mut a, s, mut lu, mut work, start, end)?
+        return
+    }
+    let mid = start + count / 2
+    factor_tree(mut a, s, mut lu, mut work, start, mid, workers)?
+    solve_panel(mut a, s, mut work, start, mid, mid, end)?
+    let tile = s.sub(start, start, s.rows - start, end - start)?
+    let width = mid - start
+    work.update_trailing_parallel(mut a, tile, width, width, width, workers)?
+    factor_tree(mut a, s, mut lu, mut work, mid, end, workers)?
+}
+
+pub fn gesv_parallel(mut a: [f64], s: blas.Layout, mut b: [f64], rhs: blas.Layout, mut work: blas.Workspace, workers: u64) -> Lu
+    needs { std.tasks.Tasks } fails { blas.Error } {
+    if s.rows != s.cols || s.rows != rhs.rows { fail blas.Error.Shape }
+    rhs.check(b.len())?
+    let lu = getrf_parallel(mut a, s, mut work, workers)?
+    getrs(s.bind(a), lu, mut b, rhs)?
+    lu
+}
