@@ -56,3 +56,4 @@ __pycache__/
 /engine/web/.wrangler/
 /dist/tidegate/
 /dist/tidegate.zip
+/dist/recall.safetensors

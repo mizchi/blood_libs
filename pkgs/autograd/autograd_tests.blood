@@ -1,0 +1,126 @@
+namespace autograd
+
+/// The largest difference, as a part of the largest expected number.
+priv fn gap(got: [f32], want: [f32]) -> f32 {
+    assert got.len() == want.len()
+    let far = 0.0f32
+    let top = 0.0f32
+    for i in 0..got.len() {
+        far = std.num.max(far, (got[i] - want[i]).abs())
+        top = std.num.max(top, want[i].abs())
+    }
+    far / top
+}
+
+test "a layer and its gradients equal those of Qwen3.5 in transformers" {
+    provide { std.sys.SystemFs } {
+        let bytes = std.sys.Fs.read("pkgs/autograd/testdata/layer.safetensors")?
+        let file = safetensors.parse(bytes)?
+        let size = LayerSize { hidden: 16, heads: 2, mlp: 24 }
+        let t = Tape.new()
+        let x = t.leaf(Tensor.new(12, 16, file.find("x")?.to_f32(bytes)?))
+        let p: Vec<Var> = []
+        for (name, rows, cols) in layer_params(size) { p.push(t.leaf(Tensor.new(rows, cols, file.find(name)?.to_f32(bytes)?))) }
+        let y = t.layer(size, p, x, 6)
+        assert gap(t.value(y).data, file.find("y")?.to_f32(bytes)?) < 0.00001
+        t.pull(y, file.find("pull")?.to_f32(bytes)?)
+        assert gap(t.grad(x), file.find("grad.x")?.to_f32(bytes)?) < 0.00001
+        let i = 0u64
+        for (name, _, _) in layer_params(size) {
+            let far = gap(t.grad(p[i]), file.find("grad.$name")?.to_f32(bytes)?)
+            std.r#test.assert_eq(name, far < 0.00001, true)
+            i += 1
+        }
+    }
+}
+
+test "optimizers take the same three steps as PyTorch" {
+    provide { std.sys.SystemFs } {
+        let bytes = std.sys.Fs.read("pkgs/autograd/testdata/optim.safetensors")?
+        let file = safetensors.parse(bytes)?
+        for (name, rows, cols) in [("wide", 4u64, 9u64), ("tall", 9, 4)] {
+            let start = Tensor.new(rows, cols, file.find("$name.start")?.to_f32(bytes)?)
+            let a = start.clone()
+            let b = start.clone()
+            let adam = AdamW { lr: 0.02, decay: 0.1 }
+            let muon = Muon { lr: 0.02, decay: 0.1 }
+            for i in 0..3u64 {
+                let g = file.find("$name.grad$i")?.to_f32(bytes)?
+                adam.step(0, mut a, g)
+                muon.step(0, mut b, g)
+            }
+            assert gap(a.data, file.find("$name.adamw")?.to_f32(bytes)?) < 0.00001
+            assert gap(b.data, file.find("$name.muon")?.to_f32(bytes)?) < 0.00001
+        }
+    }
+}
+
+test "writing a key again replaces its value only with the delta rule" {
+    for (write, kept) in [(Write.Replace, 5.0f32), (Write.Add, 7.0)] {
+        let t = Tape.new()
+        let key = t.leaf(Tensor.new(2, 2, [1.0f32, 0.0, 1.0, 0.0]))
+        let value = t.leaf(Tensor.new(2, 1, [2.0f32, 5.0]))
+        let beta = t.leaf(Tensor.filled(2, 1, 1.0))
+        let keep = t.leaf(Tensor.filled(2, 1, 0.0))
+        let y = t.delta_rule(key, key, value, beta, keep, 2, write)
+        assert t.value(y).data == [2.0f32, kept]
+    }
+}
+
+/// Compares the gradient of sum(pull · f(x)) with central differences.
+priv fn check(rows: u64, cols: u64, f: |mut Tape, Var| -> Var) {
+    let x = Tensor.filled(rows, cols, 0.0)
+    for i in 0..x.data.len() { x.data[i] = std.f32.sin(i.to_f32() * 1.7 + 0.4) }
+    let t = Tape.new()
+    let at = t.leaf(x)
+    let y = f(mut t, at)
+    let seed: Vec<f32> = []
+    for i in 0..t.value(y).data.len() { seed.push(std.f32.sin(i.to_f32() * 2.3 + 1.0)) }
+    t.pull(y, seed)
+    let want: Vec<f32> = []
+    for i in 0..x.data.len() {
+        let sides = [0.0f32, 0.0]
+        for side in 0..2u64 {
+            let moved = x.clone()
+            moved.data[i] += if side == 0 { -0.01f32 } else { 0.01 }
+            let u = Tape.new()
+            let start = u.leaf(moved)
+            let end = f(mut u, start)
+            sides[side] = dot(u.value(end).data, seed)
+        }
+        want.push((sides[1] - sides[0]) / 0.02)
+    }
+    assert gap(t.grad(at), want) < 0.005
+}
+
+test "gradients equal differences for the operations outside the layer" {
+    check(3, 4) { mut t, x => t.cross_entropy(x, [1, 3, 0]) }
+    check(3, 4) { mut t, x => t.rows(x, [2, 0, 2]) }
+    check(3, 4) { mut t, x => t.mul(x, x) }
+    check(1, 2) { mut t, x =>
+        let a = t.leaf(Tensor.filled(3, 4, 0.7))
+        let b = t.mul(a, x)
+        t.add(b, x)
+    }
+    for write in [Write.Replace, .Add] {
+        check(4, 7) { mut t, x =>
+            let q = t.columns(x, 0, 2)
+            let k = t.columns(x, 2, 4)
+            let v = t.columns(x, 4, 5)
+            let beta = t.columns(x, 5, 6)
+            let decay = t.columns(x, 6, 7)
+            t.delta_rule(q, k, v, beta, decay, 2, write)
+        }
+    }
+}
+
+test "a cleared tape starts over" {
+    let t = Tape.new()
+    let a = t.leaf(Tensor.filled(1, 1, 3.0))
+    let b = t.mul(a, a)
+    t.backward(b)
+    assert t.grad(a) == [6.0f32]
+    t.clear()
+    let c = t.leaf(Tensor.filled(1, 1, 2.0))
+    assert c == a && t.value(c).data == [2.0f32]
+}

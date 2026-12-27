@@ -50,6 +50,18 @@ linalg-test:
 linalg-bench *args:
     python3 bench/linalg/compare.py "$@"
 
+# 上書きできる線形注意と、できない線形注意を学習して比べる
+recall *args:
+    blood run --release blood_libs.recall.main -- "$@"
+
+# Blood で学習した重みを transformers に渡し、点数が同じかを見る（tests/autograd/requirements.txt の Python が要る）
+recall-check:
+    just recall --save dist/recall.safetensors
+    python3 tests/autograd/check.py dist/recall.safetensors
+
+autograd-test:
+    blood test pkgs/autograd pkgs/safetensors --engine native
+
 linalg-gpu-test:
     bash tests/wgpu/run.sh compute
 

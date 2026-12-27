@@ -1,0 +1,81 @@
+namespace autograd
+
+/// The sizes of a layer. Each head has `hidden / heads` columns.
+@derive(Copy, Eq, Show)
+pub struct LayerSize { hidden: u64, heads: u64, mlp: u64, conv: u64 = 4, eps: f32 = 0.000001 }
+
+/// A decoder layer of Qwen3.5 with Gated DeltaNet as its attention, without the vision part. Names are those of the checkpoints.
+pub fn layer_params(s: LayerSize) -> Vec<(str, u64, u64)> {
+    [
+        ("input_layernorm.weight", 1, s.hidden)
+        ("linear_attn.A_log", 1, s.heads)
+        ("linear_attn.conv1d.weight", s.hidden * 3, s.conv)
+        ("linear_attn.dt_bias", 1, s.heads)
+        ("linear_attn.in_proj_a.weight", s.heads, s.hidden)
+        ("linear_attn.in_proj_b.weight", s.heads, s.hidden)
+        ("linear_attn.in_proj_qkv.weight", s.hidden * 3, s.hidden)
+        ("linear_attn.in_proj_z.weight", s.hidden, s.hidden)
+        ("linear_attn.norm.weight", 1, s.hidden / s.heads)
+        ("linear_attn.out_proj.weight", s.hidden, s.hidden)
+        ("mlp.down_proj.weight", s.hidden, s.mlp)
+        ("mlp.gate_proj.weight", s.mlp, s.hidden)
+        ("mlp.up_proj.weight", s.mlp, s.hidden)
+        ("post_attention_layernorm.weight", 1, s.hidden)
+    ]
+}
+
+/// What the memory does, to compare the parts of the gated delta rule.
+@derive(Copy, Eq, Show)
+pub struct Memory { write: Write = .Replace, decay: bool = true }
+
+/// Runs the layer on `x`, whose sequences are `steps` rows each. `p` is in the order of `layer_params`.
+pub fn Tape.layer(mut t: Tape, s: LayerSize, p: [Var], x: Var, steps: u64, memory: Memory = Memory {}) -> Var
+    requires p.len() == 14 && s.heads > 0 && s.hidden % s.heads == 0 {
+    let h = t.norm(s, x, p[0])
+    let attended = t.gated_delta_net(s, p, h, steps, memory)
+    let mid = t.add(x, attended)
+    let m = t.norm(s, mid, p[13])
+    let gate = t.linear(m, p[11])
+    let open = t.silu(gate)
+    let up = t.linear(m, p[12])
+    let inner = t.mul(open, up)
+    let down = t.linear(inner, p[10])
+    t.add(mid, down)
+}
+
+/// RMS normalization whose weight is stored as the distance from 1.
+pub fn Tape.norm(mut t: Tape, s: LayerSize, x: Var, w: Var) -> Var {
+    let y = t.rms_norm(x, s.hidden, s.eps)
+    let more = t.mul(y, w)
+    t.add(y, more)
+}
+
+priv fn Tape.gated_delta_net(mut t: Tape, s: LayerSize, p: [Var], h: Var, steps: u64, memory: Memory) -> Var {
+    let dim = s.hidden / s.heads
+    let mixed = t.linear(h, p[6])
+    let conv = t.causal_conv(mixed, p[2], steps)
+    let qkv = t.silu(conv)
+    let q = t.columns(qkv, 0, s.hidden)
+    let k = t.columns(qkv, s.hidden, s.hidden * 2)
+    let v = t.columns(qkv, s.hidden * 2, s.hidden * 3)
+    let q = t.unit(q, dim, 0.000001)
+    let q = t.scale(q, 1.0 / std.f32.sqrt(dim.to_f32()))
+    let k = t.unit(k, dim, 0.000001)
+    let b = t.linear(h, p[5])
+    let beta = t.sigmoid(b)
+    let log_decay = if memory.decay {
+        let a = t.linear(h, p[4])
+        let a = t.add(a, p[3])
+        let a = t.softplus(a)
+        let rate = t.exp(p[1])
+        let a = t.mul(a, rate)
+        t.scale(a, -1.0)
+    } else { t.leaf(Tensor.filled(t.value(h).rows, s.heads, 0.0)) }
+    let y = t.delta_rule(q, k, v, beta, log_decay, steps, memory.write)
+    let y = t.rms_norm(y, dim, s.eps)
+    let y = t.mul(y, p[8])
+    let z = t.linear(h, p[7])
+    let z = t.silu(z)
+    let y = t.mul(y, z)
+    t.linear(y, p[9])
+}

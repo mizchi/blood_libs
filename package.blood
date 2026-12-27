@@ -4,6 +4,8 @@ Package {
     entry: "blood_libs.main"
     ffi: Ffi {}
     deps: [
+        Dep { name: "autograd" }
+        Dep { name: "distr" }
         Dep { name: "flatbuffers" }
         Dep { name: "kv_store", caps: [.Fs] }
         Dep { name: "parquet_columns" }
@@ -12,6 +14,8 @@ Package {
         Dep { name: "png", caps: [.Scheduler] }
         Dep { name: "rigid", caps: [.Scheduler] }
         Dep { name: "ripple" }
+        Dep { name: "rng" }
+        Dep { name: "safetensors" }
         Dep { name: "sand", caps: [.Scheduler] }
         Dep { name: "snapshot" }
         Dep { name: "sqlite", caps: [.Fs] }

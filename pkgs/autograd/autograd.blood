@@ -1,0 +1,217 @@
+/// Reverse-mode differentiation of FP32 matrices, with the operations of a Gated DeltaNet layer.
+namespace autograd
+
+pub struct Tensor { rows: u64, cols: u64, data: Vec<f32> }
+
+pub fn Tensor.new(rows: u64, cols: u64, move data: Vec<f32>) -> Tensor requires data.len() == rows * cols {
+    Tensor { rows, cols, data }
+}
+
+pub fn Tensor.filled(rows: u64, cols: u64, x: f32) -> Tensor { Tensor { rows, cols, data: Vec.filled(rows * cols, x) } }
+
+/// A value on a tape. It is only valid until that tape is cleared.
+@derive(Copy, Eq, Show)
+pub struct Var { priv id: u64 }
+
+/// How a step changes the memory of `Tape.delta_rule`.
+@derive(Copy, Eq, Show)
+pub enum Write {
+    /// Moves the value stored under the key towards the new one (DeltaNet).
+    Replace
+    /// Adds the new value to what is there (plain linear attention).
+    Add
+}
+
+priv enum Op {
+    Leaf
+    Linear { x: u64, w: u64 }
+    Add { a: u64, b: u64 }
+    Mul { a: u64, b: u64 }
+    Scale { x: u64, by: f32 }
+    Exp { x: u64 }
+    Sigmoid { x: u64 }
+    Silu { x: u64 }
+    Softplus { x: u64 }
+    Unit { x: u64, width: u64, eps: f32 }
+    Columns { x: u64, from: u64 }
+    Rows { x: u64, ids: Vec<u64> }
+    Conv { x: u64, w: u64, steps: u64 }
+    Delta { q: u64, k: u64, v: u64, beta: u64, log_decay: u64, steps: u64, write: Write, states: Vec<f32> }
+    CrossEntropy { x: u64, targets: Vec<u64>, probs: Vec<f32> }
+}
+
+/// Records operations as they run. Batches are stacked by rows: row `b * steps + t` is step `t` of sequence `b`.
+pub struct Tape { priv ops: Vec<Op> = [], priv values: Vec<Tensor> = [], priv grads: Vec<Vec<f32>> = [] }
+
+pub fn Tape.new() -> Tape { Tape {} }
+
+pub fn Tape.clear(mut t: Tape) {
+    t.ops.clear()
+    t.values.clear()
+    t.grads.clear()
+}
+
+pub fn Tape.value(t: Tape, v: Var) -> view Tensor { t.values[v.id] }
+
+/// The gradient that the last `backward` gave, in the layout of the value.
+pub fn Tape.grad(t: Tape, v: Var) -> [f32] { t.grads[v.id][..] }
+
+priv fn record(mut t: Tape, move op: Op, move value: Tensor) -> Var {
+    t.ops.push(move op)
+    t.grads.push(Vec.filled(value.data.len(), 0.0f32))
+    t.values.push(move value)
+    Var { id: t.ops.len() - 1 }
+}
+
+pub fn Tape.leaf(mut t: Tape, x: Tensor) -> Var { record(mut t, .Leaf, x.clone()) }
+
+/// x Wᵀ: `w` has one row for each output, as in PyTorch.
+pub fn Tape.linear(mut t: Tape, x: Var, w: Var) -> Var
+    requires t.values[x.id].cols == t.values[w.id].cols {
+    let rows = t.values[x.id].rows
+    let cols = t.values[w.id].rows
+    let out = Tensor.filled(rows, cols, 0.0)
+    product(t.values[x.id].data, false, t.values[w.id].data, true, 0.0, mut out.data, rows, t.values[x.id].cols, cols)
+    record(mut t, .Linear { x: x.id, w: w.id }, out)
+}
+
+/// C ← AB + βC, where A is m × k and B is k × n after the transpositions.
+priv fn product(a: [f32], ta: bool, b: [f32], tb: bool, beta: f32, mut c: [f32], m: u64, k: u64, n: u64) {
+    let left = if ta { blas.Layout.col_major(m, k) } else { blas.Layout.row_major(m, k) }
+    let right = blas.Layout.row_major(k, n)
+    let packed: Vec<f32> = []
+    if tb {
+        // sgemm が SIMD を使うのは、右の行列の行が連続しているときだけ。
+        packed = Vec.filled(k * n, 0.0f32)
+        for j in 0..n { for i in 0..k { packed[i * n + j] = b[j * k + i] } }
+    }
+    let done = try blas.sgemm(1.0, left.bind(a), right.bind(if tb { packed[..] } else { b }), beta, mut c, blas.Layout.row_major(m, n))
+    assert done.is_ok()
+}
+
+priv fn repeats(a: Tensor, b: Tensor) -> bool { (b.rows == a.rows || b.rows == 1) && b.cols > 0 && a.cols % b.cols == 0 }
+
+/// The element of `b` for column `j` of row `i`. `b` repeats along the columns, and along the rows if it has only one.
+@inline(always)
+priv fn repeated(b_rows: u64, b_cols: u64, i: u64, j: u64) -> u64 { (if b_rows == 1 { 0u64 } else { i * b_cols }) + j % b_cols }
+
+/// a + b. A `b` of one row, or with fewer columns that divide those of `a`, repeats.
+pub fn Tape.add(mut t: Tape, a: Var, b: Var) -> Var requires repeats(t.values[a.id], t.values[b.id]) {
+    let out = t.values[a.id].clone()
+    let y = t.values[b.id]
+    for i in 0..out.rows { for j in 0..out.cols { out.data[i * out.cols + j] += y.data[repeated(y.rows, y.cols, i, j)] } }
+    record(mut t, .Add { a: a.id, b: b.id }, out)
+}
+
+/// The product of the elements. `b` repeats as in `add`.
+pub fn Tape.mul(mut t: Tape, a: Var, b: Var) -> Var requires repeats(t.values[a.id], t.values[b.id]) {
+    let out = t.values[a.id].clone()
+    let y = t.values[b.id]
+    for i in 0..out.rows { for j in 0..out.cols { out.data[i * out.cols + j] *= y.data[repeated(y.rows, y.cols, i, j)] } }
+    record(mut t, .Mul { a: a.id, b: b.id }, out)
+}
+
+pub fn Tape.scale(mut t: Tape, x: Var, by: f32) -> Var {
+    let out = t.values[x.id].clone()
+    for y in mut out.data { y *= by }
+    record(mut t, .Scale { x: x.id, by }, out)
+}
+
+pub fn Tape.exp(mut t: Tape, x: Var) -> Var {
+    let out = t.values[x.id].clone()
+    for y in mut out.data { y = std.f32.exp(y) }
+    record(mut t, .Exp { x: x.id }, out)
+}
+
+@inline
+priv fn logistic(x: f32) -> f32 { 1.0 / (1.0 + std.f32.exp(-x)) }
+
+pub fn Tape.sigmoid(mut t: Tape, x: Var) -> Var {
+    let out = t.values[x.id].clone()
+    for y in mut out.data { y = logistic(y) }
+    record(mut t, .Sigmoid { x: x.id }, out)
+}
+
+/// x · sigmoid(x), also called swish.
+pub fn Tape.silu(mut t: Tape, x: Var) -> Var {
+    let out = t.values[x.id].clone()
+    for y in mut out.data { y *= logistic(y) }
+    record(mut t, .Silu { x: x.id }, out)
+}
+
+/// ln(1 + eˣ)
+pub fn Tape.softplus(mut t: Tape, x: Var) -> Var {
+    let out = t.values[x.id].clone()
+    for y in mut out.data { y = std.num.max(y, 0.0) + std.f32.ln(1.0 + std.f32.exp(-y.abs())) }
+    record(mut t, .Softplus { x: x.id }, out)
+}
+
+/// Divides each run of `width` columns by √(sum of squares + eps).
+pub fn Tape.unit(mut t: Tape, x: Var, width: u64, eps: f32) -> Var
+    requires width > 0 && t.values[x.id].cols % width == 0 {
+    let out = t.values[x.id].clone()
+    for at in 0..out.data.len() / width {
+        let run = out.data.items.slice_mut(at * width, (at + 1) * width)
+        let by = 1.0 / std.f32.sqrt(dot(run, run) + eps)
+        for y in mut run { y *= by }
+    }
+    record(mut t, .Unit { x: x.id, width, eps }, out)
+}
+
+/// RMS normalization of each run of `width` columns, without a weight.
+pub fn Tape.rms_norm(mut t: Tape, x: Var, width: u64, eps: f32) -> Var {
+    let n = width.to_f32()
+    let y = t.unit(x, width, eps * n)
+    t.scale(y, std.f32.sqrt(n))
+}
+
+pub fn Tape.columns(mut t: Tape, x: Var, from: u64, to: u64) -> Var requires from <= to && to <= t.values[x.id].cols {
+    let a = t.values[x.id]
+    let out = Tensor.filled(a.rows, to - from, 0.0)
+    for i in 0..a.rows { for j in from..to { out.data[i * (to - from) + j - from] = a.data[i * a.cols + j] } }
+    record(mut t, .Columns { x: x.id, from }, out)
+}
+
+/// Picks rows by number, which is also how an embedding table is read.
+pub fn Tape.rows(mut t: Tape, x: Var, ids: [u64]) -> Var {
+    let a = t.values[x.id]
+    let data = Vec.with_capacity<f32>(ids.len() * a.cols)
+    for id in ids { for j in 0..a.cols { data.push(a.data[id * a.cols + j]) } }
+    let out = Tensor { rows: ids.len(), cols: a.cols, data }
+    record(mut t, .Rows { x: x.id, ids: ids.to_vec() }, out)
+}
+
+/// Mixes each column with its own past inside a sequence. Row `j` of `w` ends with the weight of the current step.
+pub fn Tape.causal_conv(mut t: Tape, x: Var, w: Var, steps: u64) -> Var
+    requires steps > 0 && t.values[x.id].rows % steps == 0 && t.values[w.id].rows == t.values[x.id].cols {
+    let a = t.values[x.id]
+    let k = t.values[w.id]
+    let out = Tensor.filled(a.rows, a.cols, 0.0)
+    for i in 0..a.rows {
+        for back in 0..std.num.min(k.cols, i % steps + 1) {
+            for j in 0..a.cols { out.data[i * a.cols + j] += a.data[(i - back) * a.cols + j] * k.data[(j + 1) * k.cols - 1 - back] }
+        }
+    }
+    record(mut t, .Conv { x: x.id, w: w.id, steps }, out)
+}
+
+/// The mean cross entropy of each row of scores against its target column.
+pub fn Tape.cross_entropy(mut t: Tape, x: Var, targets: [u64]) -> Var requires targets.len() == t.values[x.id].rows && targets.len() > 0 {
+    let a = t.values[x.id]
+    let probs = a.data.clone()
+    let sum = 0.0f32
+    for i in 0..a.rows {
+        let row = probs.items.slice_mut(i * a.cols, (i + 1) * a.cols)
+        let top = row[0]
+        for y in row { top = std.num.max(top, y) }
+        let total = 0.0f32
+        for y in mut row {
+            y = std.f32.exp(y - top)
+            total += y
+        }
+        sum += std.f32.ln(total) + top - a.data[i * a.cols + targets[i]]
+        for y in mut row { y /= total }
+    }
+    let loss = Tensor.filled(1, 1, sum / a.rows.to_f32())
+    record(mut t, .CrossEntropy { x: x.id, targets: targets.to_vec(), probs }, loss)
+}
