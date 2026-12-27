@@ -17,6 +17,7 @@ case "$mode" in
         cp "$tmp/shot.png" dist/wgpu/tidegate.png
         echo "Wrote dist/wgpu/tidegate.png"
         ;;
+    bench-scene) "$tmp/tidegate" --bench-scene ;;
     test)
         "$tmp/tidegate" "$sample" --check
         "$tmp/tidegate" engine/tests/room.glb --check --room

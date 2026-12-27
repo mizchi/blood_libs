@@ -79,6 +79,10 @@ struct Game {
     phase: f64 = 0.0
     facing: f64 = 0.0
     ids: Vec<u32> = []
+    indirect: bool = false
+    lod: bool = false
+    lods: Vec<Option<[u32;3]>> = []
+    spatial: Option<collision3d.World> = .None
     cube: u32 = 0
     ball: u32 = 0
     smoke: bool = false

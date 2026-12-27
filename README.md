@@ -76,6 +76,7 @@ The libraries I reach for out of habit, as far as they seemed to suit Blood.
 | [`audio_native`](pkgs/audio_native) | Stereo output for the mixer through miniaudio | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/native) |
 | [`game_text`](pkgs/game_text) | Antialiased glyph atlas and horizontal text layout | Written here |
 | [`gltf`](pkgs/gltf) | Single-buffer glTF 2.0 with embedded images, scene metadata, skins and named clips | Written here |
+| [`render_graph`](pkgs/render_graph) | Texture pass dependencies, lifetimes and allocation reuse | Written here |
 | [`mesh_edit`](pkgs/mesh_edit) | Indexed triangle and quad validation, extrusion, face splitting and mirroring | Written here |
 | [`voxel_mesh`](pkgs/voxel_mesh) | Greedy surface meshing and box colliders for colored voxel grids | Written here |
 | [`gltf_render`](pkgs/gltf_render) | Upload GLB parts and embedded PNGs to wgpu | Written here |

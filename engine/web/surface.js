@@ -28,8 +28,15 @@ export async function openSurface(canvas, onFailure) {
   }
   resize()
   new ResizeObserver(resize).observe(canvas)
+  const gpu=sceneImports(adapter,device,profile)
+  const options=new URLSearchParams(location.search)
+  gpu.lod=options.has('lod')
+  gpu.indirect=options.has('indirect') &&
+    typeof device.createComputePipeline==='function' &&
+    typeof globalThis.GPURenderPassEncoder?.prototype.drawIndexedIndirect==='function' &&
+    device.limits.maxStorageBuffersPerShaderStage>=3 && device.limits.maxComputeInvocationsPerWorkgroup>=64
   return {
-    profile, gpu:sceneImports(adapter,device,profile),
+    profile, gpu,
     render(draw,alpha) {
       const view = context.getCurrentTexture().createView()
       return draw(view,code,canvas.width,canvas.height,samples,alpha)

@@ -45,3 +45,52 @@ for(let i=0;i<48;i++) frame(LEFT)
 for(let i=0;i<140;i++) frame(FORWARD)
 assert.equal(frame(0,0).won,true)
 console.log('Studio GLB replay passed.',sample.cells.filter(Boolean).length,'blocks,',data.length/8,'quads,',boxes.length/6,'colliders,',only.byteLength,'bytes')
+
+// Compare coverage, not greedy rectangle boundaries, after every brush edit.
+function surface(bytes) {
+  const result=new Uint8Array(6*N**3)
+  for(let i=0;i<bytes.length;i+=8) {
+    const [a,s,plane,u,v,w,h,c]=bytes.subarray(i,i+8)
+    const xyz=[0,0,0]
+    xyz[a]=plane-s
+    for(let y=0;y<h;y++) for(let x=0;x<w;x++){
+      xyz[(a+1)%3]=u+x
+      xyz[(a+2)%3]=v+y
+      const slot=6*index(...xyz)+2*a+s
+      assert.equal(result[slot],0)
+      result[slot]=c
+    }
+  }
+  return result
+}
+function volume(bytes){
+  const result=new Uint8Array(N**3)
+  for(let i=0;i<bytes.length;i+=6) {
+    const [a,b,c,w,h,d]=bytes.subarray(i,i+6)
+    for(let z=c;z<c+d;z++) for(let y=b;y<b+h;y++) for(let x=a;x<a+w;x++) {
+      assert.equal(result[index(x,y,z)],0)
+      result[index(x,y,z)]=1
+    }
+  }
+  return result
+}
+const {chunks}=await mesher(binary)
+const paint=chunks(), collide=chunks(true)
+let grid=blank().cells
+paint(grid)
+collide(grid)
+for(const [x,y,z,c,count] of [[1,1,1,2,1],[9,1,1,2,2],[10,1,1,1,2],[9,1,1,1,1],[9,1,1,0,2],[10,9,10,3,4]]) {
+  const i=index(x,y,z)
+  grid=grid.slice()
+  grid[i]=c
+  assert.deepEqual(surface(paint(grid,[i])),surface(mesh(grid)))
+  assert.equal(paint.rebuilt,count)
+  assert.deepEqual(volume(collide(grid,[i])),volume(solids(grid)))
+  assert.equal(collide.rebuilt,1)
+}
+for(const cells of [sample.cells,grid,grid]){
+  assert.deepEqual(surface(paint(cells)),surface(mesh(cells)))
+  assert.deepEqual(volume(collide(cells)),volume(solids(cells)))
+}
+assert.equal(paint.rebuilt,0)
+console.log('Incremental voxel surface and collider coverage passed')

@@ -1,0 +1,98 @@
+namespace engine
+
+// Enclose every part's Stage sphere, including the skin margin. The
+// physics world has different bounds and deliberately uses the rest pose.
+fn render_bounds(m: gltf.Model, index: u64) -> collision3d.Box {
+    let node = m.nodes[index]
+    let zero = geom3d.Vec3.zero()
+    if node.first == node.end { return collision3d.Box.aligned(zero,zero,0) }
+    let t = m.pose_matrix(index)
+    let stretch = geom3d.dot3(t.c0,t.c0).max(geom3d.dot3(t.c1,t.c1)).max(geom3d.dot3(t.c2,t.c2)).sqrt()
+    let lo = zero
+    let hi = zero
+    for i in node.first..node.end {
+        let mesh = m.parts[i].mesh
+        let c = geom3d.narrow(t.point(mesh.center()))
+        let r = mesh.radius() * (if mesh.skinned { 1.6 } else { 1.0 }) * stretch + 0.002
+        let a = c.sub(v(r,r,r))
+        let b = c.add(v(r,r,r))
+        if i == node.first { lo = a; hi = b }
+        else {
+            lo = v(lo.x.min(a.x),lo.y.min(a.y),lo.z.min(a.z))
+            hi = v(hi.x.max(b.x),hi.y.max(b.y),hi.z.max(b.z))
+        }
+    }
+    collision3d.Box.aligned(lo.add(hi).scale(0.5),hi.sub(lo).scale(0.5),1)
+}
+
+fn Game.refit(mut g: Game, index: u64) {
+    if g.spatial.take() is .Some(tree) {
+        let _ = tree.set(index,render_bounds(g.model,index))
+        g.spatial = .Some(move tree)
+    }
+}
+
+// CPU placement remains the default. Only repeated, single-primitive,
+// static objects can move to a persistent GPU batch. Keep their colliders.
+fn Game.batch_static(mut g: Game, r: wgpu_render.Renderer, mut gpu: wgpu_render.Scenery, stage: scene3d.Stage, mut boxes: Vec<collision3d.Box>)
+    needs { wgpu.Setup, wgpu.Frame } {
+    let dynamic = Vec.filled(g.model.nodes.len(),false)
+    for o in g.level.objects {
+        if o.kind == .Door || o.kind == .Pickup { dynamic[o.node] = true }
+    }
+    for (i,_) in g.level.foam { dynamic[i] = true }
+    let groups: Vec<Vec<u64>> = []
+    for _ in 0..g.model.parts.len() { groups.push([]) }
+    for i in 0..g.model.nodes.len() {
+        let node = g.model.nodes[i]
+        if !dynamic[i] && node.visible && node.first+1 == node.end && !g.model.parts[node.first].mesh.skinned {
+            groups[node.first].push(i)
+        }
+    }
+    for j in 0..groups.len() {
+        if groups[j].len() < 128 { continue }
+        let poses: Vec<geom3d.Mat4> = []
+        for id in groups[j] { poses.push(g.model.pose_matrix(id)) }
+        let part = g.model.parts[j]
+        let result = try gpu.add_static(r,stage,g.ids[j],poses[..],part.color,part.material)
+        if result is .Err(_) { continue }
+        for id in groups[j] {
+            boxes[id].layer = 0
+            g.model.nodes[id].visible = false
+        }
+    }
+}
+
+// One level table per material primitive, one hysteresis cursor per node.
+// Textured and skinned geometry stays at the authored resolution.
+fn Game.prepare_lods(mut g: Game, r: wgpu_render.Renderer, mut gpu: wgpu_render.Scenery, mut stage: scene3d.Stage)
+    needs { wgpu.Setup, wgpu.Frame } fails { wgpu_render.NoGpu } {
+    stage.lod_history = Vec.filled(g.model.nodes.len(),0u64)
+    for j in 0..g.model.parts.len() {
+        let p = g.model.parts[j]
+        g.lods.push(.None)
+        if p.image.is_some() || p.mesh.skinned || p.mesh.triangle_count() < 512 { continue }
+        let radius = p.mesh.radius()
+        let .Some(mid) = p.mesh.simplified(radius*0.11) else { continue }
+        if mid.triangle_count() == 0 || mid.triangle_count() >= p.mesh.triangle_count() { continue }
+        let .Some(far) = mid.simplified(radius*0.22) else { continue }
+        if far.triangle_count() == 0 { continue }
+        let second = gpu.add(r,mut stage,mid,0)?
+        let third = if far.triangle_count() == mid.triangle_count() { second } else { gpu.add(r,mut stage,far,0)? }
+        g.lods[j] = .Some([g.ids[j],second,third])
+    }
+}
+
+fn Game.place(g: Game, i: u64, mut stage: scene3d.Stage) fails { wgpu_render.NoGpu } {
+    let node = g.model.nodes[i]
+    if !node.visible { return }
+    if g.lod && node.first+1 == node.end && g.lods[node.first] is .Some(models) {
+        let m = g.model.pose_matrix(i)
+        let part = g.model.parts[node.first]
+        let radius = stage.sphere_for(models[0],m)[3].to_f64()
+        let level = stage.put_lod(models[..],[30.0*radius,90.0*radius],stage.lod_history[i],m,part.color,part.material)
+        stage.lod_history[i] = level ?? fail wgpu_render.NoGpu { what: "LOD handles" }
+        return
+    }
+    g.model.place_node(i,mut stage,g.ids[..]) ?? fail wgpu_render.NoGpu { what: "visible node" }
+}

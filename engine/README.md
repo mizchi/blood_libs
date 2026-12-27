@@ -96,6 +96,29 @@ Run `just engine-web` then `just engine-bench`. For a comparison, save a previou
 
 On a Ryzen 7 7700 under WSL2 with Blood 0.0.25, Node 24.7.0 and `taskset -c 3`, three comparisons against `a5e1829` gave medians of 5.086 and 3.332 µs per tick. This measures simulation and the JS/Wasm boundary. It excludes drawing and GPU work. Decoration transforms are now updated before rendering, so a headless replay skips those writes. In live play multiple fixed updates can share one pose update. The native replay at tick 95 produced the same PNG before and after the changes.
 
+## Scene optimization and benchmarks
+
+`just engine-scene-bench` builds the WebAssembly game, checks its replays and runs both the Node.js and native benchmarks. It requires the native GPU SDK used by `just engine-test`. To measure only the editor after `just engine-web`, run `node engine/web/studio/bench.mjs`. Numbers below are illustrative measurements on a Ryzen 7 7700 under WSL2.
+
+| Workload | Full calculation | Incremental |
+| --- | ---: | ---: |
+| 2 of 256 local transforms changed | 589 µs | 47 µs |
+| 26 transforms changed, 47 world matrices affected | 659 µs | 153 µs |
+| All 256 changed | 487 µs | 559 µs |
+| Lighthouse voxel edit inside a chunk | 175 µs | 33 µs |
+| Lighthouse voxel edit next to one other chunk | 182 µs | 57 µs |
+
+The editor benchmark reports medians of seven samples after warm-up. It covers matrix resolution or Wasm meshing and copying the results. Viewport rendering and JSON storage are excluded. The cache still checks every node, so a full rewrite can be slower. The editor uses eight chunks for interactive updates and whole-grid greedy meshing for exports. Repainting an occupied cell leaves adjacent chunks untouched.
+
+The native benchmark updates one of 4,096 boxes per iteration, then checks both queries against a linear scan. In a 200-iteration run, refitting took 0.25 µs on average. The two BVH queries together took 6.3 µs, compared to 37.9 µs for scanning the boxes. The final queries returned 149 visible boxes and 38 collision candidates. Tidegate builds a separate render index at 64 scene nodes. It tests the union of the camera and shadow frusta and refits moving decorations. Physics keeps the authored collision volumes.
+
+### Optional rendering paths
+
+- Use `?lod` or the native `--lod` flag to generate distance levels for untextured, unskinned single-primitive objects with at least 512 triangles. The switch distances are 30 and 90 world-space bounding radii with a 10% hysteresis band. For a unit sphere at 10, 40 and 120 m the benchmark submits 4,096, 3,432 and 2,830 triangles. It estimates projected displacement from the edge length limits at center depth. The estimate describes vertex movement at that depth.
+- Use `?indirect` or native `--indirect` to group at least 128 static instances of a single primitive. The GPU compacts visible instances into separate camera and shadow ranges. GPU batches use the original mesh when both options are on. Skinned meshes, moving decorations, doors and pickups keep CPU placement. The browser checks support and falls back to direct drawing. Native use requires compute and indexed indirect draws.
+- To test the browser paths on the local server, run `node .e2e/indirect.mjs http://127.0.0.1:8787/`. It checks frame equality and triangle totals for direct drawing, indirect drawing and a simulated unsupported device. A separate run checks the distant LOD. The overlay includes compute pass timestamps and reads indirect counts asynchronously. SwiftShader verifies correctness. Benchmark on the intended hardware before enabling either option by default.
+- `bash tests/wgpu/run.sh headless` checks native indirect arguments and image equality along with render graph output, including resize, MSAA, bloom, SSAO and FXAA.
+
 ## Author a level
 
 Use a single GLB with a default scene, triangle meshes and embedded PNG base colors. The world is Y-up with one unit per metre. The camera looks toward negative Z. Set the string property `kagura_kind` on the relevant nodes. All untagged meshes remain scenery.

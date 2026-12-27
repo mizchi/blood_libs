@@ -79,6 +79,7 @@ pub struct Stage {
     light_sees: geom3d.Frustum
     balls: Vec<Ball>
     buckets: Vec<Bucket>
+    lod_history: Vec<u64> = []
     /// 骨の行列。骨1本につき上の3行。
     joints: Vec<[f32; 12]>
     /// 光を足す粒子と、上に重ねる粒子。
@@ -132,9 +133,8 @@ pub fn Stage.put(mut s: Stage, model: u32, m: geom3d.Mat4, color: raster2d.Color
     s.put_posed(model, m, color, material, 0)
 }
 
-/// 骨つきの形を置く。`joints` は `Stage.pose` が返した番号。
 @inline
-pub fn Stage.put_posed(mut s: Stage, model: u32, m: geom3d.Mat4, color: raster2d.Color, material: Material, joints: u32) {
+pub fn Stage.sphere_for(s: Stage, model: u32, m: geom3d.Mat4) -> [f32; 4] {
     let k = model.to_u64()
     let ball = s.balls[k]
     let c = std.simd.f64x4.to_array(m.c0 * geom3d.same(ball.x) + m.c1 * geom3d.same(ball.y) + m.c2 * geom3d.same(ball.z) + m.c3)
@@ -143,16 +143,33 @@ pub fn Stage.put_posed(mut s: Stage, model: u32, m: geom3d.Mat4, color: raster2d
     let x = c[0].to_f32()
     let y = c[1].to_f32()
     let z = c[2].to_f32()
-    let seen = s.camera_sees.sees(x, y, z, radius)
-    let cast = s.shade.is_some() && s.light_sees.sees(x, y, z, radius)
-    if !seen && !cast { return }
+    [x,y,z,radius]
+}
+
+@inline
+pub fn packed_instance(m: geom3d.Mat4, color: raster2d.Color, material: Material, joints: u32) -> [u32; 16] {
     let r = m.rows()
-    let thing: [u32; 16] = [
+    [
         r[0].to_bits(), r[1].to_bits(), r[2].to_bits(), r[3].to_bits()
         r[4].to_bits(), r[5].to_bits(), r[6].to_bits(), r[7].to_bits()
         r[8].to_bits(), r[9].to_bits(), r[10].to_bits(), r[11].to_bits()
         color.bits, joints, material.bits, 0
     ]
+}
+
+/// 骨つきの形を置く。`joints` は `Stage.pose` が返した番号。
+@inline
+pub fn Stage.put_posed(mut s: Stage, model: u32, m: geom3d.Mat4, color: raster2d.Color, material: Material, joints: u32) {
+    let k = model.to_u64()
+    let ball = s.sphere_for(model,m)
+    let x = ball[0]
+    let y = ball[1]
+    let z = ball[2]
+    let radius = ball[3]
+    let seen = s.camera_sees.sees(x, y, z, radius)
+    let cast = s.shade.is_some() && s.light_sees.sees(x, y, z, radius)
+    if !seen && !cast { return }
+    let thing = packed_instance(m,color,material,joints)
     if !cast { s.buckets[k].seen.push(thing) }
     else if seen { s.buckets[k].both.push(thing) }
     else { s.buckets[k].cast.push(thing) }

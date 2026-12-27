@@ -90,6 +90,20 @@ export function sceneImports(adapter, device, profile) {
       if (label.length <= capacity) new Uint8Array(memory.buffer,name,label.length).set(label)
       return BigInt(label.length)
     },
+    kw_compute_pipeline(_,shader) {
+      return own(device.createComputePipeline({layout:'auto',compute:{module:get(shader),entryPoint:'main'}}))
+    },
+    kw_compute_group(_,pipeline,buffers,n) {
+      const entries=Array.from({length:n},(_,binding)=>({binding,resource:{buffer:get(u32(buffers+binding*8))}}))
+      return own(device.createBindGroup({layout:get(pipeline).getBindGroupLayout(0),entries}))
+    },
+    kw_dispatch(encoder,pipeline,group,x,y,z) {
+      const pass=get(encoder).beginComputePass({timestampWrites:profile?.timestamps()})
+      pass.setPipeline(get(pipeline))
+      pass.setBindGroup(0,get(group))
+      pass.dispatchWorkgroups(x,y,z)
+      pass.end()
+    },
     kw_shader: (_,p,n) => own(device.createShaderModule({code:text(p,n)})),
     // The repr(C) descriptors in sys.blood use u64 lengths even on wasm32.
     // The first 24 bytes hold the extension pointer and padded StringView.
@@ -188,6 +202,11 @@ export function sceneImports(adapter, device, profile) {
     },
     wgpuRenderPassEncoderDraw: (p,n,count,first,base) => { profile?.draw(n,count); get(p).draw(n,count,first,base) },
     wgpuRenderPassEncoderDrawIndexed: (p,n,count,first,base,start) => { profile?.draw(n,count); get(p).drawIndexed(n,count,first,base,start) },
+    wgpuRenderPassEncoderDrawIndexedIndirect(pass,args,offset) {
+      const buffer=get(args)
+      profile?.indirect(buffer,Number(offset))
+      get(pass).drawIndexedIndirect(buffer,Number(offset))
+    },
     wgpuRenderPassEncoderEnd: pass => get(pass).end(),
     wgpuCommandEncoderFinish(encoder) {
       profile?.finish(get(encoder))
@@ -202,7 +221,7 @@ export function sceneImports(adapter, device, profile) {
     }
   }
   for (const kind of ['Instance','Adapter','Device','Queue','Buffer','Texture','TextureView','Sampler',
-    'ShaderModule','BindGroupLayout','PipelineLayout','BindGroup','RenderPipeline','CommandEncoder',
+    'ComputePipeline','ShaderModule','BindGroupLayout','PipelineLayout','BindGroup','RenderPipeline','CommandEncoder',
     'RenderPassEncoder','CommandBuffer']) env['wgpu'+kind+'Release'] = release
   return {
     env,

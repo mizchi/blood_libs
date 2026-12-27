@@ -1,0 +1,100 @@
+namespace wgpu_render
+
+// Each half of compact is a vertex buffer starting at instance zero. This
+// works without the optional indirect-first-instance feature.
+const CULL_SHADER: str = """
+struct Item { words: array<vec4u,4> }
+struct Candidate { item: Item, ball: vec4f }
+struct Draw { indices: u32, instances: atomic<u32>, first: u32, base: i32, start: u32 }
+struct Params { planes: array<vec4f,12>, flags: vec4f }
+@group(0) @binding(0) var<storage,read> source: array<Candidate>;
+@group(0) @binding(1) var<storage,read_write> compact: array<Item>;
+@group(0) @binding(2) var<storage,read_write> args: array<Draw,2>;
+@group(0) @binding(3) var<uniform> params: Params;
+fn visible(ball: vec4f, start: u32) -> bool {
+  for (var j=0u; j<6u; j++) {
+    if (dot(params.planes[start+j],vec4f(ball.xyz,1.0)) < -ball.w) { return false; }
+  }
+  return true;
+}
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+  let n=arrayLength(&source);
+  if (id.x>=n) { return; }
+  let b=source[id.x].ball;
+  if (visible(b,0u)) {
+    let k=atomicAdd(&args[0].instances,1u);
+    compact[k]=source[id.x].item;
+  }
+  if (params.flags.x>0.0 && visible(b,6u)) {
+    let k=atomicAdd(&args[1].instances,1u);
+    compact[n+k]=source[id.x].item;
+  }
+}
+"""
+
+struct StaticBatch {
+    model: u32, bytes: u64, groups: u32
+    pipeline: wgpu.ComputePipeline, group: wgpu.BindGroup
+    source: wgpu.Buffer, compact: wgpu.Buffer, args: wgpu.Buffer, params: wgpu.Buffer
+}
+
+fn StaticBatch.release(b: StaticBatch) needs { wgpu.Setup } {
+    wgpu.Setup.release_bind_group(b.group)
+    wgpu.Setup.release_compute_pipeline(b.pipeline)
+    for buffer in [b.source,b.compact,b.args,b.params] { wgpu.Setup.release_buffer(buffer) }
+}
+
+/// Register a static opaque batch once. The caller can keep Stage.put for
+/// animated objects, small batches or adapters without compute/indirect.
+pub fn Scenery.add_static(mut s: Scenery, r: Renderer, stage: scene3d.Stage, model: u32,
+    poses: [geom3d.Mat4], color: raster2d.Color, material: scene3d.Material)
+    needs { wgpu.Setup, wgpu.Frame } fails { NoGpu } {
+    let n = poses.len()
+    let id = model.to_u64()
+    if s.device != r.device || id >= s.models.len() || id >= stage.buckets.len() || s.models[id].skinned ||
+       n == 0 || n > 65535*64 || n*128 > r.info.limits.max_storage_binding_size || n*128 > r.info.limits.max_buffer_size {
+        fail NoGpu { what: "static batch limits" }
+    }
+    let .Some(shader) = wgpu.Setup.shader(s.device,CULL_SHADER) else { fail NoGpu { what: "cull shader" } }
+    defer wgpu.Setup.release_shader(shader)
+    let .Some(pipeline) = wgpu.Setup.compute_pipeline(s.device,shader) else { fail NoGpu { what: "cull pipeline" } }
+    errdefer wgpu.Setup.release_compute_pipeline(pipeline)
+    let source = stream(s.device,wgpu.BUFFER_STORAGE,n*80)?.buffer
+    errdefer wgpu.Setup.release_buffer(source)
+    let compact = stream(s.device,wgpu.BUFFER_STORAGE | wgpu.BUFFER_VERTEX,n*128)?.buffer
+    errdefer wgpu.Setup.release_buffer(compact)
+    let args = stream(s.device,wgpu.BUFFER_STORAGE | wgpu.BUFFER_INDIRECT | wgpu.BUFFER_COPY_SRC,40)?.buffer
+    errdefer wgpu.Setup.release_buffer(args)
+    let params = stream(s.device,wgpu.BUFFER_UNIFORM,208)?.buffer
+    errdefer wgpu.Setup.release_buffer(params)
+    let .Some(group) = wgpu.Setup.compute_group(s.device,pipeline,[source,compact,args,params]) else { fail NoGpu { what: "cull group" } }
+    let packed: Vec<u32> = Vec.with_capacity(n*20)
+    for m in poses {
+        for x in scene3d.packed_instance(m,color,material,0) { packed.push(x) }
+        for x in stage.sphere_for(model,m) { packed.push(x.to_bits()) }
+    }
+    wgpu.Frame.write_u32(r.queue,source,0,packed[..],std.ffi.CSize.from_u64(n*80))
+    s.batches.push(StaticBatch { model: model, bytes: n*64, groups: ((n+63)/64).to_u32(),
+        pipeline: pipeline, group: group, source: source, compact: compact, args: args, params: params })
+    s.batches.sort_by() { a,b => a.model.cmp(b.model) }
+}
+
+fn StaticBatch.dispatch(b: StaticBatch, queue: wgpu.Queue, encoder: wgpu.CommandEncoder, stage: scene3d.Stage, count: u32)
+    needs { wgpu.Frame } {
+    let planes = [0.0f32; 52]
+    let at = 0u64
+    for f in [stage.camera_sees,stage.light_sees] {
+        for lane in [f.x,f.y,f.z,f.w] {
+            let values = std.simd.f32x8.to_array(lane)
+            for i in 0..6u64 { planes[at+i*4] = values[i] }
+            at += 1
+        }
+        at += 20
+    }
+    planes[48] = if stage.shade.is_some() { 1.0 } else { 0.0 }
+    wgpu.Frame.write_f32(queue,b.params,0,planes[..],std.ffi.CSize.from_u64(208))
+    let args = [count,0u32,0,0,0,count,0,0,0,0]
+    wgpu.Frame.write_u32(queue,b.args,0,args[..],std.ffi.CSize.from_u64(40))
+    wgpu.Frame.dispatch(encoder,b.pipeline,b.group,b.groups,1,1)
+}

@@ -7,6 +7,13 @@ fn Game.upload(mut g: Game, mut r: wgpu_render.Renderer, mut gpu: wgpu_render.Sc
     needs { wgpu.Setup, wgpu.Frame } fails { wgpu_render.NoGpu, gltf.Error } {
     g.animate_level()
     g.ids = gltf_render.upload(g.model, mut r, mut gpu, mut stage)?
+    if g.model.nodes.len() >= 64 {
+        let boxes: Vec<collision3d.Box> = []
+        for i in 0..g.model.nodes.len() { boxes.push(render_bounds(g.model,i)) }
+        if g.indirect { g.batch_static(r,mut gpu,stage,mut boxes) }
+        g.spatial = .Some(collision3d.World.new(move boxes))
+    }
+    if g.lod { g.prepare_lods(r,mut gpu,mut stage)? }
     g.cube = gpu.add(r, mut stage, scene3d.mesh.cube(1.0), 0)?
     g.ball = gpu.add(r, mut stage, scene3d.mesh.sphere(0.5, 12, 8), 0)?
     stage.clear = raster2d.Color.hex(0x79c8d5)
@@ -27,6 +34,7 @@ fn Game.animate_level(mut g: Game) {
     let drift = v((g.time * 0.52).sin() * 0.65, 0.0, 0.0)
     for (id, base) in g.level.foam {
         g.model.set_world_position(id, base.add(drift))
+        g.refit(id)
     }
     for i in 0..g.level.stones.len() {
         let (id, base) = g.level.stones[i]
@@ -34,6 +42,7 @@ fn Game.animate_level(mut g: Game) {
         let spin = geom3d.Mat4.rotation_y(g.time * 1.4 + i.to_f64())
         let pose = geom3d.Mat4.translation(0.0, lift, 0.0).multiply(base).multiply(spin)
         g.model.set_world(id, pose)
+        g.refit(id)
     }
 }
 
@@ -104,7 +113,16 @@ fn Game.camera(g: Game, p: geom3d.Vec3, aspect: f64) -> geom3d.Camera3d {
 fn Game.scene(g: Game, mut stage: scene3d.Stage, alpha: f64, aspect: f64) fails { wgpu_render.NoGpu } {
     let p = g.last.lerp(g.player.center, alpha)
     stage.begin(g.camera(p, aspect))
-    g.model.place(mut stage, g.ids[..], geom3d.Mat4.identity()) ?? fail wgpu_render.NoGpu { what: "scene mesh handles" }
+    if g.spatial is .Some(tree) {
+        let ids: Vec<u64> = []
+        let light: Option<geom3d.Frustum> = if stage.shade.is_some() { .Some(stage.light_sees) } else { .None }
+        let _ = tree.visible(stage.camera_sees,light,1,mut ids)
+        for i in ids { g.place(i,mut stage)? }
+    } else if g.lod {
+        for i in 0..g.model.nodes.len() { g.place(i,mut stage)? }
+    } else {
+        g.model.place(mut stage, g.ids[..], geom3d.Mat4.identity()) ?? fail wgpu_render.NoGpu { what: "scene mesh handles" }
+    }
     g.courier(mut stage, p)
 }
 

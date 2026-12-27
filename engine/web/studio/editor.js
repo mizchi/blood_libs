@@ -1,4 +1,4 @@
-import {sub, dot, centerOf, validate, worlds, kinds, node, cube,
+import {sub, dot, centerOf, validate, worldCache, kinds, node, cube,
   roots, subtree, instantiate} from './scene.js'
 import {sceneTriangles} from './geometry.js'
 import {handles,bounds,pickElement,wire} from './gizmo.js'
@@ -44,6 +44,7 @@ function inputs(parent,key,label,values,commit) {
 export function editor(view,get,replace,edit,notice) {
   let mode='voxel', ids=[], part='face', element=null, tool='position', bytes
   let axes=[], drag=null
+  const worlds=worldCache()
   const scene=()=>get().scene
   const primary=(nodes=scene())=>nodes.find(n=>n.id===ids[0])
   const selectedMesh=()=>primary()?.kind==='mesh'?primary():null
@@ -56,7 +57,7 @@ export function editor(view,get,replace,edit,notice) {
     catch(error){ notice(error.message); refresh() }
   }
   function commit(nodes,selection=ids) {
-    validate(nodes)
+    validate(nodes,undefined,worlds)
     ids=selection
     replace({...get(),scene:nodes})
   }
@@ -112,7 +113,7 @@ export function editor(view,get,replace,edit,notice) {
     } else {
       for(const obj of roots(nodes,ids)) obj[key][i]=round(obj[key][i]+d)
     }
-    validate(nodes)
+    validate(nodes,undefined,worlds)
   }
   function moveTo(key,i,d) {
     attempt(()=>{
@@ -214,9 +215,9 @@ export function editor(view,get,replace,edit,notice) {
   function display(nodes) {
     const n=primary(nodes)
     const poly=mode==='mesh'
-    const world=worlds(nodes)
     const objects=poly?(n?[{...n,position:[0,0,0],rotation:[0,0,0],scale:[1,1,1],parent:null}]:[]):nodes
-    const tris=sceneTriangles(objects,bytes,get().palette)
+    const world=worlds(objects)
+    const tris=sceneTriangles(objects,bytes,get().palette,world)
     const overlay=(ctx,project,basis)=>{
       axes=[]
       if(!n) return

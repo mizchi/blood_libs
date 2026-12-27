@@ -79,7 +79,7 @@ def build(tmp, origin):
     entry.mkdir(parents=True)
     for name in ['main.blood', 'package.blood']:
         shutil.copyfile(HERE / name, entry / name)
-    for name in ['game_loop', 'maxrects', 'geom3d', 'raster2d', 'scene3d', 'wgpu', 'wgpu_render']:
+    for name in ['game_loop', 'maxrects', 'geom3d', 'raster2d', 'scene3d', 'wgpu', 'render_graph', 'wgpu_render']:
         shutil.copytree(ROOT / 'pkgs' / name, blood / 'pkgs' / name)
     (blood / 'workspace.blood').write_text('Workspace { members: ["pkgs/*"], toolchain: "0.0.25" }\n')
     run(blood, 'blood', 'build', 'sprite_compare.main', '--opt', '3', '-o', tmp / 'sprites')

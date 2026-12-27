@@ -79,3 +79,17 @@ test "embedded base color textures resolve through texture and image indices wit
     assert m.images[1] is .Some(data) && data.bytes.len() == 4 && data.bytes[0] == 42
     assert (try read(std.text.replace(json, "byteLength\":4", "byteLength\":5"), bytes[..])) is .Err(.Bounds)
 }
+
+test "sampling restores an overridden parent and descendants but skips unrelated trees" {
+    let json = r#"{"asset":{"version":"2.0"},"buffers":[{"byteLength":0}],"bufferViews":[],"accessors":[],"meshes":[],"scenes":[{"nodes":[2,1]}],"nodes":[{"translation":[4,0,0]},{},{"children":[0],"translation":[1,0,0]}]}"#
+    let m = read(json, [])?
+    assert m.refresh_count == 3 && m.world[0].rows()[3] == 5.0
+    m.sample(.None, 0.0)?
+    assert m.refresh_count == 0
+    m.set_world_position(1, geom3d.Vec3.zero())
+    m.sample(.None, 0.0)?
+    assert m.refresh_count == 2 && m.world[2].rows()[3] == 1.0 && m.world[0].rows()[3] == 5.0
+    m.set_world(2, geom3d.Mat4.identity())
+    m.sample(.None, 0.0)?
+    assert m.refresh_count == 1 && m.world[0].rows()[3] == 5.0
+}

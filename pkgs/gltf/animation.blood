@@ -63,15 +63,31 @@ fn Curve.apply(c: Curve, mut t: geom3d.Transform3d, time: f64) {
 /// Seek in seconds, clamping each channel to its first and last keys. None restores the bind pose.
 pub fn Model.sample(mut m: Model, animation: Option<u64>, seconds: f64) fails { Error } {
     if !seconds.is_finite() || (animation is .Some(id) && id >= m.clips.len()) { fail .Animation }
-    for i in 0..m.pose.len() { m.pose[i] = m.rest[i] }
-    if animation is .Some(i) {
-        for curve in m.clips[i].curves { curve.apply(mut m.pose[curve.node].trs, seconds) }
+    // Reset only targets of the previous clip. Flags set by world-space
+    // overrides also survive until sampling restores the hierarchy.
+    if m.previous is .Some(i) {
+        for curve in m.clips[i].curves {
+            m.pose[curve.node] = m.rest[curve.node]
+            m.dirty[curve.node] = true
+        }
     }
+    m.previous = animation
+    if animation is .Some(i) {
+        for curve in m.clips[i].curves {
+            curve.apply(mut m.pose[curve.node].trs, seconds)
+            m.dirty[curve.node] = true
+        }
+    }
+    m.refresh_count = 0
     for link in m.order {
+        if link.parent is .Some(parent) && m.dirty[parent] { m.dirty[link.node] = true }
+        if !m.dirty[link.node] { continue }
+        m.refresh_count += 1
         let n = m.pose[link.node]
         let local = n.matrix ?? n.trs.to_mat4()
         m.world[link.node] = if link.parent is .Some(i) { m.world[i].multiply(local) } else { local }
     }
+    for i in 0..m.dirty.len() { m.dirty[i] = false }
 }
 
 /// Resolve the first named clip. Unnamed clips remain addressable by index.

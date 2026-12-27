@@ -1,0 +1,28 @@
+namespace scene3d
+
+test "LOD locks every open edge and leaves the camera in its hysteresis band" {
+    let m = scene3d.mesh.plane(2.0,2.0,16)
+    let .Some(mid) = m.simplified(0.13) else { assert false; return }
+    let .Some(far) = mid.simplified(0.3) else { assert false; return }
+    assert mid.triangle_count() < m.triangle_count() && far.triangle_count() < mid.triangle_count()
+    assert mid.flipped_triangles().is_empty() && far.flipped_triangles().is_empty()
+    for i in 0..m.vertex_count() {
+        if i%17 != 0 && i%17 != 16 && i >= 17 && i < 17*16 { continue }
+        let found = false
+        for j in 0..far.vertex_count() {
+            let same = true
+            for k in 0..8u64 { if m.words[i*8+k] != far.words[j*8+k] { same = false; break } }
+            if same { found = true; break }
+        }
+        assert found
+    }
+    let .Some(hard) = scene3d.mesh.cube(1.0).simplified(4.0) else { assert false; return }
+    assert hard.triangle_count() == 12
+    let limits = [10.0f64,20.0]
+    assert lod_level(10.5,0,limits[..],0.1) == 0
+    assert lod_level(9.5,1,limits[..],0.1) == 1
+    assert lod_level(23.0,0,limits[..],0.1) == 2
+    assert lod_level(8.0,2,limits[..],0.1) == 0
+    m.indices[0] = 999999
+    assert m.simplified(0.1).is_none()
+}

@@ -1,0 +1,70 @@
+namespace engine
+
+// Native benchmark. Check exact IDs before comparing the two query paths.
+fn spatial_benchmark() -> u8 needs { std.sys.Stdio } {
+    let count = 4096u64
+    let boxes: Vec<collision3d.Box> = []
+    let half = v(0.4,0.4,0.4)
+    for i in 0..count {
+        boxes.push(collision3d.Box.aligned(v((i%64).to_f64()-32.0,0.0,(i/64).to_f64()-32.0),half,1))
+    }
+    let tree = collision3d.World.new(move boxes)
+    let camera = geom3d.Frustum.new(geom3d.Mat4.orthographic(-5.0,5.0,-2.0,2.0,0.1,10.0))
+    let center = v(0.0,0.0,0.0)
+    let area = v(2.0,1.0,2.0)
+    let visible: Vec<u64> = []
+    let hits: Vec<u64> = []
+    let expected: Vec<u64> = []
+    let overlaps: Vec<u64> = []
+    let update = 0u64
+    let scan = 0u64
+    let query = 0u64
+    let visited = 0u64
+    let tested = 0u64
+    for k in 0..220u64 {
+        let start = std.perf.now_ns()
+        let id = k%32
+        let moved = collision3d.Box.aligned(v((k%13).to_f64()-6.0,0.0,-1.0),half,1)
+        if !tree.set(id,moved) { return 1 }
+        let t = std.perf.now_ns()
+        visited = tree.visible(camera,.None,1,mut visible)
+        tested = tree.candidates(center,area,1,mut hits)
+        let u = std.perf.now_ns()
+        expected.clear()
+        overlaps.clear()
+        for i in 0..count {
+            let .Some(b) = tree.get(i) else { return 1 }
+            if b.in_view(camera) { expected.push(i) }
+            let d = b.center.sub(center)
+            if d.x.abs() <= area.x+b.half.x && d.y.abs() <= area.y+b.half.y && d.z.abs() <= area.z+b.half.z { overlaps.push(i) }
+        }
+        let end = std.perf.now_ns()
+        if hits != overlaps || visible != expected { std.sys.Stdio.eprintln("BVH mismatch"); return 1 }
+        if k >= 20 { update += t-start; query += u-t; scan += end-u }
+    }
+    std.sys.Stdio.eprintln("boxes=$count visible=${visible.len()} hits=${hits.len()} view_visits=$visited collision_visits=$tested")
+    std.sys.Stdio.eprintln("mean_ns refit=${update/200} bvh=${query/200} scan=${scan/200}")
+    lod_benchmark()
+}
+
+// Estimate the maximum projected displacement at the object's center depth
+// for a 540-pixel-high image. Edge lengths add across simplification passes.
+fn lod_benchmark() -> u8 needs { std.sys.Stdio } {
+    let near = scene3d.mesh.sphere(1.0,64,32)
+    let .Some(mid) = near.simplified(0.11) else { return 1 }
+    let .Some(far) = mid.simplified(0.22) else { return 1 }
+    let stage = scene3d.Stage.new()
+    let models = [stage.add(near),stage.add(mid),stage.add(far)]
+    let size = [near.triangle_count(),mid.triangle_count(),far.triangle_count()]
+    let level = 0u64
+    for d in [10.0f64,40.0,120.0] {
+        stage.begin(geom3d.Camera3d.perspective(v(0.0,0.0,d),v(0.0,0.0,0.0),1.0,1.7,0.1,200.0))
+        let .Some(i) = stage.put_lod(models[..],[30.0,90.0],level,geom3d.Mat4.identity(),raster2d.WHITE,scene3d.MATTE) else { return 1 }
+        level = i
+        if stage.counts() != (1,0) { return 1 }
+        let errors = [0.0f64,0.11,0.33]
+        let px = errors[i]*270.0/(0.5f64.tan()*d)
+        std.sys.Stdio.eprintln("distance=$d level=$level triangles=${size[i]} displacement_px=$px")
+    }
+    0
+}

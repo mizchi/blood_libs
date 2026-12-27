@@ -20,8 +20,8 @@ export function triangles(n,bytes,palette,emit) {
   }
 }
 
-export function sceneTriangles(nodes,bytes,palette) {
-  const world=worlds(nodes), result=[]
+export function sceneTriangles(nodes,bytes,palette,world=worlds(nodes)) {
+  const result=[]
   for(const n of nodes) {
     triangles(n,bytes,palette,(tri,color,face)=>{
       const ps=tri.map(p=>transform(world.get(n.id), n.kind==='player_spawn'?[p[0]*.56,p[1]*1.44+.72,p[2]*.56]:p))

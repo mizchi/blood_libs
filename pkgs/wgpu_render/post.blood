@@ -167,41 +167,68 @@ fn Post.add(mut post: Post, device: wgpu.Device, p: PostProgram, sampler: wgpu.S
     post.passes.push(PostPass { pipeline: pipeline, group: group, to: to })
 }
 
+// Node zero is written by the scene before post-processing. The camera
+// depth view and final screen are supplied by their owners.
+struct Steps {
+    passes: Vec<render_graph.Pass>
+    filters: Vec<Filter>
+}
+
+fn Steps.push(mut s: Steps, filter: Filter, target: render_graph.Texture, move reads: Vec<u64>) -> u64 {
+    let id = s.passes.len()
+    s.passes.push(render_graph.Pass { target: target, reads: move reads })
+    s.filters.push(filter)
+    id
+}
+
 fn Post.build(mut post: Post, device: wgpu.Device, p: PostProgram, sampler: wgpu.Sampler, k: PostKey) needs { wgpu.Setup } fails { NoGpu } {
     post.clear()
     errdefer post.clear()
-    let hdr = wgpu.FORMAT_RGBA16_FLOAT
-    let scene = post.image(device, k.width, k.height, hdr)?
+    let hdr = render_graph.Texture { width: k.width, height: k.height, format: wgpu.FORMAT_RGBA16_FLOAT }
+    let screen = render_graph.Texture { format: k.format, external: true, ..hdr }
+    let steps = Steps { passes: [render_graph.Pass { target: hdr, reads: [] }], filters: [] }
+    let scene = 0u64
     if k.depth is .Some(depth) {
-        let shaded = post.image(device, k.width, k.height, hdr)?
         let kind = k.shading(depth.samples)
-        let camera = depth.view
+        let deps: Vec<u64> = [scene]
         if kind == NEAREST {
-            camera = post.image(device, k.width, k.height, wgpu.FORMAT_R32_FLOAT)?
-            let gather = post.program(device, depth.samples)?
-            post.add(device, gather, sampler, .Nearest, scene, depth.view, .Some(camera), wgpu.FORMAT_R32_FLOAT)?
+            let camera = steps.push(.Nearest,render_graph.Texture { format: wgpu.FORMAT_R32_FLOAT, ..hdr },[scene])
+            deps.push(camera)
         }
-        let program = post.program(device, kind)?
-        post.add(device, program, sampler, .Depth(kind), scene, camera, .Some(shaded), hdr)?
-        scene = shaded
+        scene = steps.push(.Depth(kind),hdr,move deps)
     }
     let glow = scene
     if k.bloom {
-        let w = if k.width > 1 { k.width / 2 } else { 1 }
-        let h = if k.height > 1 { k.height / 2 } else { 1 }
-        let a = post.image(device, w, h, hdr)?
-        let b = post.image(device, w, h, hdr)?
-        post.add(device, p, sampler, .Bright, scene, scene, .Some(a), hdr)?
-        post.add(device, p, sampler, .Horizontal, a, a, .Some(b), hdr)?
-        post.add(device, p, sampler, .Vertical, b, b, .Some(a), hdr)?
-        glow = a
+        let small = render_graph.Texture {
+            width: if k.width > 1 { k.width/2 } else { 1 }
+            height: if k.height > 1 { k.height/2 } else { 1 }, ..hdr
+        }
+        let bright = steps.push(.Bright,small,[scene])
+        let horizontal = steps.push(.Horizontal,small,[bright])
+        glow = steps.push(.Vertical,small,[horizontal])
     }
-    if k.fxaa {
-        let ldr = post.image(device, k.width, k.height, wgpu.FORMAT_RGBA8)?
-        post.add(device, p, sampler, .Composite, scene, glow, .Some(ldr), wgpu.FORMAT_RGBA8)?
-        post.add(device, p, sampler, .Fxaa, ldr, ldr, .None, k.format)?
-    } else {
-        post.add(device, p, sampler, .Composite, scene, glow, .None, k.format)?
+    let output = if k.fxaa { render_graph.Texture { format: wgpu.FORMAT_RGBA8, ..hdr } } else { screen }
+    let composite = steps.push(.Composite,output,[scene,glow])
+    if k.fxaa { let _ = steps.push(.Fxaa,screen,[composite]) }
+    let plan = render_graph.compile(steps.passes[..]) ?? fail NoGpu { what: "invalid post graph" }
+    for t in plan.textures { let _ = post.image(device,t.width,t.height,t.format)? }
+    for i in plan.order {
+        if i == 0 { continue }
+        let filter = steps.filters[i-1]
+        let pass = steps.passes[i]
+        let src = post.images[plan.slots[pass.reads[0]]].1
+        let aux = if pass.reads.len() == 2 { post.images[plan.slots[pass.reads[1]]].1 } else { src }
+        let program = p
+        if filter == .Nearest {
+            let .Some(depth) = k.depth else { fail NoGpu { what: "missing camera depth" } }
+            program = post.program(device,depth.samples)?
+            aux = depth.view
+        } else if filter is .Depth(kind) {
+            program = post.program(device,kind)?
+            if kind != NEAREST && k.depth is .Some(depth) { aux = depth.view }
+        }
+        let to: Option<wgpu.TextureView> = if pass.target.external { .None } else { .Some(post.images[plan.slots[i]].1) }
+        post.add(device,program,sampler,filter,src,aux,to,pass.target.format)?
     }
     // Scenery が閉じられた後も、キーが参照している間はビューの番地を再利用させない。
     if k.depth is .Some(depth) { wgpu.Setup.retain_view(depth.view) }

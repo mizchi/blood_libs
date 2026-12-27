@@ -55,3 +55,30 @@ test "sweeps preserve contact ties, sliding and rotated separating axes" {
     w.overlaps(geom3d.Vec3.new(0.3, 0.0, 0.3), zero, 1, mut ids)
     assert ids.len() == 1
 }
+
+test "visibility and broad phase match a full scan after moving and disabling leaves" {
+    let a = geom3d.Frustum.new(geom3d.Mat4.identity())
+    let b = geom3d.Frustum.new(geom3d.Mat4.translation(-13.0,0.0,0.0))
+    let boxes: Vec<Box> = []
+    let half = geom3d.Vec3.one().scale(0.25)
+    for i in 0..256u64 {
+        boxes.push(Box.aligned(geom3d.Vec3.new(i.to_f64(),0.0,0.5), half, 1))
+    }
+    let w = World.new(move boxes)
+    let ids: Vec<u64> = []
+    let zero = geom3d.Vec3.zero()
+    for i in 0..20u64 {
+        assert w.set(255-i, Box.aligned(zero, half, if i%2 == 0 { 1 } else { 0 }))
+        let expected: Vec<u64> = []
+        for k in 0..256u64 {
+            let .Some(shape) = w.get(k) else { assert false; return }
+            if shape.layer == 1 && (shape.in_view(a) || shape.in_view(b)) { expected.push(k) }
+        }
+        assert w.visible(a,.Some(b),1,mut ids) < 256
+        assert ids == expected
+        let exact: Vec<u64> = []
+        w.overlaps(zero,geom3d.Vec3.one(),1,mut exact)
+        assert w.candidates(zero,geom3d.Vec3.one(),1,mut ids) < 256
+        assert ids == exact
+    }
+}

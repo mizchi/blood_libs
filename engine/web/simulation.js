@@ -17,6 +17,7 @@ export async function openGame(bytes, glb, gpu = sceneImports()) {
     wasm.blood_free(data, glb.byteLength)
   }
   if (!handle) throw Error('Could not open the level')
+  if(gpu.indirect || gpu.lod) wasm.tide_render_options(handle,(gpu.indirect?1:0)|(gpu.lod?2:0))
   const size = 6
   const ptr = wasm.blood_alloc(size * 8, 16) >>> 0
   if (!ptr) throw Error('Could not allocate frame data')

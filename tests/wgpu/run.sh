@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 root=$PWD
-packages=(game_loop maxrects raster2d geom3d scene3d wgpu wgpu_render)
+packages=(game_loop maxrects raster2d geom3d scene3d wgpu render_graph wgpu_render)
 case ${1:-} in
     headless) tests=(wgpu wgpu_render blas_wgpu); packages+=(blas blas_wgpu) ;;
     compute)  tests=(blas_wgpu); packages=(wgpu blas blas_wgpu) ;;

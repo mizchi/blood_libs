@@ -77,3 +77,15 @@ pub fn tide_draw(session: u64, view: wgpu.TextureView, format: u32, width: u32, 
     std.hot.box_restore(move lease, move s)
     count
 }
+
+/// Opt in before graphics initialization. The browser checks compute and
+/// indexed indirect support before requesting this path.
+@export("tide_render_options")
+pub fn tide_render_options(session: u64, flags: u32) -> u32 {
+    let claim = std.hot.try_box_lease<Session>(session, SESSION_KEY)
+    let .Claimed((lease,s)) = move claim else { return 0 }
+    let allowed = s.graphics.is_none()
+    if allowed { s.game.indirect = (flags & 1) != 0; s.game.lod = (flags & 2) != 0 }
+    std.hot.box_restore(move lease, move s)
+    if allowed { 1 } else { 0 }
+}

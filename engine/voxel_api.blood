@@ -9,6 +9,10 @@ pub fn tide_mesh(cells: [u8], side: u32, mut out: [u8]) -> u32 {
     if n > 32 || !voxel_mesh.build(cells, [n,n,n], mut quads) || out.len() / 8 < quads.len() {
         return std.u32.MAX
     }
+    write_quads(quads[..],mut out)
+}
+
+fn write_quads(quads: [voxel_mesh.Quad], mut out: [u8]) -> u32 {
     for i in 0..quads.len() {
         let q = quads[i]
         let j = 8 * i
@@ -32,6 +36,10 @@ pub fn tide_solids(cells: [u8], side: u32, mut out: [u8]) -> u32 {
     if n > 32 || !voxel_mesh.solids(cells, [n,n,n], mut boxes) || out.len() / 6 < boxes.len() {
         return std.u32.MAX
     }
+    write_boxes(boxes[..],mut out)
+}
+
+fn write_boxes(boxes: [voxel_mesh.Solid], mut out: [u8]) -> u32 {
     for i in 0..boxes.len() {
         let b = boxes[i]
         let j = 6 * i
@@ -43,4 +51,22 @@ pub fn tide_solids(cells: [u8], side: u32, mut out: [u8]) -> u32 {
         out[j+5] = b.depth
     }
     boxes.len().to_u32()
+}
+
+// The editor splits its grid into eight equal octants. Each bit of id
+// chooses the high half of one axis. Keep whole-grid exports greedy.
+@export("tide_chunk")
+pub fn tide_chunk(cells: [u8], side: u32, id: u32, collision: u32, mut out: [u8]) -> u32 {
+    if side == 0 || side > 32 || side%2 != 0 || id >= 8 { return std.u32.MAX }
+    let n = side.to_u64()
+    let h = n/2
+    let at = [(id&1).to_u64()*h,((id>>1)&1).to_u64()*h,((id>>2)&1).to_u64()*h]
+    if collision != 0 {
+        let boxes: Vec<voxel_mesh.Solid> = []
+        if !voxel_mesh.solid_region(cells,[n,n,n],at,[h,h,h],mut boxes) || boxes.len() > out.len()/6 { return std.u32.MAX }
+        return write_boxes(boxes[..],mut out)
+    }
+    let quads: Vec<voxel_mesh.Quad> = []
+    if !voxel_mesh.build_region(cells,[n,n,n],at,[h,h,h],mut quads) || quads.len() > out.len()/8 { return std.u32.MAX }
+    write_quads(quads[..],mut out)
 }

@@ -1,0 +1,54 @@
+namespace collision3d
+
+/// Conservative box test against the six inward planes. Use the same
+/// single precision and depth convention as Frustum.sees.
+pub fn Box.in_view(b: Box, f: geom3d.Frustum) -> bool { b.bounds().visible(f) }
+
+@inline
+fn Bounds.visible(b: Bounds, f: geom3d.Frustum) -> bool {
+    let c = b.lo.add(b.hi).scale(0.5)
+    let h = b.hi.sub(b.lo).scale(0.5)
+    let d = f.x * std.simd.f32x8.splat(c.x.to_f32()) + f.y * std.simd.f32x8.splat(c.y.to_f32()) +
+        f.z * std.simd.f32x8.splat(c.z.to_f32()) + f.w
+    let r = std.simd.f32x8.abs(f.x) * std.simd.f32x8.splat(h.x.to_f32()) +
+        std.simd.f32x8.abs(f.y) * std.simd.f32x8.splat(h.y.to_f32()) +
+        std.simd.f32x8.abs(f.z) * std.simd.f32x8.splat(h.z.to_f32())
+    (d + r >= std.simd.f32x8.splat(-0.0001)).all()
+}
+
+/// Union the camera and optional shadow frusta in a single traversal.
+/// Preserve insertion order for deterministic drawing and depth ties.
+pub fn World.visible(w: World, camera: geom3d.Frustum, light: Option<geom3d.Frustum>, mask: u32, mut ids: Vec<u64>) -> u64 {
+    ids.clear()
+    let i = 0u64
+    let visits = 0u64
+    while i < w.tree.len() {
+        let n = w.tree[i]
+        visits += 1
+        if (n.layers & mask) == 0 || !(n.bounds.visible(camera) || (light is .Some(f) && n.bounds.visible(f))) {
+            i = n.end
+            continue
+        }
+        if n.leaf is .Some(id) { ids.push(id) }
+        i += 1
+    }
+    ids.sort()
+    visits
+}
+
+/// AABB broad phase. Use overlaps for an exact oriented-box contact test.
+pub fn World.candidates(w: World, center: geom3d.Vec3, half: geom3d.Vec3, mask: u32, mut ids: Vec<u64>) -> u64 {
+    ids.clear()
+    let area = Bounds { lo: center.sub(half), hi: center.add(half) }
+    let i = 0u64
+    let visits = 0u64
+    while i < w.tree.len() {
+        let n = w.tree[i]
+        visits += 1
+        if (n.layers & mask) == 0 || !area.touches(n.bounds) { i = n.end; continue }
+        if n.leaf is .Some(id) { ids.push(id) }
+        i += 1
+    }
+    ids.sort()
+    visits
+}

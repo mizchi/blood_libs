@@ -196,3 +196,36 @@ test "the sky is only where nothing else is" {
         t.close()
     }
 }
+
+test "indirect batches match the camera and shadow passes and reset both counts" {
+    provide { wgpu.Setup, wgpu.Frame } {
+        let t = Scene.new(1)?
+        defer t.close()
+        let cube = t.s.add(t.r, mut t.stage, scene3d.mesh.cube(0.5), 0)?
+        t.stage.sun = slanted()
+        t.stage.shade = .Some(scene3d.Shade { center: at(0.0,0.0,0.0), half_extent: 6.0, distance: 10.0, near: 0.1, far: 30.0, bias: 0.001 })
+        let poses: Vec<geom3d.Mat4> = []
+        for i in 0..133u64 { poses.push(geom3d.Mat4.translation((i%13).to_f64()-6.0,0.0,(i/13).to_f64()-5.0)) }
+        t.stage.begin(from_above(5.0))
+        for m in poses { t.stage.put(cube,m,raster2d.WHITE,scene3d.MATTE) }
+        let expected = t.draw()?
+        let (eye,light) = t.stage.counts()
+        assert eye > 0 && eye < light
+        t.s.add_static(t.r,t.stage,cube,poses[..],raster2d.WHITE,scene3d.MATTE)?
+        for _ in 0..2 {
+            t.stage.begin(from_above(5.0))
+            let image = t.draw()?
+            assert image.pixels == expected.pixels
+            let copy = stream(t.s.device,wgpu.BUFFER_MAP_READ,40)?
+            defer wgpu.Setup.release_buffer(copy.buffer)
+            let encoder = wgpu.Frame.encoder(t.s.device,.None)
+            wgpu.Frame.copy_buffer(encoder,t.s.batches[0].args,0,copy.buffer,0,40)
+            t.r.submit(encoder)
+            let bytes = [0u8;40]
+            assert wgpu.Setup.read_buffer(t.s.device,copy.buffer,mut bytes[..]) != 0
+            assert std.bytes.load_u32_le(bytes[..],4) == eye.to_u32()
+            assert std.bytes.load_u32_le(bytes[..],24) == light.to_u32()
+        }
+        assert wgpu.Setup.error_count() == 0
+    }
+}

@@ -65,3 +65,9 @@ By default, the renderer packs small images into one GPU texture when consecutiv
 - Call `r.set_auto_atlas(false)` to disable the optimization, or `r.set_auto_atlas(true)` to re-enable it. Resources already allocated remain available until `r.close()`.
 
 Run `just wgpu-bench` to compare both paths with 10,000 alternating sprites at 1920 × 1080. It checks pixel equality and draw counts, then prints the median time in microseconds for each stage across 100 measured frames per mode. The CPU column includes canvas construction through queue submission. The wait column measures the blocking wait for completion. Readback and warmup are excluded. The benchmark waits after each frame, so the total measures latency with one frame in flight.
+
+## Static batches and post-processing
+
+Call `Scenery.add_static` once per opaque static batch on an adapter supporting compute and indexed indirect drawing. Omit these instances from subsequent `Stage.put` calls after successful registration. Each compute dispatch compacts two independent instance lists and writes the camera and shadow counts. The indirect first instance is always zero. Model order is preserved across batches. Instance order inside each batch is unspecified, so avoid transparent or overlapping coplanar surfaces. Native `Stats.vertices` only counts direct draws. The WebGPU profiler reads both indirect counts asynchronously.
+
+The [post-processing code](post.blood) uses [render_graph](../render_graph) to allocate intermediate textures and order passes. Shadow and main rendering still precede post-processing. A new target or effects configuration invalidates the cached post plan.

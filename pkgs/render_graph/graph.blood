@@ -1,0 +1,72 @@
+namespace render_graph
+
+@derive(Copy, Eq, Show)
+pub enum Error { Cycle, Missing, InvalidTexture }
+
+/// A pass writes exactly one version of a texture. Read dependencies are
+/// pass indices. External outputs (e.g. a swapchain) do not own a slot.
+@derive(Copy, Eq)
+pub struct Texture {
+    width: u32, height: u32, format: u32, samples: u32 = 1, usage: u64 = 0
+    external: bool = false
+}
+
+pub struct Pass { target: Texture, reads: Vec<u64> }
+
+pub struct Plan {
+    order: Vec<u64>
+    slots: Vec<u64>
+    textures: Vec<Texture>
+}
+
+pub const EXTERNAL: u64 = std.u64.MAX
+
+/// Stable topological sort, then greedy interval coloring. The final read
+/// and the write of a single pass overlap, so their slots cannot alias.
+pub fn compile(passes: [Pass]) -> Plan fails { Error } {
+    let n = passes.len()
+    let incoming = Vec.filled(n,0u64)
+    let users: Vec<Vec<u64>> = []
+    for _ in 0..n { users.push([]) }
+    for i in 0..n {
+        let t = passes[i].target
+        if t.width == 0 || t.height == 0 || t.samples == 0 { fail .InvalidTexture }
+        for source in passes[i].reads {
+            if source >= n { fail .Missing }
+            users[source].push(i)
+            incoming[i] += 1
+        }
+    }
+    let order: Vec<u64> = []
+    for i in 0..n { if incoming[i] == 0 { order.push(i) } }
+    let cursor = 0u64
+    while cursor < order.len() {
+        for i in users[order[cursor]] {
+            incoming[i] -= 1
+            if incoming[i] == 0 { order.push(i) }
+        }
+        cursor += 1
+    }
+    if order.len() != n { fail .Cycle }
+    let last = Vec.filled(n,0u64)
+    for k in 0..n {
+        last[order[k]] = k
+        for i in passes[order[k]].reads { last[i] = k }
+    }
+    let textures: Vec<Texture> = []
+    let until: Vec<u64> = []
+    let slots = Vec.filled(n,EXTERNAL)
+    for k in 0..n {
+        let i = order[k]
+        let t = passes[i].target
+        if t.external { continue }
+        let slot = textures.len()
+        for j in 0..textures.len() {
+            if until[j] < k && textures[j] == t { slot = j; break }
+        }
+        if slot == textures.len() { textures.push(t); until.push(0) }
+        until[slot] = last[i]
+        slots[i] = slot
+    }
+    Plan { order: move order, slots: move slots, textures: move textures }
+}

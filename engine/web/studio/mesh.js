@@ -41,8 +41,48 @@ export async function mesher(binary) {
       faces:Array.from({length:buf[1]},()=>{const f=read(4); return f[3]===f[2]?f.slice(0,3):f})
     }
   }
+// Cell arrays in the editor are immutable snapshots. For brush edits
+  // the caller knows the changed indices. Undo and file loads use a diff.
+  function chunks(collision=false) {
+    let previous,joined
+    const pieces=new Array(8)
+    const stride=collision?6:8
+    function update(cells,changed) {
+      if(cells.length!==length) throw Error('Incorrect grid size')
+      let dirty=previous?0:255
+      function mark(i){
+        if(cells[i]===previous[i]) return
+        const xyz=[i%N,Math.floor(i/N)%N,Math.floor(i/(N*N))]
+        const h=N/2
+        const id=Number(xyz[0]>=h)+2*Number(xyz[1]>=h)+4*Number(xyz[2]>=h)
+        dirty|=1<<id
+        if(collision || (cells[i] && previous[i])) return
+        for(let k=0;k<3;k++) if(xyz[k]===h-1 || xyz[k]===h) dirty|=1<<(id^(1<<k))
+      }
+      if(previous && cells!==previous){
+        if(changed) changed.forEach(mark)
+        else for(let i=0;i<length && dirty!==255;i++) if(previous[i]!==cells[i]) mark(i)
+      }
+      update.rebuilt=0
+      if(dirty) {
+        new Uint8Array(w.memory.buffer,input,length).set(cells)
+        for(let i=0;i<8;i++) if(dirty & (1<<i)){
+          const count=w.tide_chunk(input,length,N,i,Number(collision),output,capacity)>>>0
+          if(count>capacity/stride) throw Error('Cannot build voxel chunk')
+          pieces[i]=new Uint8Array(w.memory.buffer,output,count*stride).slice()
+          update.rebuilt++
+        }
+        joined=new Uint8Array(pieces.reduce((n,b)=>n+b.length,0))
+        let offset=0
+        for(const b of pieces){ joined.set(b,offset); offset+=b.length }
+      }
+      previous=cells
+      return joined
+    }
+    return update
+  }
   return {
-    edit,
+    edit,chunks,
     mesh: cells=>run(w.tide_mesh,8,cells),
     solids: cells=>run(w.tide_solids,6,cells)
   }

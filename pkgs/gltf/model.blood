@@ -37,6 +37,9 @@ pub struct Model {
     images: Vec<Option<Image>>
     priv pose: Vec<Local>
     priv world: Vec<geom3d.Mat4>
+    priv dirty: Vec<bool>
+    priv previous: Option<u64> = .None
+    priv refresh_count: u64 = 0
 }
 
 fn triple(v: Vec<f64>, fallback: geom3d.Vec3) -> geom3d.Vec3 fails { Error } {
@@ -167,6 +170,7 @@ pub fn read(json: [u8], bytes: [u8]) -> Model fails { Error } {
     let clips: Vec<Clip> = []
     for a in f.animations { clips.push(clip(f, a, bytes)?) }
     let model = Model {
+        dirty: Vec.filled(f.nodes.len(), true),
         parts: move parts, clips: move clips, pose: rest.clone(), rest: move rest, order: move order
         skins: move skins, nodes: move nodes, images: move images, world: Vec.filled(f.nodes.len(), geom3d.Mat4.identity())
     }
@@ -177,11 +181,13 @@ pub fn read(json: [u8], bytes: [u8]) -> Model fails { Error } {
 /// Override one scene node in world space after sampling. Descendants keep
 /// their existing world poses. Calling sample again restores the hierarchy.
 pub fn Model.set_world(mut m: Model, index: u64, pose: geom3d.Mat4) {
+    m.dirty[m.nodes[index].node] = true
     m.world[m.nodes[index].node] = pose
 }
 
 /// Like set_world, but leave the existing basis (rotation and scale) intact.
 pub fn Model.set_world_position(mut m: Model, index: u64, position: geom3d.Vec3) {
+    m.dirty[m.nodes[index].node] = true
     m.world[m.nodes[index].node].c3 = position.wide(1.0)
 }
 
@@ -191,19 +197,31 @@ pub fn Model.place(m: Model, mut stage: scene3d.Stage, ids: [u32], root: geom3d.
     for id in ids { if id.to_u64() >= stage.buckets.len() { fail .Bounds } }
     // The common case places the entire level at its authored origin.
     let at_origin = root.to_array() == geom3d.Mat4.identity().to_array()
-    for item in m.nodes {
-        if !item.visible || item.first == item.end { continue }
-        let world = m.world[item.node]
-        let at = stage.joints.len().to_u32()
-        if item.skin is .Some(s) {
-            let inverse = world.inverse()
-            for bone in m.skins[s].bones {
-                stage.joints.push(inverse.multiply(m.world[bone.node]).multiply(bone.inverse).rows())
-            }
+    for item in m.nodes { m.emit(item, mut stage, ids, root, at_origin) }
+}
+
+/// Place one candidate returned by an external spatial index at the authored origin.
+pub fn Model.place_node(m: Model, index: u64, mut stage: scene3d.Stage, ids: [u32]) fails { Error } {
+    if index >= m.nodes.len() || ids.len() != m.parts.len() { fail .Bounds }
+    let n = m.nodes[index]
+    for j in n.first..n.end { if ids[j].to_u64() >= stage.buckets.len() { fail .Bounds } }
+    m.emit(n, mut stage, ids, geom3d.Mat4.identity(), true)
+}
+
+pub fn Model.pose_matrix(m: Model, index: u64) -> geom3d.Mat4 { m.world[m.nodes[index].node] }
+
+fn Model.emit(m: Model, item: SceneNode, mut stage: scene3d.Stage, ids: [u32], root: geom3d.Mat4, at_origin: bool) {
+    if !item.visible || item.first == item.end { return }
+    let world = m.world[item.node]
+    let at = stage.joints.len().to_u32()
+    if item.skin is .Some(s) {
+        let inverse = world.inverse()
+        for bone in m.skins[s].bones {
+            stage.joints.push(inverse.multiply(m.world[bone.node]).multiply(bone.inverse).rows())
         }
-        let transform = if at_origin { world } else { root.multiply(world) }
-        for j in item.first..item.end {
-            stage.put_posed(ids[j], transform, m.parts[j].color, m.parts[j].material, at)
-        }
+    }
+    let transform = if at_origin { world } else { root.multiply(world) }
+    for j in item.first..item.end {
+        stage.put_posed(ids[j], transform, m.parts[j].color, m.parts[j].material, at)
     }
 }

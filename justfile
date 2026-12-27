@@ -119,7 +119,7 @@ engine-shot *args:
     bash engine/run.sh shot "$@"
 
 engine-test:
-    BLOOD_NO_VERDICT_CACHE=1 blood test --frozen pkgs/collision3d pkgs/character3d pkgs/trigger pkgs/prefab pkgs/gltf pkgs/gltf_prefab pkgs/voxel_mesh pkgs/mesh_edit --engine native
+    BLOOD_NO_VERDICT_CACHE=1 blood test --frozen pkgs/collision3d pkgs/character3d pkgs/trigger pkgs/prefab pkgs/gltf pkgs/gltf_prefab pkgs/voxel_mesh pkgs/mesh_edit pkgs/scene3d pkgs/render_graph --engine native
     bash engine/run.sh test
 
 engine-smoke:
@@ -132,6 +132,11 @@ engine-studio:
     just engine-web
     @echo "Open http://127.0.0.1:8787/studio.html"
     python3 -m http.server 8787 --bind 127.0.0.1 --directory dist/tidegate
+
+engine-scene-bench:
+    just engine-web
+    node engine/web/studio/bench.mjs
+    bash engine/run.sh bench-scene
 
 engine-bench *args:
     node engine/web/bench.mjs "$@"

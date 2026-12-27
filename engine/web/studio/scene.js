@@ -53,31 +53,44 @@ export function local(n) {
   return [...cols.flatMap((v,i)=>[...mul(v,n.scale[i]),0]),...n.position,1]
 }
 
-export function worlds(nodes) {
-  const byId=new Map(nodes.map(n=>[n.id,n]))
-  if(byId.size!==nodes.length) throw Error('Duplicate object ID')
-  const matrices=new Map(), active=new Set()
-  function visit(n) {
-    if(!n || active.has(n.id)) throw Error('Invalid or circular parent')
-    if(matrices.has(n.id)) return matrices.get(n.id)
-    active.add(n.id)
-    let m=local(n)
-    if(n.parent!==null) {
-      const parent=visit(byId.get(n.parent))
-      m=[0,4,8,12].flatMap(i=>[...transform(parent,m.slice(i,i+3),m[i+3]),m[i+3]])
+// A parent's matrix changes identity only when its transform or ancestry
+// changes. Retain snapshots so an in-place edit cannot invalidate the diff.
+export function worldCache(retain=true) {
+  let previous=new Map()
+  const same=(a,b)=>a[0]===b[0] && a[1]===b[1] && a[2]===b[2]
+  function update(nodes) {
+    const byId=new Map(nodes.map(n=>[n.id,n]))
+    if(byId.size!==nodes.length) throw Error('Duplicate object ID')
+    const matrices=new Map(), next=new Map(), active=new Set()
+    function visit(n) {
+      if(!n || active.has(n.id)) throw Error('Invalid or circular parent')
+      if(matrices.has(n.id)) return matrices.get(n.id)
+      active.add(n.id)
+      const parent=n.parent===null?null:visit(byId.get(n.parent))
+      let item=previous.get(n.id)
+      if(!item || item.parent!==parent || !same(item.position,n.position) ||
+          !same(item.rotation,n.rotation) || !same(item.scale,n.scale)) {
+        let matrix=local(n)
+        if(parent) matrix=[0,4,8,12].flatMap(i=>[...transform(parent,matrix.slice(i,i+3),matrix[i+3]),matrix[i+3]])
+        if(!matrix.every(Number.isFinite) || [0,4,8].some(i=>Math.hypot(...matrix.slice(i,i+3))<1e-6))
+          throw Error('Invalid world transform')
+        item=retain?{matrix,parent,position:n.position.slice(),rotation:n.rotation.slice(),scale:n.scale.slice()}:{matrix}
+      }
+      active.delete(n.id)
+      matrices.set(n.id,item.matrix)
+      if(retain) next.set(n.id,item)
+      return item.matrix
     }
-    active.delete(n.id)
-    if(!m.every(Number.isFinite) || [0,4,8].some(i=>Math.hypot(...m.slice(i,i+3))<1e-6))
-      throw Error('Invalid world transform')
-    matrices.set(n.id,m)
-    return m
+    nodes.forEach(visit)
+    previous=next
+    return matrices
   }
-  nodes.forEach(visit)
-  return matrices
+  return update
 }
+export const worlds=nodes=>worldCache(false)(nodes)
 
 const triple=a=>Array.isArray(a) && a.length===3 && a.every(x=>Number.isFinite(x) && Math.abs(x)<=10000)
-export function validate(nodes, edit) {
+export function validate(nodes, edit, resolve=worlds) {
   if(!Array.isArray(nodes) || nodes.length>256) throw Error('Scene limit is 256 objects')
   for(const n of nodes) {
     if(!Number.isSafeInteger(n.id) || n.id<=0 || n.id>1e8 || typeof n.kind!=='string' || !Object.hasOwn(kinds,n.kind) ||
@@ -93,7 +106,7 @@ export function validate(nodes, edit) {
       if(edit) edit(n.geometry)
     }
   }
-  return worlds(nodes)
+  return resolve(nodes)
 }
 
 export function playable(nodes) {

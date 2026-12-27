@@ -179,7 +179,7 @@ struct Backing { width: u32, height: u32, format: u32, depth: wgpu.Texture, dept
 
 /// GPU に出す範囲の始まりと数。影には `cast` から、画面には `seen` から。
 @derive(Copy)
-struct Span { model: u32, seen: u32, seen_count: u32, cast: u32, cast_count: u32 }
+struct Span { model: u32, seen: u32, seen_count: u32, cast: u32, cast_count: u32, batch: Option<u64> = .None }
 
 /// 3Dを描く側。`Renderer` と同じデバイスを使う。
 pub struct Scenery {
@@ -201,6 +201,7 @@ pub struct Scenery {
     looks: Vec<(u32, Look)>
     samples: u32
     models: Vec<Model>
+    priv batches: Vec<StaticBatch> = []
     frame: wgpu.Buffer
     joints: Stream
     things: Stream
@@ -260,6 +261,7 @@ pub fn Scenery.new(r: Renderer, shadow_size: u32, samples: u32) -> Scenery needs
 }
 
 pub fn Scenery.close(move s: Scenery) needs { wgpu.Setup } {
+    for batch in s.batches { batch.release() }
     for m in s.models {
         wgpu.Setup.release_buffer(m.vertices)
         wgpu.Setup.release_buffer(m.indices)
@@ -419,7 +421,14 @@ fn Scenery.upload(mut s: Scenery, queue: wgpu.Queue, limits: wgpu.Limits, stage:
     s.things.reserve(s.device, wgpu.BUFFER_VERTEX, total * 64, limits.max_buffer_size)?
     s.spans.clear()
     s.packed.clear()
+    // Merge indirect commands into the original model order. Drawing all
+    // batches first changes depth ties where two objects touch.
+    let next = 0u64
     for k in 0..stage.buckets.len() {
+        while next < s.batches.len() && s.batches[next].model.to_u64() == k {
+            s.spans.push(Span { model: k.to_u32(), seen: 0, cast: 0, seen_count: 0, cast_count: 0, batch: .Some(next) })
+            next += 1
+        }
         if stage.buckets[k].len() == 0 { continue }
         let start = s.packed.len()
         s.packed.append_copy(stage.buckets[k].seen)
@@ -446,6 +455,7 @@ fn Scenery.encode(mut s: Scenery, r: Renderer, encoder: wgpu.CommandEncoder, sta
     let look = s.look(to.format)?
     s.upload(r.queue, r.info.limits, stage)?
     s.stats = Stats {}
+    for b in s.batches { b.dispatch(r.queue,encoder,stage,s.models[b.model.to_u64()].index_count) }
     let none = std.ffi.CSize.from_u64(0)
     if stage.shade.is_some() {
         let pass = wgpu.Frame.begin_scene(encoder, .None, .None, s.shadow_view, 0.0, 0.0, 0.0)
@@ -492,12 +502,12 @@ fn Scenery.encode(mut s: Scenery, r: Renderer, encoder: wgpu.CommandEncoder, sta
 /// 形ごとに1回ずつ描く。`eye` なら画面、そうでなければ影の範囲。
 fn Scenery.solids(mut s: Scenery, pass: wgpu.RenderPass, r: Renderer, eye: bool, mesh: wgpu.RenderPipeline, skinned: wgpu.RenderPipeline) needs { wgpu.Frame } {
     if s.spans.is_empty() { return }
-    wgpu.Frame.set_vertex_buffer(pass, 1, s.things.buffer, 0, s.things.size)
+    let direct = false
     let bound: Option<bool> = .None
     let image: u32 = 0
     for span in s.spans {
         let count = if eye { span.seen_count } else { span.cast_count }
-        if count == 0 { continue }
+        if count == 0 && span.batch.is_none() { continue }
         let m = s.models[span.model.to_u64()]
         if bound != .Some(m.skinned) {
             wgpu.Frame.set_pipeline(pass, if m.skinned { skinned } else { mesh })
@@ -509,8 +519,16 @@ fn Scenery.solids(mut s: Scenery, pass: wgpu.RenderPass, r: Renderer, eye: bool,
         }
         wgpu.Frame.set_vertex_buffer(pass, 0, m.vertices, 0, m.vertex_bytes)
         wgpu.Frame.set_index_buffer(pass, m.indices, wgpu.INDEX_U32, 0, m.index_count.to_u64() * 4)
-        wgpu.Frame.draw_indexed(pass, m.index_count, count, 0, 0, if eye { span.seen } else { span.cast })
+        if span.batch is .Some(index) {
+            let b = s.batches[index]
+            wgpu.Frame.set_vertex_buffer(pass,1,b.compact,if eye { 0 } else { b.bytes },b.bytes)
+            wgpu.Frame.draw_indexed_indirect(pass,b.args,if eye { 0 } else { 20 })
+            direct = false
+        } else {
+            if !direct { wgpu.Frame.set_vertex_buffer(pass, 1, s.things.buffer, 0, s.things.size); direct = true }
+            wgpu.Frame.draw_indexed(pass, m.index_count, count, 0, 0, if eye { span.seen } else { span.cast })
+            s.stats.vertices += count.to_u64() * m.index_count.to_u64()
+        }
         s.stats.draws += 1
-        s.stats.vertices += count.to_u64() * m.index_count.to_u64()
     }
 }

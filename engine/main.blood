@@ -37,10 +37,13 @@ fn shot(mut g: Game) needs { wgpu.Setup, wgpu.Frame, std.sys.Stdio, std.tasks.Ta
 
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     let args = std.os.args()
+    if args.contains("--bench-scene") { return spatial_benchmark() }
     let path = if args.len() > 0 { args[0] } else { "engine/assets/tidegate.glb" }
     try {
         let bytes = std.sys.Fs.read(path)?
         let g = Game.new(gltf.read_glb(bytes[..])?)?
+        g.indirect = args.contains("--indirect")
+        g.lod = args.contains("--lod")
         provide { wgpu.Setup, wgpu.Frame, wgpu_glfw.Glfw, std.tasks.PoolTasks } {
             if args.contains("--check") {
                 verify(mut g, args.contains("--room"))?

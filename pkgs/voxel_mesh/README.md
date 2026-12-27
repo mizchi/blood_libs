@@ -17,3 +17,5 @@ Each axis has length 1 through 255. Address a cell at `x + size[0] * (y + size[1
 - `solids` greedily grows each remaining box along X, then Y, then Z. It ignores material changes and partitions the occupied cells into non-overlapping boxes, keeping air pockets open. The result is deterministic and may use more boxes than the minimum.
 
 See the [Wasm bridge](../../engine/voxel_api.blood) and [Tidegate Studio](../../engine#tidegate-studio). Run `blood test --frozen pkgs/voxel_mesh --engine native` for the non-cubic cases and exhaustive 2 × 2 × 2 coverage checks.
+
+For incremental updates, `build_region` and `solid_region` take the full grid, its dimensions, a starting cell and an extent. Both return global coordinates. Regions own faces by their occupied cell and inspect neighboring cells outside the region. Invalidate adjacent regions across shared faces when occupancy changes. A color change only affects the owning region. Boxes stay inside their region.

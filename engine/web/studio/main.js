@@ -25,7 +25,8 @@ async function start() {
   const view=viewport($('view'),n=>{ $('zoom').textContent=n+'%' })
   const response=await fetch('./game.wasm')
   if (!response.ok) throw Error('Cannot load game.wasm')
-  const {mesh,solids,edit:editMesh}=await mesher(await response.arrayBuffer())
+  const {mesh,solids,chunks,edit:editMesh}=await mesher(await response.arrayBuffer())
+  const updateMesh=chunks()
   const undo=[], redo=[]
   const tools=[...document.querySelectorAll('[data-tool]')]
   const hints={add:'Click to add',cut:'Click to erase',paint:'Click to paint',pick:'Click a color',orbit:'Drag to rotate'}
@@ -60,8 +61,8 @@ async function start() {
     b.onclick=()=>select(i+1)
     $('swatches').append(b)
   })
-  function refresh(changed=true) {
-    data=mesh(project.cells)
+  function refresh(changed=true,indices) {
+    data=updateMesh(project.cells,indices)
     scene.refresh(data)
     select(selected)
     $('undo').disabled=!undo.length
@@ -75,12 +76,12 @@ async function start() {
       catch { $('saved').textContent='Unsaved'; notice('Local storage unavailable. Use File → Save project.') }
     }
   }
-  function replace(newProject) {
+  function replace(newProject,indices) {
     undo.push(project)
     if(undo.length>80) undo.shift()
     redo.length=0
     project=newProject
-    refresh()
+    refresh(true,indices)
   }
   function history(from,to) {
     if (!from.length) return
@@ -113,7 +114,7 @@ async function start() {
       const i=index(...pos)
       if ((tool==='add')===(cells[i]===0)) cells[i]=value
     }
-    if (targets.some(p=>cells[index(...p)]!==project.cells[index(...p)])) replace({...project,cells})
+    if (targets.some(p=>cells[index(...p)]!==project.cells[index(...p)])) replace({...project,cells},targets.map(p=>index(...p)))
   }
   const area=$('view')
   area.oncontextmenu=e=>e.preventDefault()
@@ -189,7 +190,7 @@ async function start() {
         if(!scene.polygon) throw Error('Select a polygon object')
         nodes=[{...scene.polygon,parent:null,position:[0,0,0],rotation:[0,0,0],scale:[1,1,1]}]
       }
-      const output=glb(data,project.palette,level?solids(project.cells):undefined,nodes)
+      const output=glb(mesh(project.cells),project.palette,level?solids(project.cells):undefined,nodes)
       download(level?'level.glb':'model.glb',output,'model/gltf-binary')
     } catch(error){ notice(error.message) }
   }

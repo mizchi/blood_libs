@@ -40,3 +40,19 @@ pub fn solids(cells: [u8], size: [u64; 3], mut out: Vec<Solid>) -> bool {
     }
     true
 }
+
+/// Disjoint cover restricted to one chunk. Boxes stay in global coordinates.
+pub fn solid_region(cells: [u8], size: [u64; 3], at: [u64; 3], extent: [u64; 3], mut out: Vec<Solid>) -> bool {
+    out.clear()
+    if !inside(cells,size,at,extent) { return false }
+    let local: Vec<u8> = Vec.with_capacity(extent[0]*extent[1]*extent[2])
+    for z in at[2]..at[2]+extent[2] {
+        for y in at[1]..at[1]+extent[1] {
+            let i = at[0]+size[0]*(y+size[1]*z)
+            for x in 0..extent[0] { local.push(cells[i+x]) }
+        }
+    }
+    if !solids(local[..],extent,mut out) { return false }
+    for b in mut out { b.x += at[0].to_u8(); b.y += at[1].to_u8(); b.z += at[2].to_u8() }
+    true
+}

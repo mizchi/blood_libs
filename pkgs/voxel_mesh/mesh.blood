@@ -10,7 +10,7 @@ pub struct Quad {
 }
 
 // Consume maximal same-color runs, extending each run over matching rows.
-fn rectangles(mut mask: [u8], w: u64, h: u64, axis: u64, plane: u64, positive: bool, mut out: Vec<Quad>) {
+fn rectangles(mut mask: [u8], w: u64, h: u64, offset: [u64; 3], axis: u64, plane: u64, positive: bool, mut out: Vec<Quad>) {
     for y in 0..h {
         let x = 0u64
         while x < w {
@@ -31,7 +31,7 @@ fn rectangles(mut mask: [u8], w: u64, h: u64, axis: u64, plane: u64, positive: b
                 for col in 0..width { mask[i + row * w + col] = 0 }
             }
             out.push(Quad { axis: axis.to_u8(), positive: positive, plane: plane.to_u8(),
-                u: x.to_u8(), v: y.to_u8(), width: width.to_u8(), height: height.to_u8(), material: color })
+                u: (x+offset[(axis+1)%3]).to_u8(), v: (y+offset[(axis+2)%3]).to_u8(), width: width.to_u8(), height: height.to_u8(), material: color })
             x += width
         }
     }
@@ -45,21 +45,35 @@ fn valid(cells: [u8], size: [u64; 3]) -> bool {
 /// Mesh an X-fastest dense grid. Zero means air. Other cells are opaque.
 /// Reuse the output allocation. Reject missing cells and dimensions outside 1..255.
 pub fn build(cells: [u8], size: [u64; 3], mut out: Vec<Quad>) -> bool {
+    build_region(cells,size,[0,0,0],size,mut out)
+}
+
+fn inside(cells: [u8], size: [u64; 3], at: [u64; 3], extent: [u64; 3]) -> bool {
+    if !valid(cells,size) { return false }
+    for i in 0..3u64 {
+        if at[i] >= size[i] || extent[i] == 0 || extent[i] > size[i]-at[i] { return false }
+    }
+    true
+}
+
+/// Output global coordinates for faces owned by this region. Read neighbors
+/// in the full grid so no artificial faces appear at chunk boundaries.
+pub fn build_region(cells: [u8], size: [u64; 3], at: [u64; 3], extent: [u64; 3], mut out: Vec<Quad>) -> bool {
     out.clear()
-    if !valid(cells, size) { return false }
+    if !inside(cells,size,at,extent) { return false }
     let step = [1u64, size[0], size[0] * size[1]]
     for axis in 0..3u64 {
         let u = (axis + 1) % 3
         let v = (axis + 2) % 3
-        let w = size[u]
-        let h = size[v]
+        let w = extent[u]
+        let h = extent[v]
         let mask = Vec.filled(w * h, 0u8)
-        for slice in 0..size[axis] {
+        for slice in at[axis]..at[axis]+extent[axis] {
             for positive in [false, true] {
                 let edge = if positive { slice + 1 == size[axis] } else { slice == 0 }
                 let any = false
                 for y in 0..h {
-                    let base = slice * step[axis] + y * step[v]
+                    let base = slice * step[axis] + (y+at[v]) * step[v] + at[u] * step[u]
                     for x in 0..w {
                         let i = base + x * step[u]
                         if cells[i] == 0 { continue }
@@ -74,7 +88,7 @@ pub fn build(cells: [u8], size: [u64; 3], mut out: Vec<Quad>) -> bool {
                 // rectangles clears all consumed cells, even for an irregular mask.
                 if any {
                     let plane = if positive { slice + 1 } else { slice }
-                    rectangles(mut mask[..], w, h, axis, plane, positive, mut out)
+                    rectangles(mut mask[..], w, h, at, axis, plane, positive, mut out)
                 }
             }
         }

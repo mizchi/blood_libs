@@ -114,6 +114,7 @@ pub const FORMAT_RGBA16_FLOAT: u32 = 0x28
 pub const POST_NEAREST: u32 = 2
 pub const BUFFER_UNIFORM: u64 = 0x40
 pub const BUFFER_STORAGE: u64 = 0x80
+pub const BUFFER_INDIRECT: u64 = 0x100
 pub const INDEX_U32: u32 = 2
 pub const FILTER_NEAREST: u32 = 1
 pub const FILTER_LINEAR: u32 = 2
@@ -201,6 +202,7 @@ pub extern service Frame {
     fn set_index_buffer(pass: RenderPass, buffer: Buffer, format: u32, offset: u64, size: u64) = "wgpuRenderPassEncoderSetIndexBuffer"
     fn set_scissor(pass: RenderPass, x: u32, y: u32, width: u32, height: u32) = "wgpuRenderPassEncoderSetScissorRect"
     fn draw(pass: RenderPass, vertices: u32, instances: u32, first: u32, first_instance: u32) = "wgpuRenderPassEncoderDraw"
+    fn draw_indexed_indirect(pass: RenderPass, buffer: Buffer, offset: u64) = "wgpuRenderPassEncoderDrawIndexedIndirect"
     fn draw_indexed(pass: RenderPass, indices: u32, instances: u32, first: u32, base: i32, first_instance: u32) = "wgpuRenderPassEncoderDrawIndexed"
     fn end_pass(pass: RenderPass) = "wgpuRenderPassEncoderEnd"
     fn release_pass(pass: RenderPass) = "wgpuRenderPassEncoderRelease"

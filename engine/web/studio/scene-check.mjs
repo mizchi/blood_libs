@@ -79,3 +79,21 @@ assert.ok(Math.abs(placed.x-pos[0])<1e-6 && Math.abs(placed.z-pos[2])<1e-6)
 assert.ok(Math.abs(placed.x)<1e-6 && Math.abs(placed.z+2)<1e-6)
 assert.deepEqual(worlds([...nodes,...copy]).get(copy[2].id).slice(12,15),[3.5,1,0])
 console.log('Studio hierarchy, prefabs, polygon operations, migration, zero/one pickups and enemy reset passed')
+
+// A failed hierarchy change must leave the previous cache intact.
+const {worldCache}=await import('./scene.js')
+const update=worldCache(), editNodes=structuredClone(nodes).reverse()
+const first=update(editNodes)
+const byId=id=>editNodes.find(n=>n.id===id)
+byId(1).position[1]+=3
+const second=update(editNodes)
+assert.deepEqual(second,worlds(editNodes))
+for(const n of editNodes) assert.equal(first.get(n.id)!==second.get(n.id),[1,3,8].includes(n.id))
+byId(8).parent=3
+const third=update(editNodes)
+assert.deepEqual(third,worlds(editNodes))
+for(const n of editNodes) assert.equal(second.get(n.id)!==third.get(n.id),n.id===8)
+byId(1).parent=8
+assert.throws(()=>update(editNodes),/circular/)
+byId(1).parent=null
+assert.equal(update(editNodes).get(8),third.get(8))
