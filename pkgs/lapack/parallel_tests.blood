@@ -22,3 +22,80 @@ test "parallel recursive LU preserves pivots, updates and padding with native an
         }
     }
 }
+
+test "look-ahead preserves the pivot order for square, tall, wide and strided matrices" {
+    provide { std.tasks.PoolTasks } {
+        let w = blas.Workspace.new()
+        for s in [blas.Layout { rows: 83, cols: 95, rs: 1, cs: 85, offset: 1 },
+                  blas.Layout { rows: 109, cols: 93, rs: 96, cs: 1, offset: 2 },
+                  blas.Layout { rows: 72, cols: 72, rs: 147, cs: 2, offset: 3 }] {
+            let a = sample(s)
+            let f = a.clone()
+            let reference = getrf_with(mut f.view_of_mut(), s, .Blocked(17), mut w)?
+            for workers in [1u64, 2, 4, 0] {
+                let g = a.clone()
+                let lu = getrf_lookahead(mut g.view_of_mut(), s, mut w, 17, workers)?
+                assert lu.pivots == reference.pivots
+                assert lu.singular == reference.singular
+                assert factor_error(s.bind(a[..]), s.bind(g[..]), lu)? < 30.0
+                assert g[0] == a[0] && g[g.len()-1] == a[a.len()-1]
+            }
+        }
+    }
+}
+
+test "look-ahead translates a zero pivot in a prefetched panel" {
+    provide { std.tasks.PoolTasks } {
+        let w = blas.Workspace.new()
+        let s = blas.Layout.col_major(67, 67)
+        let a = sample(s)
+        for i in 0..67 { a[s.index(i, 19)] = 0.0 }
+        let f = a.clone()
+        assert (try getrf_lookahead(mut f.view_of_mut(), s, mut w, 0, 3)) is .Err(.Shape)
+        assert f == a
+        let lu = getrf_lookahead(mut f.view_of_mut(), s, mut w, 13, 3)?
+        assert lu.singular == .Some(19)
+        assert factor_error(s.bind(a[..]), s.bind(f[..]), lu)? < 30.0
+    }
+}
+
+test "parallel mixed LU and refinement check every strided RHS and preserve inputs" {
+    provide { std.tasks.PoolTasks } {
+        let n = 131u64
+        let s = blas.Layout { rows: n, cols: n, rs: 1, cs: n + 2, offset: 1 }
+        let a = sample(s)
+        for i in 0..n { a[s.index(i, n - 1 - i)] += 128.0 }
+        let original = a.clone()
+        for cols in [1u64, 5] {
+            let rhs = blas.Layout { rows: n, cols: cols, rs: cols + 2, cs: 1, offset: 2 }
+            let b = sample(rhs)
+            for workers in [1u64, 2, 0] {
+                let x = solve_parallel(s.bind(a[..]), rhs.bind(b[..]), .Mixed(6), workers)?
+                assert x.path == .Mixed && x.iterations > 0 && x.residual <= 1.0
+                assert solve_error(s.bind(a[..]), x.view(), rhs.bind(b[..]))? <= 1.0
+            }
+            let fallback = solve_parallel(s.bind(a[..]), rhs.bind(b[..]), .Mixed(0), 3)?
+            let direct = solve_parallel(s.bind(a[..]), rhs.bind(b[..]), .Double, 3)?
+            assert fallback.path == .Fallback && fallback.values == direct.values
+            assert original == a && sample(rhs) == b
+        }
+    }
+}
+
+test "parallel refinement retries FP64 after range or pivot loss and propagates singularity" {
+    provide { std.tasks.PoolTasks } {
+        let s = blas.Layout.row_major(70, 70)
+        let r = blas.Layout.col_major(70, 2)
+        let a = Vec.filled(70 * 70, 0.0f64)
+        for i in 0..70 { a[s.index(i, i)] = 1.0 }
+        let b = Vec.filled(140, 1.0f64)
+        for v in [1e100f64, 1e-100] {
+            a[s.index(40, 40)] = v
+            let x = solve_parallel(s.bind(a[..]), r.bind(b[..]), .Mixed(6), 4)?
+            assert x.path == .Fallback && x.residual < 16.0
+        }
+        a[s.index(40, 40)] = 0.0
+        let rejected = try { let _ = solve_parallel(s.bind(a[..]), r.bind(b[..]), .Mixed(6), 4)?; false } catch { blas.Error.Singular(40) => true, _ => false }
+        assert rejected
+    }
+}

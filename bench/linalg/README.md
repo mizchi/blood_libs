@@ -9,6 +9,7 @@ just linalg-bench --threads 4 256 512 1024
 just linalg-bench --threads 4 --tune 256 512 1024
 just linalg-bench --threads 4 --avx512 --tune 256 512 1024
 just linalg-bench --threads 4 --pad-lu 512 513 1024
+just linalg-bench --threads 4 --pad-lu --lookahead 64 --mixed 512 1024
 just linalg-bench --threads 4 --ozaki 16 128 256 512
 just linalg-bench --threads 4 --ozaki exact 64 128 256
 BLAS_LIB=libopenblas.so.0 LAPACK_LIB=libopenblas.so.0 just linalg-bench 63 128 257 511 512 513 1024 --rounds 9
@@ -21,6 +22,14 @@ The defaults are `libblas.so.3` and `liblapack.so.3`. Set both paths explicitly 
 `--avx512` requests the optional FP64 backend for DGEMM and recursive LU trailing updates. Unsupported hosts use portable SIMD. The `gemm` column shows `avx512` for a packed AVX-512 product and `fb-avx512` when an Ozaki-II request falls back to that backend. Small direct products stay in Blood.
 
 `--tune` measures FP64 configurations before the first warm-up. The driver prints the winning MC, KC, NC and minimum work per band and reuses them for all sizes in the invocation. If KC changes, FP64 results can differ in their low bits. For comparisons across machines record the configuration, requested worker count and CPU affinity. Without this option the library uses deterministic defaults.
+
+## Solver comparisons
+
+`--lookahead WIDTH` selects a blocked factorization with one-panel look-ahead for the Blood GESV column. Omit it for recursive LU. Compare the same thread count, storage layout and sizes.
+
+`--mixed` adds an independent `solve_parallel(.Mixed(6))` timing on the same A and three right-hand sides. It includes input copies, residual checks and any FP64 retry. It uses the solver's own workspace and kernels. The last columns give milliseconds, the worst scaled residual, the final path and the number of corrections. The driver checks every solution entry against `dgesv_` and checks that an accepted mixed result has residual at most one.
+
+The separate [wgpu SGEMM benchmark](../../pkgs/blas_wgpu#verification) compares FP32 results and end-to-end timings with serial Blood SGEMM.
 
 ## Procedure
 

@@ -16,7 +16,7 @@ fn emit(x: [f64]) needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out(bytes[..])?
 }
 
-pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow, blas.Error } {
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow, blas.Error, lapack.Error } {
     let args = std.os.args()
     let n = std.num.parse_u64(args[0])?
     let rounds = std.num.parse_u64(args[1])?
@@ -28,15 +28,17 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.
     }
     let pad = args.len() > 4 && args[4] == "pad"
     let avx = args.len() > 5 && args[5] == "avx512"
-    let tune = args.len() > 6 && args[6] == "tune"
+    let width = if args.len() > 6 { std.num.parse_u64(args[6])? } else { 0u64 }
+    let mixed = args.len() > 7 && args[7] == "mixed"
+    let tune = args.len() > 8 && args[8] == "tune"
     let work = blas.Workspace.new()
     work.kernel = kernel
-    if args.len() == 10 {
+    if args.len() == 12 {
         work.tuning = blas.Tuning {
-            mc: std.num.parse_u64(args[6])?
-            kc: std.num.parse_u64(args[7])?
-            nc: std.num.parse_u64(args[8])?
-            min_work: std.num.parse_u64(args[9])?
+            mc: std.num.parse_u64(args[8])?
+            kc: std.num.parse_u64(args[9])?
+            nc: std.num.parse_u64(args[10])?
+            min_work: std.num.parse_u64(args[11])?
         }
     }
     let wide = false
@@ -44,19 +46,19 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.
         provide { std.tasks.PoolTasks, blas_avx512.Native, blas_avx512.Avx512 } {
             wide = blas_avx512.available()
             if tune { let _ = work.autotune_using(workers)? }
-            compare(n, rounds, workers, mut work, pad)?
+            compare(n, rounds, workers, mut work, pad, width, mixed)?
         }
     } else {
         provide { std.tasks.PoolTasks, blas.Portable } {
             if tune { let _ = work.autotune_using(workers)? }
-            compare(n, rounds, workers, mut work, pad)?
+            compare(n, rounds, workers, mut work, pad, width, mixed)?
         }
     }
     let t = work.tuning
     emit([t.mc.to_f64(), t.kc.to_f64(), t.nc.to_f64(), t.min_work.to_f64(), if wide { 1.0 } else { 0.0 }])?
 }
 
-fn compare(n: u64, rounds: u64, workers: u64, mut work: blas.Workspace, pad: bool) needs { std.tasks.Tasks, blas.TileKernel, std.sys.Stdio } fails { std.sys.IoError, blas.Error } {
+fn compare(n: u64, rounds: u64, workers: u64, mut work: blas.Workspace, pad: bool, width: u64, mixed: bool) needs { std.tasks.Tasks, blas.TileKernel, std.sys.Stdio } fails { std.sys.IoError, blas.Error, lapack.Error } {
     let seed = 427u64
     let s = blas.Layout.col_major(n, n)
     let rhs = blas.Layout.col_major(n, 3)
@@ -88,7 +90,13 @@ fn compare(n: u64, rounds: u64, workers: u64, mut work: blas.Workspace, pad: boo
         let f = if factors.cs == n { a.clone() } else { padded.clone() }
         x = y.clone()
         let begin = std.perf.now_ns()
-        let lu = lapack.gesv_using(mut f.view_of_mut(), factors, mut x.view_of_mut(), rhs, mut work, workers)?
+        let lu = if width == 0 {
+            lapack.gesv_using(mut f.view_of_mut(), factors, mut x.view_of_mut(), rhs, mut work, workers)?
+        } else {
+            let result = lapack.getrf_lookahead_using(mut f.view_of_mut(), factors, mut work, width, workers)?
+            lapack.getrs(factors.bind(f[..]), result, mut x.view_of_mut(), rhs)?
+            move result
+        }
         let dt = std.perf.now_ns() - begin
         if r > 0 { solve.push(dt) }
         if r == rounds { check = lapack.factor_error(s.bind(a[..]), factors.bind(f[..]), lu)? }
@@ -103,4 +111,23 @@ fn compare(n: u64, rounds: u64, workers: u64, mut work: blas.Workspace, pad: boo
     emit(y[..])?
     emit(c[..])?
     emit(x[..])?
+    if mixed {
+        let times: Vec<u64> = []
+        for r in 0..rounds + 1 {
+            let start = std.perf.now_ns()
+            let result = lapack.solve_parallel(s.bind(a[..]), rhs.bind(y[..]), .Mixed(6), workers)?
+            let elapsed = std.perf.now_ns() - start
+            if r > 0 { times.push(elapsed) }
+            if r == rounds {
+                times.sort()
+                let path = if result.path == .Mixed { 1.0f64 } else { 0.0f64 }
+                emit([times[rounds / 2].to_f64(), result.residual, path, result.iterations.to_f64()])?
+                // Match dgesv's column-major solution for the elementwise check.
+                for j in 0..rhs.cols {
+                    for i in 0..n { x[rhs.index(i, j)] = result.view().at(i, j) }
+                }
+                emit(x[..])?
+            }
+        }
+    }
 }

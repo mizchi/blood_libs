@@ -1,0 +1,10 @@
+Package {
+    name: "compute_bench"
+    caps: [.Stdio]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "wgpu", allow_ffi: true }
+        Dep { name: "blas_wgpu", allow_ffi: true }
+        Dep { name: "blas" }
+    ]
+}

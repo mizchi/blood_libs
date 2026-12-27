@@ -32,3 +32,7 @@ fn probe() -> Option<wgpu.AdapterInfo> needs { wgpu.Setup } {
 Choose `.Auto`, `.Vulkan` or `.GL` when creating the instance. The power preference is `.High` by default and also accepts `.Default` and `.Low`. Set `force_fallback: true` to require a fallback adapter. Pass `.Some(surface)` to request an adapter compatible with a window. The returned name, backend, kind, vendor and device IDs and resource limits remain usable after releasing the adapter.
 
 `Setup` owns the creation and release functions. `Frame` records and submits GPU work. Copying a raw handle does not increment its reference count. Release each acquired reference once. For automatic setup and a single close operation, see [wgpu_render](../wgpu_render). The [raw tests](../../tests/wgpu/wgpu/sys_tests.blood) check descriptor layouts and draw a triangle.
+
+## Compute
+
+`Setup.compute_pipeline` uses a WGSL `main` entry point and infers the pipeline layout. `Setup.compute_group` binds up to 16 whole buffers to consecutive bindings in group 0. Record one compute pass with `Frame.dispatch` and copy the result to a staging buffer with `Frame.copy_buffer`. After submission, `Setup.read_f32` waits, maps and copies into a mutable float slice. Release the bind group, compute pipeline and buffers when done. See [blas_wgpu](../blas_wgpu) for a complete tiled SGEMM.

@@ -1,0 +1,47 @@
+namespace blas_wgpu
+
+test "SGEMM covers partial tiles, transposed views, padding and reused buffers" {
+    provide { wgpu.Setup, wgpu.Frame } {
+        let g = Compute.open(wgpu.AdapterOptions {})?
+        defer g.close()
+        for m in [37u64, 257, 16, 1] {
+            let (k, n) = (19u64, 29u64)
+            let l = blas.Layout.col_major(m, k)
+            let r = blas.Layout { rows: k, cols: n, rs: n, cs: 1, offset: 3 }
+            let out = blas.Layout { rows: m, cols: n, rs: 1, cs: m + 3, offset: 2 }
+            let a = Vec.filled(m * k, 0.0f32)
+            let b = Vec.filled(k * n + 3, 0.0f32)
+            for i in 0..a.len() { a[i] = (i % 13).to_f32() - 6.0 }
+            for i in 0..b.len() { b[i] = (i % 7).to_f32() - 3.0 }
+            let c = Vec.filled(n * (m + 3) + 2, -31.0f32)
+            for beta in [0.0f32, -2.0] {
+                if beta == 0.0 {
+                    for i in 0..m {
+                        for j in 0..n { c[out.index(i, j)] = std.f32.NAN }
+                    }
+                }
+                let ref = c.clone()
+                blas.sgemm(0.5, l.bind(a[..]), r.bind(b[..]), beta, mut ref.view_of_mut(), out)?
+                g.sgemm(0.5, l.bind(a[..]), r.bind(b[..]), beta, mut c.view_of_mut(), out)?
+                assert c == ref
+            }
+        }
+    }
+}
+
+test "SGEMM validates views before writing and skips unused operands" {
+    provide { wgpu.Setup, wgpu.Frame } {
+        let g = Compute.open(wgpu.AdapterOptions {})?
+        defer g.close()
+        let s = blas.Layout.row_major(2, 2)
+        let a = Vec.filled(4, std.f32.NAN)
+        let c = Vec.filled(4, 3.0f32)
+        let invalid = try {
+            g.sgemm(1.0, s.bind(a[..]), s.bind(a[..]), 0.0, mut c.view_of_mut(), blas.Layout { rs: 1, ..s })?
+            false
+        } catch { blas.Error.Overlap => true, _ => false }
+        assert invalid && c == Vec.filled(4, 3.0f32)
+        g.sgemm(0.0, s.bind(a[..]), s.bind(a[..]), 2.0, mut c.view_of_mut(), s)?
+        assert c == Vec.filled(4, 6.0f32)
+    }
+}

@@ -76,6 +76,12 @@ struct SingleLu { data: Vec<f32>, pivots: Vec<u64> }
 // A failed narrowing or zero pivot in single precision is not evidence that
 // the original matrix was singular. Retry in f64 using the untouched inputs.
 fn factor32(a: blas.Matrix<f64>) -> Option<SingleLu> fails { Error } {
+    let .Some(lu) = narrow_lu(a)? else { return .None }
+    if !factor_panel32(mut lu.data, mut lu.pivots, a.layout.rows, 0, a.layout.rows) { return .None }
+    .Some(move lu)
+}
+
+fn narrow_lu(a: blas.Matrix<f64>) -> Option<SingleLu> fails { Error } {
     let n = a.layout.rows
     let f: Vec<f32> = Vec.with_capacity(n * n)
     for i in 0..n {
@@ -87,37 +93,76 @@ fn factor32(a: blas.Matrix<f64>) -> Option<SingleLu> fails { Error } {
         }
     }
     let pivots: Vec<u64> = Vec.with_capacity(n)
-    for k in 0..n {
+    .Some(SingleLu { data: move f, pivots: move pivots })
+}
+
+// Pivot across all rows, swap complete rows, and eliminate only in this panel.
+fn factor_panel32(mut f: Vec<f32>, mut pivots: Vec<u64>, n: u64, start: u64, end: u64) -> bool {
+    for k in start..end {
         let p = k
         for i in k + 1..n { if f[i * n + k].abs() > f[p * n + k].abs() { p = i } }
         let d = f[p * n + k]
-        if d == 0.0 || !d.is_finite() { return .None }
+        if d == 0.0 || !d.is_finite() { return false }
         pivots.push(p)
         if k != p { for j in 0..n { f.swap(p * n + j, k * n + j) } }
         for i in k + 1..n {
             let m = f[i * n + k] / d
             f[i * n + k] = m
-            let j = k + 1
-            while n - j >= 8 {
-                let x = std.simd.f32x8.load_slice(f[..], i * n + j)
-                let y = std.simd.f32x8.load_slice(f[..], k * n + j)
-                let z = x - std.simd.f32x8.splat(m) * y
-                let out = f.view_of_mut()
-                z.store_slice(mut out, i * n + j)
-                j += 8
-            }
-            while j < n { f[i * n + j] -= m * f[k * n + j]; j += 1 }
+            subtract32(mut f.view_of_mut(), n, i, k, k + 1, end, m)
         }
     }
-    .Some(SingleLu { data: move f, pivots: move pivots })
+    true
+}
+
+@inline @overflow(wrap)
+fn subtract32(mut f: [f32], n: u64, i: u64, k: u64, start: u64, end: u64, m: f32) {
+    let j = start
+    while end - j >= 8 {
+        let x = std.simd.f32x8.load_slice(f, i * n + j)
+        let y = std.simd.f32x8.load_slice(f, k * n + j)
+        let z = x - std.simd.f32x8.splat(m) * y
+        z.store_slice(mut f, i * n + j)
+        j += 8
+    }
+    while j < end { f[i * n + j] -= m * f[k * n + j]; j += 1 }
 }
 
 fn SingleLu.correction(lu: SingleLu, r: [f64], mut x: [f32], cols: u64) -> bool {
-    let n = lu.pivots.len()
     for i in 0..r.len() {
         if r[i].abs() > 3.4028234663852886e38 { return false }
         x[i] = r[i].to_f32()
     }
+    lu.solve32(mut x, cols)
+}
+
+// With one RHS per worker keep the running substitution in a register.
+@overflow(wrap)
+fn SingleLu.solve_column32(lu: SingleLu, mut x: [f32]) -> bool {
+    let n = lu.pivots.len()
+    for i in 0..n {
+        let p = lu.pivots[i]
+        let v = x[p]
+        x[p] = x[i]
+        x[i] = v
+    }
+    for i in 0..n {
+        let v = x[i]
+        for k in 0..i { v -= lu.data[i * n + k] * x[k] }
+        x[i] = v
+    }
+    for t in 0..n {
+        let i = n - 1 - t
+        let v = x[i]
+        for k in i + 1..n { v -= lu.data[i * n + k] * x[k] }
+        x[i] = v / lu.data[i * n + i]
+        if !x[i].is_finite() { return false }
+    }
+    true
+}
+
+fn SingleLu.solve32(lu: SingleLu, mut x: [f32], cols: u64) -> bool {
+    if cols == 1 { return lu.solve_column32(mut x) }
+    let n = lu.pivots.len()
     for i in 0..n {
         for j in 0..cols {
             let q = lu.pivots[i] * cols + j

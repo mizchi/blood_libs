@@ -1,0 +1,95 @@
+namespace lapack
+
+/// One-panel look-ahead for rectangular LU. A zero worker limit uses the pool.
+/// The next panel is independent once its own Schur update is complete.
+pub fn getrf_lookahead(mut a: [f64], s: blas.Layout, mut work: blas.Workspace, width: u64, workers: u64) -> Lu
+    needs { std.tasks.Tasks } fails { blas.Error } {
+    provide { blas.Portable } { getrf_lookahead_using(mut a, s, mut work, width, workers)? }
+}
+
+fn worker_count(workers: u64) -> u64 needs { std.tasks.Tasks } {
+    let pool = std.tasks.Tasks.width()
+    if workers == 0 { pool } else { std.num.min(workers, pool) }
+}
+
+pub fn getrf_lookahead_using(mut a: [f64], s: blas.Layout, mut work: blas.Workspace, width: u64, workers: u64) -> Lu
+    needs { std.tasks.Tasks, blas.TileKernel } fails { blas.Error } {
+    work.kernel.check()?
+    s.check(a.len())?
+    if width == 0 { fail blas.Error.Shape }
+    let steps = std.num.min(s.rows, s.cols)
+    let count = worker_count(workers)
+    let lu = Lu { pivots: Vec.with_capacity(steps) }
+    let start = 0u64
+    let mid = std.num.min(width, steps)
+    panel(mut a, s, mut lu, start, mid)
+    while mid < s.cols && start < steps {
+        solve_panel(mut a, s, mut work, start, mid, mid, s.cols)?
+        if mid == steps { break }
+        let next = mid + std.num.min(steps - mid, width)
+        let k = mid - start
+        let tile = s.sub(start, start, s.rows - start, s.cols - start)?
+        if count == 1 || next == s.cols || next == steps {
+            work.update_trailing_using(mut a, tile, k, k, k, count)?
+            panel(mut a, s, mut lu, mid, next)
+        } else {
+            let near = blas.Layout { cols: next - start, ..tile }
+            work.update_trailing_using(mut a, near, k, k, k, count)?
+            let local = lu_layout(s.rows - mid, next - mid)
+            let copy = copy_panel(s.bind(a), mid, local)
+            let inbox = std.sync.Mutex.new(move copy)
+            let (status, ready) = scope {
+                let job = fork {
+                    let data = inbox.with { mut v => std.mem.take(mut v) }
+                    factor_next(move data, local)
+                }
+                // Delay the next panel's swaps until the old multipliers have
+                // served all columns of this update. Reserve one pool slot.
+                let update = try work.update_trailing_using(mut a, tile, k, k, next - start, count - 1)
+                let ready = std.tasks.Task.join_ok(move job)
+                (update, move ready)
+            }
+            let _ = std.sync.Mutex.into_inner(move inbox)
+            if status is .Err(e) { fail e }
+            commit_panel(mut a, s, mut lu, mid, local, ready)
+        }
+        start = mid
+        mid = next
+    }
+    lu
+}
+
+struct NextPanel { data: Vec<f64>, lu: Lu }
+
+fn copy_panel(a: blas.Matrix<f64>, start: u64, local: blas.Layout) -> Vec<f64> {
+    let v: Vec<f64> = Vec.with_capacity(local.cs * local.cols)
+    for j in 0..local.cols {
+        for i in 0..local.rows { v.push(a.at(start + i, start + j)) }
+        for _ in local.rows..local.cs { v.push(0.0) }
+    }
+    v
+}
+
+fn factor_next(move v: Vec<f64>, local: blas.Layout) -> NextPanel {
+    let lu = Lu { pivots: Vec.with_capacity(local.cols) }
+    panel(mut v.view_of_mut(), local, mut lu, 0, local.cols)
+    NextPanel { data: move v, lu: move lu }
+}
+
+fn commit_panel(mut a: [f64], s: blas.Layout, mut lu: Lu, start: u64, local: blas.Layout, next: NextPanel) {
+    for p in next.lu.pivots { lu.pivots.push(start + p) }
+    if lu.singular is .None && next.lu.singular is .Some(i) { lu.singular = .Some(start + i) }
+    for j in 0..local.cols {
+        for i in 0..local.rows { a[s.index(start + i, start + j)] = next.data[local.index(i, j)] }
+    }
+    let end = start + local.cols
+    if s.rs == 1 {
+        apply_pivots(mut a, s, lu.pivots[..], start, 0, start)
+        apply_pivots(mut a, s, lu.pivots[..], start, end, s.cols)
+    } else {
+        for i in start..end {
+            swap_range(mut a, s, i, lu.pivots[i], 0, start)
+            swap_range(mut a, s, i, lu.pivots[i], end, s.cols)
+        }
+    }
+}

@@ -50,6 +50,12 @@ linalg-test:
 linalg-bench *args:
     python3 bench/linalg/compare.py "$@"
 
+linalg-gpu-test:
+    bash tests/wgpu/run.sh compute
+
+linalg-gpu-bench:
+    bash tests/wgpu/run.sh compute-bench
+
 wgpu-setup:
     bash tools/setup-wgpu.sh
 

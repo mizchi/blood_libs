@@ -47,6 +47,14 @@ A [calibrated workspace](../blas#host-tuning) also controls blocking and paralle
 
 Setting `work.kernel = .Ozaki(16)` or `.OzakiExact` applies the [Ozaki-II policy](../blas#ozaki-ii-for-dgemm) to GEMM updates, including those in `getrf_with`. Each update makes its own conversion decision. `work.last` describes only the latest update. Check the residuals when using fixed counts because truncation can change pivots or the solution.
 
+### One-panel look-ahead
+
+`lapack.getrf_lookahead(mut a, s, mut work, width, workers)?` uses a positive panel width. After updating the next panel it factors a private copy while the remaining workers update the columns farther right. It applies the new pivots to those columns after the update completes. The returned LU works with `getrs` as usual. Use `getrf_lookahead_using` to provide a custom tile kernel. One worker executes blocked LU serially. The extra panel copy and task overhead can outweigh the overlap, particularly for small widths. Compare against recursive LU on the target host.
+
+### Parallel refinement
+
+`lapack.solve_parallel(a, b, .Mixed(6), workers)?` has the same acceptance and retry rules as `solve`. It uses 32-column FP32 panels with parallel SGEMM updates, divides independent correction solves by right-hand side, and computes FP64 residuals in row bands. The norm of A is reused across iterations. Both `.Double` and a mixed-precision retry use recursive parallel FP64 LU. A single worker, fewer than 64 rows or zero right-hand sides select the serial solver.
+
 ## Factorizations
 
 | API | Behavior |

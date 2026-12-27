@@ -1,0 +1,10 @@
+Package {
+    name: "blas_wgpu"
+    version: "0.1.0"
+    caps: []
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "wgpu", allow_ffi: true }
+        Dep { name: "blas" }
+    ]
+}

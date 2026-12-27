@@ -17,6 +17,7 @@ namespace wgpu;
 @derive(Copy, Eq) @repr(transparent) pub struct BindGroupLayout { priv raw: u64 }
 @derive(Copy, Eq) @repr(transparent) pub struct PipelineLayout { priv raw: u64 }
 @derive(Copy, Eq) @repr(transparent) pub struct BindGroup { priv raw: u64 }
+@derive(Copy, Eq) @repr(transparent) pub struct ComputePipeline { priv raw: u64 }
 @derive(Copy, Eq) @repr(transparent) pub struct RenderPipeline { priv raw: u64 }
 @derive(Copy, Eq) @repr(transparent) pub struct CommandEncoder { priv raw: u64 }
 @derive(Copy, Eq) @repr(transparent) pub struct CommandBuffer { priv raw: u64 }
@@ -151,6 +152,10 @@ pub extern service Setup {
     fn scene_group(device: Device, layout: BindGroupLayout, frame: Buffer, joints: Buffer, shadow: Option<TextureView>, sampler: Option<Sampler>) -> BindGroup = "kw_scene_group"
     fn scene_pipeline_layout(device: Device, scene: BindGroupLayout, image: Option<BindGroupLayout>) -> PipelineLayout = "kw_scene_pipeline_layout"
     fn scene_pipeline(device: Device, layout: PipelineLayout, shader: ShaderModule, kind: u32, vs: std.ffi.CStr, fs: Option<std.ffi.CStr>, format: u32, samples: u32, blend: Option<BlendState>) -> Option<RenderPipeline> = "kw_scene_pipeline"
+    fn compute_pipeline(device: Device, shader: ShaderModule) -> Option<ComputePipeline> = "kw_compute_pipeline"
+    fn compute_group(device: Device, pipeline: ComputePipeline, buffers: [Buffer]) -> Option<BindGroup> = "kw_compute_group"
+    fn release_compute_pipeline(h: ComputePipeline) = "wgpuComputePipelineRelease"
+    fn read_f32(device: Device, buffer: Buffer, mut out: [f32]) -> u32 = "kw_read_f32"
     fn read_buffer(device: Device, buffer: Buffer, mut out: [u8]) -> u32 = "kw_read_buffer"
     fn release_instance(h: Instance) = "wgpuInstanceRelease"
     fn release_adapter(h: Adapter) = "wgpuAdapterRelease"
@@ -169,7 +174,7 @@ pub extern service Setup {
     fn release_pipeline(h: RenderPipeline) = "wgpuRenderPipelineRelease"
 }
 
-/// 毎フレーム呼ぶもの。`begin_pass` のほかは webgpu.h の関数を直接呼ぶ。
+/// 毎フレーム呼ぶもの。`begin_pass` と `dispatch` のほかは webgpu.h の関数を直接呼ぶ。
 pub extern service Frame {
     fn write_f32(queue: Queue, buffer: Buffer, offset: u64, @ptr data: [f32], bytes: std.ffi.CSize) = "wgpuQueueWriteBuffer"
     fn write_u32(queue: Queue, buffer: Buffer, offset: u64, @ptr data: [u32], bytes: std.ffi.CSize) = "wgpuQueueWriteBuffer"
@@ -179,6 +184,8 @@ pub extern service Frame {
     fn write_texture(queue: Queue, to: TexelCopyTexture, @ptr data: [u8], bytes: std.ffi.CSize, layout: TexelCopyLayout, size: Extent3D) = "wgpuQueueWriteTexture"
     fn write_pixels(queue: Queue, to: TexelCopyTexture, @ptr data: [u32], bytes: std.ffi.CSize, layout: TexelCopyLayout, size: Extent3D) = "wgpuQueueWriteTexture"
     fn encoder(device: Device, desc: Option<std.ffi.Ptr<u8>>) -> CommandEncoder = "wgpuDeviceCreateCommandEncoder"
+    fn dispatch(encoder: CommandEncoder, pipeline: ComputePipeline, group: BindGroup, x: u32, y: u32, z: u32) = "kw_dispatch"
+    fn copy_buffer(encoder: CommandEncoder, src: Buffer, src_offset: u64, dst: Buffer, dst_offset: u64, bytes: u64) = "wgpuCommandEncoderCopyBufferToBuffer"
     fn begin_pass(encoder: CommandEncoder, view: TextureView, clear: u32, r: f32, g: f32, b: f32, a: f32) -> RenderPass = "kw_begin_pass"
     fn begin_scene(encoder: CommandEncoder, color: Option<TextureView>, resolve: Option<TextureView>, depth: TextureView, r: f32, g: f32, b: f32) -> RenderPass = "kw_begin_scene"
     fn begin_scene_with_depth(encoder: CommandEncoder, color: Option<TextureView>, resolve: Option<TextureView>, depth: TextureView, r: f32, g: f32, b: f32, keep_depth: u32) -> RenderPass = "kw_begin_scene_with_depth"

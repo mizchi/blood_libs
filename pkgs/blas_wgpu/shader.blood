@@ -1,0 +1,41 @@
+namespace blas_wgpu
+
+// All 256 invocations participate in both barriers, including partial tiles.
+const SHADER: str = """
+struct Params {
+    shape: vec4u,
+    factors: vec4f,
+}
+@group(0) @binding(0) var<storage, read> a: array<f32>;
+@group(0) @binding(1) var<storage, read> b: array<f32>;
+@group(0) @binding(2) var<storage, read_write> c: array<f32>;
+@group(0) @binding(3) var<uniform> params: Params;
+var<workgroup> lhs: array<f32, 256>;
+var<workgroup> rhs: array<f32, 256>;
+
+@compute @workgroup_size(16, 16)
+fn main(@builtin(local_invocation_id) l: vec3u, @builtin(global_invocation_id) g: vec3u) {
+    let m = params.shape.x;
+    let n = params.shape.y;
+    let k = params.shape.z;
+    let i = l.y * 16u + l.x;
+    var sum = 0.0;
+    for (var base = 0u; base < k; base += 16u) {
+        lhs[i] = 0.0;
+        rhs[i] = 0.0;
+        if (g.y < m && base + l.x < k) { lhs[i] = a[g.y * k + base + l.x]; }
+        if (base + l.y < k && g.x < n) { rhs[i] = b[(base + l.y) * n + g.x]; }
+        workgroupBarrier();
+        for (var j = 0u; j < 16u; j++) {
+            sum = fma(lhs[l.y * 16u + j], rhs[j * 16u + l.x], sum);
+        }
+        workgroupBarrier();
+    }
+    if (g.y < m && g.x < n) {
+        let p = g.y * n + g.x;
+        var value = params.factors.x * sum;
+        if (params.factors.y != 0.0) { value += params.factors.y * c[p]; }
+        c[p] = value;
+    }
+}
+"""

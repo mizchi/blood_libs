@@ -452,3 +452,43 @@ uint32_t kw_read_buffer(WGPUDevice device, WGPUBuffer buffer, uint8_t *out, size
     wgpuBufferUnmap(buffer);
     return data != NULL;
 }
+
+uint32_t kw_read_f32(WGPUDevice device, WGPUBuffer buffer, float *out, size_t count) {
+    return kw_read_buffer(device, buffer, (uint8_t *)out, count * sizeof(float));
+}
+
+// ---- コンピュート。main とグループ 0 の連番のバッファを使う。 ---------------
+
+WGPUComputePipeline kw_compute_pipeline(WGPUDevice device, WGPUShaderModule shader) {
+    return wgpuDeviceCreateComputePipeline(device, &(WGPUComputePipelineDescriptor){
+        .compute = {.module = shader, .entryPoint = {"main", 4}},
+    });
+}
+
+WGPUBindGroup kw_compute_group(WGPUDevice device, WGPUComputePipeline pipeline,
+                               const WGPUBuffer *buffers, size_t count) {
+    WGPUBindGroupEntry entries[16] = {0};
+    if (count > sizeof(entries) / sizeof(entries[0])) return NULL;
+    WGPUBindGroupLayout layout = wgpuComputePipelineGetBindGroupLayout(pipeline, 0);
+    if (!layout) return NULL;
+    for (size_t i = 0; i < count; ++i) {
+        entries[i].binding = (uint32_t)i;
+        entries[i].buffer = buffers[i];
+        entries[i].size = wgpuBufferGetSize(buffers[i]);
+    }
+    WGPUBindGroup group = wgpuDeviceCreateBindGroup(device, &(WGPUBindGroupDescriptor){
+        .layout = layout, .entryCount = count, .entries = entries,
+    });
+    wgpuBindGroupLayoutRelease(layout);
+    return group;
+}
+
+void kw_dispatch(WGPUCommandEncoder encoder, WGPUComputePipeline pipeline,
+                 WGPUBindGroup group, uint32_t x, uint32_t y, uint32_t z) {
+    WGPUComputePassEncoder pass = wgpuCommandEncoderBeginComputePass(encoder, NULL);
+    wgpuComputePassEncoderSetPipeline(pass, pipeline);
+    wgpuComputePassEncoderSetBindGroup(pass, 0, group, 0, NULL);
+    wgpuComputePassEncoderDispatchWorkgroups(pass, x, y, z);
+    wgpuComputePassEncoderEnd(pass);
+    wgpuComputePassEncoderRelease(pass);
+}

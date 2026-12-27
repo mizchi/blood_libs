@@ -5,7 +5,9 @@ cd "$(dirname "$0")/../.."
 root=$PWD
 packages=(game_loop maxrects raster2d geom3d scene3d wgpu wgpu_render)
 case ${1:-} in
-    headless) tests=(wgpu wgpu_render) ;;
+    headless) tests=(wgpu wgpu_render blas_wgpu); packages+=(blas blas_wgpu) ;;
+    compute)  tests=(blas_wgpu); packages=(wgpu blas blas_wgpu) ;;
+    compute-bench) tests=(); packages=(wgpu blas blas_wgpu) ;;
     window)   tests=(wgpu_glfw game_app); packages+=(wgpu_glfw game_app) ;;
     bench)    tests=() ;;
     demo)
@@ -16,7 +18,7 @@ case ${1:-} in
         tests=()
         packages+=(png)
         ;;
-    *) echo "usage: $0 headless|window|demo|bench" >&2; exit 2 ;;
+    *) echo "usage: $0 headless|window|demo|bench|compute|compute-bench" >&2; exit 2 ;;
 esac
 bash tools/setup-wgpu.sh
 tmp=$(mktemp -d)
@@ -33,10 +35,12 @@ done
 if [[ $1 == window ]]; then
     cat tests/wgpu/wgpu_glfw/input.c >> "$tmp/pkgs/wgpu_glfw/surface.c"
 fi
-if [[ $1 == bench ]]; then
-    cp -R tests/wgpu/bench "$tmp/pkgs/wgpu_bench"
+if [[ $1 == bench || $1 == compute-bench ]]; then
+    pkg=wgpu_bench
+    if [[ $1 == compute-bench ]]; then pkg=compute_bench; fi
+    cp -R "tests/wgpu/$1" "$tmp/pkgs/$pkg"
     cd "$tmp"
-    blood build wgpu_bench.main -o "$tmp/bench" --opt 3
+    blood build "$pkg.main" -o "$tmp/bench" --opt 3
     "$tmp/bench"
 elif [[ $1 == demo ]]; then
     mkdir "$tmp/pkgs/wgpu_demo"

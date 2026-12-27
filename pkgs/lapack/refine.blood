@@ -1,0 +1,157 @@
+namespace lapack
+
+// The serial panel is narrow. Most work is a parallel FP32 product into the
+// trailing view. Only L21 and U12 are copied, once per panel.
+fn factor32_parallel(a: blas.Matrix<f64>, workers: u64) -> Option<SingleLu>
+    needs { std.tasks.Tasks } fails { Error, blas.Error } {
+    let .Some(lu) = narrow_lu(a)? else { return .None }
+    let n = a.layout.rows
+    let width = 32u64
+    let left: Vec<f32> = Vec.with_capacity(n * std.num.min(width, n))
+    let right: Vec<f32> = Vec.with_capacity(n * std.num.min(width, n))
+    let start = 0u64
+    while start < n {
+        let end = std.num.min(start + width, n)
+        if !factor_panel32(mut lu.data, mut lu.pivots, n, start, end) { return .None }
+        if end == n { break }
+        for i in start..end {
+            for k in start..i {
+                let m = lu.data[i * n + k]
+                subtract32(mut lu.data.view_of_mut(), n, i, k, end, n, m)
+            }
+        }
+        left.clear()
+        right.clear()
+        for i in end..n {
+            for j in start..end { left.push(lu.data[i * n + j]) }
+        }
+        for i in start..end {
+            for j in end..n { right.push(lu.data[i * n + j]) }
+        }
+        let size = n - end
+        let l = blas.Layout.row_major(size, end - start)
+        let u = blas.Layout.row_major(end - start, size)
+        let out = blas.Layout { rows: size, cols: size, offset: end * n + end, rs: n, cs: 1 }
+        blas.sgemm_parallel(-1.0, l.bind(left[..]), u.bind(right[..]), 1.0, mut lu.data.view_of_mut(), out, workers)?
+        start = end
+    }
+    .Some(move lu)
+}
+
+// Row bands keep the FP64 dot product order fixed. Compute the matrix norm
+// once per solve and retain the residual as the next correction RHS.
+fn matrix_norm(a: blas.Matrix<f64>, workers: u64) -> f64 needs { std.tasks.Tasks } {
+    let n = a.layout.rows
+    let sums = Vec.filled(n, 0.0f64)
+    let rows = 1 + (n - 1) / workers
+    std.tasks.par_for_chunks_mut(mut sums.view_of_mut(), rows, |band: u64, mut chunk: [f64]| -> () {
+        for i in 0..chunk.len() {
+            let sum = 0.0f64
+            for k in 0..n { sum += a.at(band * rows + i, k).abs() }
+            chunk[i] = sum
+        }
+    })
+    let norm = 0.0f64
+    for sum in sums {
+        if !sum.is_finite() { return std.f64.INFINITY }
+        norm = norm.max(sum)
+    }
+    norm
+}
+
+fn parallel_residual(a: blas.Matrix<f64>, x: [f64], b: blas.Matrix<f64>, norm: f64, mut r: [f64], workers: u64) -> f64
+    needs { std.tasks.Tasks } {
+    let n = a.layout.rows
+    let cols = b.layout.cols
+    let rows = 1 + (n - 1) / workers
+    std.tasks.par_for_chunks_mut(mut r, rows * cols, |band: u64, mut chunk: [f64]| -> () {
+        for i in 0..chunk.len() / cols {
+            let row = band * rows + i
+            for j in 0..cols {
+                let value = b.at(row, j)
+                for k in 0..n { value -= a.at(row, k) * x[k * cols + j] }
+                chunk[i * cols + j] = value
+            }
+        }
+    })
+    let worst = 0.0f64
+    for j in 0..cols {
+        let (diff, nx, nb) = (0.0f64, 0.0f64, 0.0f64)
+        for i in 0..n {
+            let p = i * cols + j
+            if !r[p].is_finite() || !x[p].is_finite() { return std.f64.INFINITY }
+            diff = diff.max(r[p].abs())
+            nx = nx.max(x[p].abs())
+            nb = nb.max(b.at(i, j).abs())
+        }
+        worst = worst.max(ratio(diff, norm * nx + nb, n))
+    }
+    worst
+}
+
+// Each task solves whole RHS columns. A non-finite value signals the caller
+// to discard the entire correction and retry from the original inputs.
+fn SingleLu.correction_parallel(lu: SingleLu, r: [f64], mut dx: [f32], cols: u64, workers: u64) -> bool
+    needs { std.tasks.Tasks } {
+    if cols == 1 { return lu.correction(r, mut dx, cols) }
+    let n = lu.pivots.len()
+    let width = 1 + (cols - 1) / workers
+    std.tasks.par_for_chunks_mut(mut dx, width * n, |band: u64, mut chunk: [f32]| -> () {
+        for j in 0..chunk.len() / n {
+            let col = band * width + j
+            for i in 0..n {
+                let v = r[i * cols + col]
+                chunk[j * n + i] = if v.abs() > 3.4028234663852886e38 { std.f32.NAN } else { v.to_f32() }
+            }
+            if !lu.solve_column32(mut chunk[j * n..(j + 1) * n]) { chunk[j * n] = std.f32.NAN }
+        }
+    })
+    for v in dx { if !v.is_finite() { return false } }
+    true
+}
+
+/// Like solve, with blocked parallel FP32 LU, independent correction solves
+/// and parallel FP64 residuals. The fallback also uses the requested pool.
+pub fn solve_parallel(a: blas.Matrix<f64>, b: blas.Matrix<f64>, precision: Precision, workers: u64) -> Solution
+    needs { std.tasks.Tasks } fails { blas.Error, Error } {
+    a.check()?
+    b.check()?
+    let (n, cols) = (a.layout.rows, b.layout.cols)
+    if n != a.layout.cols || b.layout.rows != n { fail blas.Error.Shape }
+    let count = worker_count(workers)
+    if count <= 1 || n < 64 || cols == 0 { return solve(a, b, precision)? }
+    let rhs = blas.Layout.row_major(n, cols)
+    let x = copy_rows(b, cols)?
+    let r = x.clone()
+    let norm = matrix_norm(a, count)
+    if !norm.is_finite() { fail Error.NonFinite }
+    let iterations = 0u32
+    if precision is .Mixed(limit) && factor32_parallel(a, count)? is .Some(lu) {
+        let dx = Vec.filled(x.len(), 0.0f32)
+        let previous = std.f64.INFINITY
+        while lu.correction_parallel(r[..], mut dx.view_of_mut(), cols, count) {
+            for i in 0..n {
+                for j in 0..cols {
+                    let d = dx[j * n + i].to_f64()
+                    x[i * cols + j] = if iterations == 0 { d } else { x[i * cols + j] + d }
+                }
+            }
+            let err = parallel_residual(a, x[..], b, norm, mut r.view_of_mut(), count)
+            if err <= 1.0 {
+                return Solution { values: move x, layout: rhs, path: .Mixed, iterations: iterations, residual: err }
+            }
+            if iterations >= limit || err >= previous { break }
+            previous = err
+            iterations += 1
+        }
+        x = copy_rows(b, cols)?
+    }
+    let factors = lu_layout(n, n)
+    let f = copy_rows(a.transpose(), factors.cs)?
+    let work = blas.Workspace.new()
+    let _ = gesv_parallel(mut f.view_of_mut(), factors, mut x.view_of_mut(), rhs, mut work, count)?
+    let err = parallel_residual(a, x[..], b, norm, mut r.view_of_mut(), count)
+    if !err.is_finite() { fail Error.NonFinite }
+    let path: Path = if precision == .Double { .Double } else { .Fallback }
+    Solution { values: move x, layout: rhs, path: path, iterations: iterations, residual: err }
+}

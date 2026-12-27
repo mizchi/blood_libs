@@ -1,0 +1,154 @@
+namespace blas_wgpu
+
+@derive(Copy, Eq, Show)
+pub enum Error { NoAdapter, Device, Pipeline, Limit, Allocation, Dispatch, Readback }
+
+/// Reuse the pipeline, the most recent buffers and host scratch between calls.
+pub struct Compute {
+    info: wgpu.AdapterInfo
+    priv instance: wgpu.Instance
+    priv adapter: wgpu.Adapter
+    priv device: wgpu.Device
+    priv queue: wgpu.Queue
+    priv pipeline: wgpu.ComputePipeline
+    priv buffers: Option<Buffers> = .None
+    priv scratch: Vec<f32> = []
+}
+
+pub fn Compute.open(options: wgpu.AdapterOptions) -> Compute needs { wgpu.Setup } fails { Error } {
+    let .Some(instance) = options.instance() else { fail .NoAdapter }
+    errdefer wgpu.Setup.release_instance(instance)
+    let .Some(adapter) = options.request(instance, .None) else { fail .NoAdapter }
+    errdefer wgpu.Setup.release_adapter(adapter)
+    let .Some(info) = adapter.info() else { fail .NoAdapter }
+    let .Some(device) = wgpu.Setup.device(instance, adapter) else { fail .Device }
+    errdefer wgpu.Setup.release_device(device)
+    let queue = wgpu.Setup.queue(device)
+    errdefer wgpu.Setup.release_queue(queue)
+    let errors = wgpu.Setup.error_count()
+    let .Some(shader) = wgpu.Setup.shader(device, SHADER) else { fail .Pipeline }
+    defer wgpu.Setup.release_shader(shader)
+    if wgpu.Setup.error_count() != errors { fail .Pipeline }
+    let .Some(pipeline) = wgpu.Setup.compute_pipeline(device, shader) else { fail .Pipeline }
+    errdefer wgpu.Setup.release_compute_pipeline(pipeline)
+    if wgpu.Setup.error_count() != errors { fail .Pipeline }
+    Compute { info: move info, instance: instance, adapter: adapter, device: device, queue: queue, pipeline: pipeline }
+}
+
+pub fn Compute.close(move g: Compute) needs { wgpu.Setup } {
+    if g.buffers is .Some(buf) { buf.release() }
+    wgpu.Setup.release_compute_pipeline(g.pipeline)
+    wgpu.Setup.release_queue(g.queue)
+    wgpu.Setup.release_device(g.device)
+    wgpu.Setup.release_adapter(g.adapter)
+    wgpu.Setup.release_instance(g.instance)
+}
+
+@derive(Copy)
+struct Buffers {
+    a: wgpu.Buffer
+    b: wgpu.Buffer
+    c: wgpu.Buffer
+    params: wgpu.Buffer
+    staging: wgpu.Buffer
+    group: wgpu.BindGroup
+    na: u64
+    nb: u64
+    nc: u64
+}
+
+fn Buffers.release(buf: Buffers) needs { wgpu.Setup } {
+    wgpu.Setup.release_bind_group(buf.group)
+    wgpu.Setup.release_buffer(buf.staging)
+    wgpu.Setup.release_buffer(buf.params)
+    wgpu.Setup.release_buffer(buf.c)
+    wgpu.Setup.release_buffer(buf.b)
+    wgpu.Setup.release_buffer(buf.a)
+}
+
+fn buffer(device: wgpu.Device, usage: u64, size: u64) -> wgpu.Buffer needs { wgpu.Setup } fails { Error } {
+    let .Some(handle) = wgpu.Setup.create_buffer(device, wgpu.BufferDescriptor {
+        next: std.ffi.Ptr.null(), label: wgpu.StringView.empty(), usage: usage | wgpu.BUFFER_COPY_DST, size: size, mapped_at_creation: 0
+    }) else { fail .Allocation }
+    handle
+}
+
+fn Compute.reserve(mut g: Compute, na: u64, nb: u64, nc: u64) -> Buffers needs { wgpu.Setup } fails { Error } {
+    if g.buffers is .Some(old) && old.na >= na && old.nb >= nb && old.nc >= nc { return old }
+    let errors = wgpu.Setup.error_count()
+    let a = buffer(g.device, wgpu.BUFFER_STORAGE, na * 4)?
+    errdefer wgpu.Setup.release_buffer(a)
+    let b = buffer(g.device, wgpu.BUFFER_STORAGE, nb * 4)?
+    errdefer wgpu.Setup.release_buffer(b)
+    let c = buffer(g.device, wgpu.BUFFER_STORAGE | wgpu.BUFFER_COPY_SRC, nc * 4)?
+    errdefer wgpu.Setup.release_buffer(c)
+    let params = buffer(g.device, wgpu.BUFFER_UNIFORM, 32)?
+    errdefer wgpu.Setup.release_buffer(params)
+    let staging = buffer(g.device, wgpu.BUFFER_MAP_READ, nc * 4)?
+    errdefer wgpu.Setup.release_buffer(staging)
+    if wgpu.Setup.error_count() != errors { fail .Allocation }
+    let .Some(group) = wgpu.Setup.compute_group(g.device, g.pipeline, [a, b, c, params]) else { fail .Allocation }
+    errdefer wgpu.Setup.release_bind_group(group)
+    if wgpu.Setup.error_count() != errors { fail .Allocation }
+    let buf = Buffers { a: a, b: b, c: c, params: params, staging: staging, group: group, na: na, nb: nb, nc: nc }
+    if g.buffers is .Some(old) { old.release() }
+    g.buffers = .Some(buf)
+    buf
+}
+
+fn Compute.upload(mut g: Compute, dst: wgpu.Buffer, src: blas.Matrix<f32>) needs { wgpu.Frame } {
+    let s = src.layout
+    let size = std.ffi.CSize.from_u64(s.rows * s.cols * 4)
+    if s.cs == 1 && s.rs == s.cols {
+        wgpu.Frame.write_f32(g.queue, dst, 0, src.data[s.offset..], size)
+    } else {
+        if g.scratch.len() < s.rows * s.cols { g.scratch = Vec.filled(s.rows * s.cols, 0.0f32) }
+        for i in 0..s.rows {
+            for j in 0..s.cols { g.scratch[i * s.cols + j] = src.at(i, j) }
+        }
+        wgpu.Frame.write_f32(g.queue, dst, 0, g.scratch[..], size)
+    }
+}
+
+/// Synchronous tiled FP32 GEMM. Publish C only after successful readback.
+pub fn Compute.sgemm(mut g: Compute, alpha: f32, a: blas.Matrix<f32>, b: blas.Matrix<f32>,
+                     beta: f32, mut c: [f32], out: blas.Layout)
+    needs { wgpu.Setup, wgpu.Frame } fails { blas.Error, Error } {
+    let (m, n, k) = (out.rows, out.cols, a.layout.cols)
+    if alpha == 0.0 || m == 0 || n == 0 || k == 0 {
+        blas.sgemm(alpha, a, b, beta, mut c, out)?
+        return
+    }
+    if k != b.layout.rows || a.layout.rows != m || b.layout.cols != n { fail blas.Error.Shape }
+    a.check()?
+    b.check()?
+    out.check(c.len())?
+    let limits = g.info.limits
+    let cap = std.num.min(limits.max_buffer_size, limits.max_storage_binding_size) / 4
+    // The layouts have already been checked for bounds and overlap. Bound
+    // workgroup counts and keep WGSL element indices and loop increments in u32.
+    if m > 65535 * 16 || n > 65535 * 16 || std.num.max(m * n, std.num.max(m * k, k * n)) > std.num.min(cap, 0xfffffff0) {
+        fail Error.Limit
+    }
+    let buf = g.reserve(m * k, k * n, m * n)?
+    let errors = wgpu.Setup.error_count()
+    g.upload(buf.a, a)
+    g.upload(buf.b, b)
+    if beta != 0.0 { g.upload(buf.c, out.bind(c)) }
+    let params = [m.to_u32(), n.to_u32(), k.to_u32(), 0, alpha.to_bits(), beta.to_bits(), 0, 0]
+    wgpu.Frame.write_u32(g.queue, buf.params, 0, params, std.ffi.CSize.from_u64(32))
+    let encoder = wgpu.Frame.encoder(g.device, .None)
+    defer wgpu.Frame.release_encoder(encoder)
+    wgpu.Frame.dispatch(encoder, g.pipeline, buf.group, ((n + 15) / 16).to_u32(), ((m + 15) / 16).to_u32(), 1)
+    wgpu.Frame.copy_buffer(encoder, buf.c, 0, buf.staging, 0, m * n * 4)
+    let commands = wgpu.Frame.finish(encoder, .None)
+    defer wgpu.Frame.release_commands(commands)
+    wgpu.Frame.submit(g.queue, std.ffi.CSize.from_u64(1), [commands])
+    if wgpu.Setup.error_count() != errors { fail Error.Dispatch }
+    if g.scratch.len() < m * n { g.scratch = Vec.filled(m * n, 0.0f32) }
+    if wgpu.Setup.read_f32(g.device, buf.staging, mut g.scratch[0..m * n]) == 0 { fail Error.Readback }
+    if wgpu.Setup.error_count() != errors { fail Error.Dispatch }
+    for i in 0..m {
+        for j in 0..n { c[out.index(i, j)] = g.scratch[i * n + j] }
+    }
+}
