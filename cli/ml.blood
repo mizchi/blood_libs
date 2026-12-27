@@ -41,7 +41,7 @@ priv fn is_hidden(name: str) -> bool {
 }
 
 /// Updates every parameter with its gradient on the tape. `vars` is in the order of `params`.
-pub fn Trainer.step(mut o: Trainer, mut params: Vec<Param>, t: autograd.Tape, vars: [autograd.Var]) {
+pub fn Trainer.step(mut o: Trainer, mut params: Vec<Param>, t: autograd.Tape, vars: [autograd.Var]) needs { autograd.Products } {
     let hidden = 0u64
     for i in 0..vars.len() {
         if o.optimizer == .Muon && is_hidden(params[i].name) {
@@ -49,4 +49,11 @@ pub fn Trainer.step(mut o: Trainer, mut params: Vec<Param>, t: autograd.Tape, va
             hidden += 1
         } else { o.adam.step(i - hidden, mut params[i].value, t.grad(vars[i])) }
     }
+}
+
+/// `--accelerate` asks for the matrix products of Apple's Accelerate. Returns whether it is there, and the other arguments.
+pub fn accelerate(args: [str]) -> (bool, Vec<str>) {
+    let rest: Vec<str> = []
+    for a in args { if a != "--accelerate" { rest.push(a.clone()) } }
+    (rest.len() < args.len(), rest)
 }

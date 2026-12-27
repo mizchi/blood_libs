@@ -31,7 +31,7 @@ pub struct Muon { lr: f32 = 0.02, momentum: f32 = 0.95, decay: f32 = 0.0, iterat
 pub fn Muon.new(lr: f32, decay: f32 = 0.0) -> Muon { Muon { lr, decay } }
 
 /// Updates one parameter. `slot` says which one it is, and must count up from 0 the first time.
-pub fn Muon.step(mut o: Muon, slot: u64, mut p: Tensor, grad: [f32]) requires slot <= o.slots.len() && grad.len() == p.data.len() {
+pub fn Muon.step(mut o: Muon, slot: u64, mut p: Tensor, grad: [f32]) needs { Products } requires slot <= o.slots.len() && grad.len() == p.data.len() {
     if slot == o.slots.len() { o.slots.push(Vec.filled(grad.len(), 0.0f32)) }
     let ahead = Tensor.filled(p.rows, p.cols, 0.0)
     for i in 0..grad.len() {
@@ -45,7 +45,7 @@ pub fn Muon.step(mut o: Muon, slot: u64, mut p: Tensor, grad: [f32]) requires sl
 }
 
 /// Moves every singular value of `x` close to 1 with Newton-Schulz iterations. They end up between about 0.5 and 1.5, not at 1.
-pub fn orthogonalize(x: Tensor, iterations: u64) -> Tensor {
+pub fn orthogonalize(x: Tensor, iterations: u64) -> Tensor needs { Products } {
     let tall = x.rows > x.cols
     let n = std.num.min(x.rows, x.cols)
     let m = std.num.max(x.rows, x.cols)

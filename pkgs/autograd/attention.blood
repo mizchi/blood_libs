@@ -81,16 +81,17 @@ priv fn attention_backward(q: Tensor, k: Tensor, v: Tensor, heads: u64, kv_heads
 pub fn Tape.rope(mut t: Tape, x: Var, width: u64, rotary: u64, theta: f32, steps: u64) -> Var
     requires rotary % 2 == 0 && rotary <= width && width > 0 && t.values[x.id].cols % width == 0 && steps > 0 {
     let out = t.values[x.id].clone()
-    rotate(mut out.data, out.cols, width, rotary, theta, steps, false)
+    rotate(mut out.data, out.cols, width, rotary, theta, steps, 0, false)
     record(mut t, .Rope { x: x.id, width, rotary, theta, steps }, out)
 }
 
-priv fn rotate(mut data: [f32], cols: u64, width: u64, rotary: u64, theta: f32, steps: u64, back: bool) {
+/// Row `i` is step `first + i % steps` of its sequence.
+priv fn rotate(mut data: [f32], cols: u64, width: u64, rotary: u64, theta: f32, steps: u64, first: u64, back: bool) {
     let half = rotary / 2
     for j in 0..half {
         let speed = std.f32.exp(-std.f32.ln(theta) * (2 * j).to_f32() / rotary.to_f32())
         for i in 0..data.len() / cols {
-            let angle = (i % steps).to_f32() * speed
+            let angle = (first + i % steps).to_f32() * speed
             let c = std.f32.cos(angle)
             let s = if back { -std.f32.sin(angle) } else { std.f32.sin(angle) }
             for h in 0..cols / width {
@@ -127,7 +128,7 @@ pub fn attention_params(s: LayerSize, a: AttentionSize) -> Vec<(str, u64, u64)> 
 }
 
 /// A decoder layer of Qwen3.5 with gated softmax attention. `p` is in the order of `attention_params`.
-pub fn Tape.attention_layer(mut t: Tape, s: LayerSize, a: AttentionSize, p: [Var], x: Var, steps: u64) -> Var requires p.len() == 11 {
+pub fn Tape.attention_layer(mut t: Tape, s: LayerSize, a: AttentionSize, p: [Var], x: Var, steps: u64) -> Var needs { Products } requires p.len() == 11 {
     let h = t.norm(s, x, p[0])
     let both = t.linear(h, p[9])
     let q = t.columns(both, 0, a.head_dim, every: a.head_dim * 2)

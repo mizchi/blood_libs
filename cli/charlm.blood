@@ -2,8 +2,8 @@ namespace blood_libs.charlm
 
 // 表示できる ASCII 95 文字と改行。ほかのバイトは ? とみなす。
 priv const CHARS: u64 = 96
-priv const STEPS: u64 = 64
-priv const BATCH: u64 = 16
+// 1 回の更新で見る文字数。窓を長くすると、その分だけ本数が減る。
+priv const PER_UPDATE: u64 = 1024
 priv const SIZE: autograd.LayerSize = autograd.LayerSize { hidden: 64, heads: 4, mlp: 128 }
 priv const ATTENTION: autograd.AttentionSize = autograd.AttentionSize { heads: 4, kv_heads: 2, head_dim: 16, rotary: 16, theta: 10000.0 }
 
@@ -30,7 +30,7 @@ priv fn Model.new(seed: u64, kinds: [Kind]) -> Model {
     Model { params, kinds: kinds.to_vec() }
 }
 
-priv fn Model.scores(m: Model, mut t: autograd.Tape, ids: [u64], steps: u64) -> (Vec<autograd.Var>, autograd.Var) {
+priv fn Model.scores(m: Model, mut t: autograd.Tape, ids: [u64], steps: u64) -> (Vec<autograd.Var>, autograd.Var) needs { autograd.Products } {
     let p: Vec<autograd.Var> = []
     for x in m.params { p.push(t.leaf(x.value)) }
     let x = t.rows(p[0], ids)
@@ -45,13 +45,13 @@ priv fn Model.scores(m: Model, mut t: autograd.Tape, ids: [u64], steps: u64) -> 
     (p, s)
 }
 
-/// 長さ STEPS の切れ端を BATCH 本。答えは 1 文字先。
-priv fn draw(mut r: rng.Pcg64, text: [u64]) -> (Vec<u64>, Vec<u64>) {
+/// 長さ `window` の切れ端を合わせて PER_UPDATE 文字分。答えは 1 文字先。
+priv fn draw(mut r: rng.Pcg64, text: [u64], window: u64) -> (Vec<u64>, Vec<u64>) {
     let ids: Vec<u64> = []
     let next: Vec<u64> = []
-    for _ in 0..BATCH {
-        let from = rng.below(mut r, text.len() - STEPS)
-        for i in from..from + STEPS {
+    for _ in 0..PER_UPDATE / window {
+        let from = rng.below(mut r, text.len() - window)
+        for i in from..from + window {
             ids.push(text[i])
             next.push(text[i + 1])
         }
@@ -59,62 +59,176 @@ priv fn draw(mut r: rng.Pcg64, text: [u64]) -> (Vec<u64>, Vec<u64>) {
     (ids, next)
 }
 
-priv fn Model.train(mut m: Model, text: [u64], steps: u64, seed: u64) {
+priv fn Model.train(mut m: Model, text: [u64], window: u64, steps: u64, seed: u64) needs { autograd.Products } {
     let r = rng.Pcg64.seeded(seed + 1000)
     let trainer = blood_libs.ml.Trainer.new(.Muon)
     let t = autograd.Tape.new()
     for _ in 0..steps {
-        let (ids, next) = draw(mut r, text)
+        let (ids, next) = draw(mut r, text, window)
         t.clear()
-        let (p, s) = m.scores(mut t, ids, STEPS)
+        let (p, s) = m.scores(mut t, ids, window)
         let loss = t.cross_entropy(s, next)
         t.backward(loss)
         trainer.step(mut m.params, t, p)
     }
 }
 
-/// 学習に使わなかった文章での、1 文字あたりのビット数。
-priv fn Model.bits(m: Model, text: [u64]) -> f64 {
-    let r = rng.Pcg64.seeded(999999)
-    let t = autograd.Tape.new()
-    let sum = 0.0
-    for _ in 0..20u64 {
-        let (ids, next) = draw(mut r, text)
-        t.clear()
-        let (_, s) = m.scores(mut t, ids, STEPS)
-        let loss = t.cross_entropy(s, next)
-        sum += t.value(loss).data[0].to_f64()
+priv enum State { DeltaNet(autograd.DeltaState), Softmax(autograd.AttentionState) }
+
+/// 文章を 1 文字ずつ読む。読んだ文字のことは `states` だけが覚えている。
+priv struct Reader { tensors: Vec<autograd.Tensor>, kinds: Vec<Kind>, states: Vec<State> }
+
+priv fn Model.reader(m: Model) -> Reader {
+    let r = Reader { tensors: m.params.map { p => p.value.clone() }, kinds: m.kinds.clone(), states: [] }
+    r.restart()
+    r
+}
+
+priv fn Reader.restart(mut r: Reader) {
+    r.states = r.kinds.map { k => if k == .DeltaNet { State.DeltaNet(autograd.DeltaState.new(SIZE)) } else { State.Softmax(autograd.AttentionState.new()) } }
+}
+
+/// 覚えている量。
+priv fn Reader.bytes(r: Reader) -> u64 {
+    let sum = 0u64
+    for s in r.states { sum += match s { .DeltaNet(m) => m.bytes(), .Softmax(m) => m.bytes() } }
+    sum
+}
+
+/// 1 文字を読み、次の文字の点数を返す。
+priv fn Reader.read(mut r: Reader, id: u64) -> Vec<f32> {
+    let x = r.tensors[0].data[id * SIZE.hidden..(id + 1) * SIZE.hidden].to_vec()
+    let at = 1u64
+    for i in 0..r.kinds.len() {
+        let n = r.kinds[i].params().len()
+        let p = r.tensors[at..at + n]
+        let state = std.mem.replace(mut r.states[i], .Softmax(autograd.AttentionState.new()))
+        match move state {
+            .DeltaNet(m) => {
+                x = m.step(SIZE, p, x)
+                r.states[i] = .DeltaNet(m)
+            }
+            .Softmax(m) => {
+                x = m.step(SIZE, ATTENTION, p, x)
+                r.states[i] = .Softmax(m)
+            }
+        }
+        at += n
     }
-    sum / 20.0 / 0.6931471805599453
+    autograd.times(r.tensors[at + 1], autograd.normed(x, r.tensors[at].data, SIZE.eps))
+}
+
+/// 1 文字あたりのビット数。`every` 文字ごとに、それまでのことを忘れる。
+priv fn Reader.bits(mut r: Reader, text: [u64], every: u64) -> f64 {
+    let sum = 0.0
+    for i in 0..text.len() - 1 {
+        if i % every == 0 { r.restart() }
+        let row = r.read(text[i])
+        let top = row[0]
+        for x in row { top = std.num.max(top, x) }
+        let total = 0.0
+        for x in row { total += (x - top).to_f64().exp() }
+        sum += total.ln() - (row[text[i + 1]] - top).to_f64()
+    }
+    sum / (text.len() - 1).to_f64() / 0.6931471805599453
 }
 
 /// `start` に続く `count` 文字を、温度 0.6 でくじ引きして書く。
-priv fn Model.write(m: Model, start: str, count: u64, seed: u64) -> str {
-    let r = rng.Pcg64.seeded(seed)
-    let ids: Vec<u64> = []
-    for b in std.bytes.of_str(start) { ids.push(char_id(b)) }
-    let t = autograd.Tape.new()
+priv fn Reader.write(mut r: Reader, start: str, count: u64, seed: u64) -> str {
+    let luck = rng.Pcg64.seeded(seed)
+    let out = std.bytes.Bytes.new()
+    let row: Vec<f32> = []
+    r.restart()
+    for b in std.bytes.of_str(start) {
+        out.push_byte(b)
+        row = r.read(char_id(b))
+    }
     for _ in 0..count {
-        let from = ids.len() - std.num.min(ids.len(), STEPS)
-        let seen = ids[from..]
-        t.clear()
-        let (_, s) = m.scores(mut t, seen, seen.len())
-        let row = t.value(s).data[(seen.len() - 1) * CHARS..seen.len() * CHARS]
         let top = row[0]
         for x in row { top = std.num.max(top, x) }
         let total = 0.0
         for x in row { total += ((x - top) / 0.6).to_f64().exp() }
-        let left = rng.unit(mut r) * total
+        let left = rng.unit(mut luck) * total
         let pick = 0u64
         for j in 0..CHARS {
             left -= ((row[j] - top) / 0.6).to_f64().exp()
             if left < 0.0 { pick = j; break }
         }
-        ids.push(pick)
+        out.push_byte(char_of(pick))
+        row = r.read(pick)
     }
-    let out = std.bytes.Bytes.new()
-    for id in ids { out.push_byte(char_of(id)) }
     std.text.from_utf8_lossy(out)
+}
+
+priv fn plans() -> Vec<(str, Vec<Kind>)> {
+    [
+        ("3 linear + 1 softmax", [.DeltaNet, .DeltaNet, .DeltaNet, .Softmax]),
+        ("4 linear", [.DeltaNet, .DeltaNet, .DeltaNet, .DeltaNet]),
+        ("4 softmax", [.Softmax, .Softmax, .Softmax, .Softmax]),
+    ]
+}
+
+priv const LENGTHS: Vec<u64> = [64, 256, 1024, 4096, 16384]
+
+/// 時間と記憶の量は重みの値によらないので、学習せずに測る。1 モデルずつ、直前の 64 文字で最も速かったものをとる。
+priv fn speed(text: [u64]) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("| Layers | Characters read | Microseconds for the next | Memory in bytes |\n| --- | ---: | ---: | ---: |\n")?
+    for (name, kinds) in plans() {
+        let r = Model.new(1, kinds).reader()
+        let recent = [0u64; 64]
+        for i in 0..LENGTHS[LENGTHS.len() - 1] {
+            let start = std.perf.now_ns()
+            let _ = r.read(text[i % text.len()]).len().black_box()
+            recent[i % 64] = std.perf.now_ns() - start
+            if LENGTHS.contains(i + 1) {
+                let best = recent[0]
+                for ns in recent { best = std.num.min(best, ns) }
+                std.sys.Stdio.write_out("| $name | ${i + 1} | ${best / 1000} | ${r.bytes()} |\n")?
+            }
+        }
+    }
+}
+
+/// 3 種類のモデルを 1 つずつ学習し、最初の重み、使った文字、毎回の損失と時間を書き出す。
+/// bench/autograd/compare.py が、同じ学習をほかの実装にさせて比べる。
+priv fn write_trace(path: str, text: [u64], window: u64, steps: u64, seed: u64) needs { autograd.Products, std.sys.Fs } fails { std.sys.IoError, safetensors.Error } {
+    let w = safetensors.Writer.new()
+    let r = rng.Pcg64.seeded(seed + 1000)
+    let batches: Vec<(Vec<u64>, Vec<u64>)> = []
+    let ids: Vec<u8> = []
+    let next: Vec<u8> = []
+    for _ in 0..steps {
+        let b = draw(mut r, text, window)
+        for id in b.0 { ids.push_u64_le(id) }
+        for id in b.1 { next.push_u64_le(id) }
+        batches.push(b)
+    }
+    w.push("ids", .I64, [steps, PER_UPDATE / window, window], ids)?
+    w.push("next", .I64, [steps, PER_UPDATE / window, window], next)?
+    for (name, kinds) in plans() {
+        let m = Model.new(seed, kinds)
+        for p in m.params {
+            let shape: Vec<u64> = if p.value.rows == 1 { [p.value.cols] } else if p.name.ends_with("conv1d.weight") { [p.value.rows, 1, p.value.cols] } else { [p.value.rows, p.value.cols] }
+            w.push_f32("$name/${p.name}", shape, p.value.data)?
+        }
+        let trainer = blood_libs.ml.Trainer.new(.Muon)
+        let t = autograd.Tape.new()
+        let losses: Vec<f32> = []
+        let ms: Vec<f32> = []
+        for b in batches {
+            let start = std.perf.now_ns()
+            t.clear()
+            let (p, s) = m.scores(mut t, b.0, window)
+            let loss = t.cross_entropy(s, b.1)
+            t.backward(loss)
+            trainer.step(mut m.params, t, p)
+            losses.push(t.value(loss).data[0])
+            ms.push(((std.perf.now_ns() - start) / 1000).to_f32() / 1000.0)
+        }
+        w.push_f32("$name/losses", [steps], losses)?
+        w.push_f32("$name/ms", [steps], ms)?
+    }
+    std.sys.Fs.write(path, w.finish())?
 }
 
 priv fn hundredths(x: f64) -> str {
@@ -122,23 +236,40 @@ priv fn hundredths(x: f64) -> str {
     "${n / 100}.${n / 10 % 10}${n % 10}"
 }
 
-priv fn run(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+priv fn run(args: [str]) -> u8 needs { autograd.Products, std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, std.Overflow, safetensors.Error } {
     let steps = 400u64
+    let window = 64u64
+    let measure = false
+    let trace: Option<str> = .None
     let seed = 1u64
     let files: Vec<str> = []
     let i = 0u64
     while i < args.len() {
-        if (args[i] == "--steps" || args[i] == "--seed") && i + 1 < args.len() {
+        if args[i] == "--speed" {
+            measure = true
+            i += 1
+        } else if args[i] == "--trace" && i + 1 < args.len() {
+            trace = .Some(args[i + 1].clone())
+            i += 2
+        } else if (args[i] == "--steps" || args[i] == "--seed" || args[i] == "--window") && i + 1 < args.len() {
             let n = std.num.parse_u64(args[i + 1])?
-            if args[i] == "--steps" { steps = n } else { seed = n }
+            match args[i] {
+                "--steps" => { steps = n }
+                "--seed" => { seed = n }
+                _ => { window = n }
+            }
             i += 2
         } else if args[i].starts_with("--") {
-            std.sys.Stdio.eprintln("just charlm [--steps 400] [--seed 1] [FILE...]")
+            std.sys.Stdio.eprintln("just charlm [--accelerate] [--steps 400] [--seed 1] [--window 64] [FILE...]\njust charlm --speed\njust charlm --trace FILE.safetensors [--steps 400] [--window 64]")
             return 2
         } else {
             files.push(args[i].clone())
             i += 1
         }
+    }
+    if window == 0 || PER_UPDATE % window != 0 {
+        std.sys.Stdio.eprintln("--window は $PER_UPDATE の約数にしてください")
+        return 2
     }
     if files.is_empty() { files = ["docs/using-blood.md", "PERFORMANCE.md", "docs/blood-wasm-perf.md"] }
     let text: Vec<u64> = []
@@ -148,33 +279,45 @@ priv fn run(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.tasks.Task
         // どのファイルも、最後の 1 割を採点に残す。
         for j in 0..bytes.len() { if j < bytes.len() / 10 * 9 { text.push(char_id(bytes[j])) } else { held.push(char_id(bytes[j])) } }
     }
-    if held.len() <= STEPS {
-        std.sys.Stdio.eprintln("文章が短すぎます。合わせて ${STEPS * 10 + 10} バイトより多く必要です")
+    if held.len() < 2 || text.len() <= window {
+        std.sys.Stdio.eprintln("文章が短すぎます。窓の $window 文字より長いものが必要です")
         return 2
     }
-    let plans: Vec<(str, Vec<Kind>)> = [
-        ("3 linear + 1 softmax", [.DeltaNet, .DeltaNet, .DeltaNet, .Softmax]),
-        ("4 linear", [.DeltaNet, .DeltaNet, .DeltaNet, .DeltaNet]),
-        ("4 softmax", [.Softmax, .Softmax, .Softmax, .Softmax]),
-    ]
+    if measure {
+        speed(text)?
+        return 0
+    }
+    if trace is .Some(path) {
+        write_trace(path, text, window, steps, seed)?
+        return 0
+    }
+    let plans = plans()
     let start = std.perf.now_ns()
     let models = std.tasks.par_map(plans) { plan =>
         let m = Model.new(seed, plan.1)
-        m.train(text, steps, seed)
-        (m.bits(held), m)
+        m.train(text, window, steps, seed)
+        let r = m.reader()
+        let bits = [r.bits(held, 64), r.bits(held, 512), r.bits(held, held.len())]
+        (bits, r.bytes(), m)
     }
     let ms = (std.perf.now_ns() - start) / 1000000
-    std.sys.Stdio.write_out("Predicts the next character, after ${text.len()} characters of text. $steps steps, seed $seed, three models at once in $ms ms\n\n")?
-    std.sys.Stdio.write_out("| Layers | Parameters | Bits per unseen character |\n| --- | ---: | ---: |\n")?
+    std.sys.Stdio.write_out("Predicts the next character, after ${text.len()} characters of text. $steps steps with windows of $window, seed $seed, three models at once in $ms ms\n\n")?
+    std.sys.Stdio.write_out("Bits per unseen character, when the memory is cleared every 64 or 512 characters, or never in ${held.len()}:\n\n")?
+    std.sys.Stdio.write_out("| Layers | 64 | 512 | Never | Memory in bytes at the end |\n| --- | ---: | ---: | ---: | ---: |\n")?
     for i in 0..models.len() {
-        let size = 0u64
-        for p in models[i].1.params { size += p.value.data.len() }
-        std.sys.Stdio.write_out("| ${plans[i].0} | $size | ${hundredths(models[i].0)} |\n")?
+        let b = models[i].0
+        std.sys.Stdio.write_out("| ${plans[i].0} | ${hundredths(b[0])} | ${hundredths(b[1])} | ${hundredths(b[2])} | ${models[i].1} |\n")?
     }
-    std.sys.Stdio.write_out("\nWritten by the first model:\n\n${models[0].1.write("The ", 300, seed)}\n")?
+    let r = models[0].2.reader()
+    std.sys.Stdio.write_out("\nWritten by the first model:\n\n${r.write("The ", 300, seed)}\n")?
     0
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow } {
-    provide { std.tasks.PoolTasks } { run(std.os.args())? }
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow, safetensors.Error } {
+    let (accelerate, args) = blood_libs.ml.accelerate(std.os.args())
+    if accelerate {
+        provide { std.tasks.PoolTasks, autograd_accelerate.Native, autograd_accelerate.Accelerate } { run(args)? }
+    } else {
+        provide { std.tasks.PoolTasks, autograd.Portable } { run(args)? }
+    }
 }
