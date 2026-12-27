@@ -1,0 +1,26 @@
+namespace autograd
+
+@inline
+priv fn dot(x: [f32], y: [f32]) -> f32 {
+    let sum = std.simd.f32x8.splat(0.0)
+    let i = 0u64
+    while x.len() - i >= 8 {
+        sum += std.simd.f32x8.load_slice(x, i) * std.simd.f32x8.load_slice(y, i)
+        i += 8
+    }
+    let result = sum.reduce_add()
+    for j in i..x.len() { result += x[j] * y[j] }
+    result
+}
+
+/// y ← y + αx
+@inline
+priv fn axpy(alpha: f32, x: [f32], mut y: [f32]) {
+    let by = std.simd.f32x8.splat(alpha)
+    let i = 0u64
+    while x.len() - i >= 8 {
+        (std.simd.f32x8.load_slice(y, i) + by * std.simd.f32x8.load_slice(x, i)).store_slice(mut y, i)
+        i += 8
+    }
+    for j in i..x.len() { y[j] += alpha * x[j] }
+}

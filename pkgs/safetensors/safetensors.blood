@@ -1,0 +1,190 @@
+/// The safetensors format: named tensors behind a JSON header.
+namespace safetensors
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    HeaderTooSmall
+    HeaderTooLarge
+    /// The header does not fit in the file, or is not the JSON that the format asks for.
+    Header
+    Dtype
+    /// The tensors must follow each other without a gap or an overlap.
+    Offsets
+    /// The shape does not match the number of bytes.
+    Shape
+    /// The data does not end where the file ends.
+    Length
+    Missing
+    Duplicate
+}
+
+/// In the order of the crate, which `Writer` sorts by.
+@derive(Copy, Eq, Show)
+pub enum Dtype { BOOL, U8, I8, I16, U16, F16, BF16, I32, U32, F32, F64, I64, U64 }
+
+priv const DTYPES: [(Dtype, str, u64); 13] = [
+    (.BOOL, "BOOL", 1), (.U8, "U8", 1), (.I8, "I8", 1), (.I16, "I16", 2), (.U16, "U16", 2), (.F16, "F16", 2), (.BF16, "BF16", 2),
+    (.I32, "I32", 4), (.U32, "U32", 4), (.F32, "F32", 4), (.F64, "F64", 8), (.I64, "I64", 8), (.U64, "U64", 8),
+]
+
+priv fn Dtype.rank(d: Dtype) -> u64 {
+    for i in 0..DTYPES.len() { if DTYPES[i].0 == d { return i } }
+    DTYPES.len()
+}
+
+pub fn Dtype.name(d: Dtype) -> str { DTYPES[d.rank()].1 }
+
+/// The bytes of one element.
+pub fn Dtype.size(d: Dtype) -> u64 { DTYPES[d.rank()].2 }
+
+pub fn Dtype.parse(name: str) -> Option<Dtype> {
+    for d in DTYPES { if d.1 == name { return .Some(d.0) } }
+    .None
+}
+
+@derive(Eq, Show)
+pub struct Info { name: str, dtype: Dtype, shape: Vec<u64>, start: u64, end: u64 }
+
+/// What the header says. The tensors are in the order of their data, and offsets count from the start of the file.
+pub struct Header { tensors: Vec<Info>, metadata: Vec<(str, str)> }
+
+priv const MAX_HEADER: u64 = 100000000
+
+/// Reads and checks the header. The data itself stays in `file`.
+pub fn parse(file: [u8]) -> Header fails { Error } {
+    if file.len() < 8 { fail .HeaderTooSmall }
+    let head = std.bytes.Reader.new(file)
+    let size = head.u64_le() ?? fail .HeaderTooSmall
+    if size > MAX_HEADER { fail .HeaderTooLarge }
+    if size > file.len() - 8 { fail .Header }
+    let at = size + 8
+    let header = try { read_header(file[8..at], at)? } catch { std.json.Bad { .. } => fail .Header, _ => ? }
+    header.tensors.sort_by { (a: Info, b: Info) -> Ordering =>
+        let by_start = a.start.cmp(b.start)
+        if by_start == .Equal { a.end.cmp(b.end) } else { by_start }
+    }
+    for t in header.tensors {
+        if t.start != at || t.end < at { fail .Offsets }
+        if byte_count(t.dtype, t.shape)? != t.end - t.start { fail .Shape }
+        at = t.end
+    }
+    if at != file.len() { fail .Length }
+    header
+}
+
+priv fn read_header(json: [u8], base: u64) -> Header fails { Error, std.json.Bad } {
+    let tensors: Vec<Info> = []
+    let metadata: Vec<(str, str)> = []
+    let seen = Set.new<str>()
+    let fields = std.json.Cursor.new(json)
+    while fields.next_field()? is .Some(field) {
+        let name = field.key_str()?
+        if !seen.insert(name.clone()) { fail .Duplicate }
+        if name == "__metadata__" {
+            let entries = field.value
+            while entries.next_field()? is .Some(entry) { metadata.push((entry.key_str()?, entry.value.as_str()?)) }
+            continue
+        }
+        let dtype = Dtype.parse(field.value.field("dtype")?.as_str()?) ?? fail .Dtype
+        let shape = field.value.field("shape")?.decode<Vec<u64>>()?
+        let range = field.value.field("data_offsets")?.decode<Vec<u64>>()?
+        if range.len() != 2 { fail .Header }
+        if range[1] > std.u64.MAX - base || range[0] > range[1] { fail .Offsets }
+        tensors.push(Info { name, dtype, shape, start: base + range[0], end: base + range[1] })
+    }
+    Header { tensors, metadata }
+}
+
+priv fn byte_count(dtype: Dtype, shape: [u64]) -> u64 fails { Error } {
+    let n = dtype.size()
+    let empty = false
+    for d in shape {
+        // 0 を含む形でも、残りの次元の積があふれるものは crate と同じく受け付けない。
+        if d == 0 { empty = true } else {
+            if n > std.u64.MAX / d { fail .Shape }
+            n *= d
+        }
+    }
+    if empty { 0 } else { n }
+}
+
+pub fn Header.find(h: Header, name: str) -> view Info fails { Error } {
+    let i = h.tensors.find_index { t => t.name == name } ?? fail .Missing
+    h.tensors[i]
+}
+
+/// The bytes of a tensor in the file that the header came from.
+pub fn Info.bytes(t: Info, file: [u8]) -> [u8] from { file } { file[t.start..t.end] }
+
+/// The numbers of an F32, F16 or BF16 tensor.
+pub fn Info.to_f32(t: Info, file: [u8]) -> Vec<f32> fails { Error } {
+    let r = std.bytes.Reader.new(t.bytes(file))
+    let out = Vec.with_capacity<f32>((t.end - t.start) / t.dtype.size())
+    match t.dtype {
+        .F32 => { while r.u32_le() is .Some(x) { out.push(std.f32.from_bits(x)) } }
+        .F16 => { while r.u16_le() is .Some(x) { out.push(std.f16.from_bits(x).to_f32()) } }
+        .BF16 => { while r.u16_le() is .Some(x) { out.push(std.f32.from_bits(x.to_u32() << 16)) } }
+        _ => fail .Dtype
+    }
+    out
+}
+
+priv struct Entry { name: str, dtype: Dtype, shape: Vec<u64>, data: Vec<u8> }
+
+/// Collects tensors, then writes them in the order that the crate uses.
+pub struct Writer { priv entries: Vec<Entry> = [], priv metadata: Vec<(str, str)> = [] }
+
+pub fn Writer.new() -> Writer { Writer {} }
+
+pub fn Writer.metadata(mut w: Writer, key: str, value: str) { w.metadata.push((key.clone(), value.clone())) }
+
+pub fn Writer.push(mut w: Writer, name: str, dtype: Dtype, shape: [u64], data: [u8]) fails { Error } {
+    if byte_count(dtype, shape)? != data.len() { fail .Shape }
+    if name == "__metadata__" || w.entries.find_index({ e => e.name == name }).is_some() { fail .Duplicate }
+    w.entries.push(Entry { name: name.clone(), dtype, shape: shape.to_vec(), data: data.to_vec() })
+}
+
+pub fn Writer.push_f32(mut w: Writer, name: str, shape: [u64], data: [f32]) fails { Error } {
+    let bytes = Vec.with_capacity<u8>(data.len() * 4)
+    for x in data { bytes.push_u32_le(x.to_bits()) }
+    w.push(name, .F32, shape, bytes)?
+}
+
+pub fn Writer.finish(move w: Writer) -> Vec<u8> {
+    w.entries.sort_by { (a: Entry, b: Entry) -> Ordering =>
+        let by_type = b.dtype.rank().cmp(a.dtype.rank())
+        if by_type == .Equal { a.name.cmp(b.name) } else { by_type }
+    }
+    let head = std.bytes.Bytes.new()
+    head.push_byte('{')
+    if !w.metadata.is_empty() {
+        head.push_str("\"__metadata__\":{")
+        for i in 0..w.metadata.len() {
+            if i > 0 { head.push_byte(',') }
+            std.json.push_str(mut head, w.metadata[i].0)
+            head.push_byte(':')
+            std.json.push_str(mut head, w.metadata[i].1)
+        }
+        head.push_byte('}')
+    }
+    let at = 0u64
+    for e in w.entries {
+        if head.len() > 1 { head.push_byte(',') }
+        std.json.push_str(mut head, e.name)
+        head.push_str(":{\"dtype\":\"${e.dtype.name()}\",\"shape\":[")
+        for i in 0..e.shape.len() {
+            if i > 0 { head.push_byte(',') }
+            head.push_u64(e.shape[i])
+        }
+        head.push_str("],\"data_offsets\":[$at,${at + e.data.len()}]}")
+        at += e.data.len()
+    }
+    head.push_byte('}')
+    // ヘッダーの長さを 8 の倍数にし、データを 8 バイト境界から始める。
+    while head.len() % 8 != 0 { head.push_byte(' ') }
+    let out = std.bytes.Bytes.with_capacity(8 + head.len() + at)
+    out.push_u64_le(head.len())
+    out.push_bytes(head)
+    for e in w.entries { out.push_bytes(e.data) }
+    out.into_vec()
+}

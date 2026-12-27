@@ -1,0 +1,125 @@
+namespace autograd
+
+/// Fills the gradients of everything that `loss` was made from. `loss` has one element.
+pub fn Tape.backward(mut t: Tape, loss: Var) requires t.values[loss.id].data.len() == 1 { t.pull(loss, [1.0f32]) }
+
+/// Like `backward`, for a value of any shape, given the gradient of the loss with respect to it.
+pub fn Tape.pull(mut t: Tape, from_var: Var, seed: [f32]) requires seed.len() == t.values[from_var.id].data.len() {
+    for g in mut t.grads { for x in mut g { x = 0.0 } }
+    for i in 0..seed.len() { t.grads[from_var.id][i] = seed[i] }
+    for back in 0..from_var.id + 1 {
+        let id = from_var.id - back
+        // 自分の勾配と操作を取り出しておくと、入力の勾配に書き込める。
+        let g = std.mem.replace(mut t.grads[id], [])
+        let op = std.mem.replace(mut t.ops[id], .Leaf)
+        t.step(id, op, g)
+        t.ops[id] = move op
+        t.grads[id] = move g
+    }
+}
+
+priv fn Tape.step(mut t: Tape, id: u64, op: Op, g: [f32]) {
+    match op {
+        .Leaf => {}
+        .Linear { x, w } => {
+            let rows = t.values[x].rows
+            let inner = t.values[x].cols
+            let cols = t.values[w].rows
+            product(g, false, t.values[w].data, false, 1.0, mut t.grads[x], rows, cols, inner)
+            product(g, true, t.values[x].data, false, 1.0, mut t.grads[w], cols, rows, inner)
+        }
+        .Add { a, b } => {
+            axpy(1.0, g, mut t.grads[a])
+            let cols = t.values[a].cols
+            let (br, bc) = (t.values[b].rows, t.values[b].cols)
+            for i in 0..t.values[a].rows { for j in 0..cols { t.grads[b][repeated(br, bc, i, j)] += g[i * cols + j] } }
+        }
+        .Mul { a, b } => {
+            let cols = t.values[a].cols
+            let (br, bc) = (t.values[b].rows, t.values[b].cols)
+            for i in 0..t.values[a].rows {
+                for j in 0..cols {
+                    let at = i * cols + j
+                    let other = repeated(br, bc, i, j)
+                    t.grads[a][at] += g[at] * t.values[b].data[other]
+                    t.grads[b][other] += g[at] * t.values[a].data[at]
+                }
+            }
+        }
+        .Scale { x, by } => axpy(by, g, mut t.grads[x])
+        .Exp { x } => { for i in 0..g.len() { t.grads[x][i] += g[i] * t.values[id].data[i] } }
+        .Sigmoid { x } => {
+            for i in 0..g.len() {
+                let y = t.values[id].data[i]
+                t.grads[x][i] += g[i] * y * (1.0 - y)
+            }
+        }
+        .Silu { x } => {
+            for i in 0..g.len() {
+                let a = t.values[x].data[i]
+                let s = logistic(a)
+                t.grads[x][i] += g[i] * s * (1.0 + a * (1.0 - s))
+            }
+        }
+        .Softplus { x } => { for i in 0..g.len() { t.grads[x][i] += g[i] * logistic(t.values[x].data[i]) } }
+        .Unit { x, width, eps } => {
+            for run in 0..g.len() / width {
+                let (from, to) = (run * width, (run + 1) * width)
+                let a = t.values[x].data[from..to]
+                let y = t.values[id].data[from..to]
+                let by = 1.0 / std.f32.sqrt(dot(a, a) + eps)
+                let along = dot(g[from..to], y)
+                for j in 0..width { t.grads[x][from + j] += by * (g[from + j] - along * y[j]) }
+            }
+        }
+        .Columns { x, from, width } => {
+            let runs = t.values[x].data.len() / width
+            if runs > 0 {
+                let n = g.len() / runs
+                for run in 0..runs { for j in 0..n { t.grads[x][run * width + from + j] += g[run * n + j] } }
+            }
+        }
+        .Rows { x, ids } => {
+            let cols = t.values[x].cols
+            for i in 0..ids.len() { for j in 0..cols { t.grads[x][ids[i] * cols + j] += g[i * cols + j] } }
+        }
+        .Conv { x, w, steps } => {
+            let cols = t.values[x].cols
+            let size = t.values[w].cols
+            for i in 0..t.values[x].rows {
+                for back in 0..std.num.min(size, i % steps + 1) {
+                    for j in 0..cols {
+                        let weight = (j + 1) * size - 1 - back
+                        t.grads[x][(i - back) * cols + j] += g[i * cols + j] * t.values[w].data[weight]
+                        t.grads[w][weight] += g[i * cols + j] * t.values[x].data[(i - back) * cols + j]
+                    }
+                }
+            }
+        }
+        .Delta { q, k, v, beta, log_decay, steps, write, states } => {
+            let d = delta_backward(t, Var { id: q }, Var { id: k }, Var { id: v }, Var { id: beta }, Var { id: log_decay }, steps, write, states, g)
+            axpy(1.0, d.q, mut t.grads[q])
+            axpy(1.0, d.k, mut t.grads[k])
+            axpy(1.0, d.v, mut t.grads[v])
+            axpy(1.0, d.beta, mut t.grads[beta])
+            axpy(1.0, d.log_decay, mut t.grads[log_decay])
+        }
+        .Attention { q, k, v, heads, kv_heads, steps, weights } => {
+            let d = attention_backward(t.values[q], t.values[k], t.values[v], heads, kv_heads, steps, weights, g)
+            axpy(1.0, d.q, mut t.grads[q])
+            axpy(1.0, d.k, mut t.grads[k])
+            axpy(1.0, d.v, mut t.grads[v])
+        }
+        .Rope { x, width, rotary, theta, steps } => {
+            let turned = g.to_vec()
+            rotate(mut turned[..], t.values[x].cols, width, rotary, theta, steps, true)
+            axpy(1.0, turned, mut t.grads[x])
+        }
+        .CrossEntropy { x, targets, probs } => {
+            let cols = t.values[x].cols
+            let by = g[0] / targets.len().to_f32()
+            axpy(by, probs, mut t.grads[x])
+            for i in 0..targets.len() { t.grads[x][i * cols + targets[i]] -= by }
+        }
+    }
+}

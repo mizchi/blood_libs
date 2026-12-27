@@ -1,0 +1,69 @@
+namespace autograd
+
+/// AdamW, with the defaults of PyTorch except for the weight decay, which is 0.
+pub struct AdamW { lr: f32 = 0.001, beta1: f32 = 0.9, beta2: f32 = 0.999, eps: f32 = 0.00000001, decay: f32 = 0.0, priv slots: Vec<Moments> = [] }
+
+pub fn AdamW.new(lr: f32, decay: f32 = 0.0) -> AdamW { AdamW { lr, decay } }
+
+priv struct Moments { mean: Vec<f32>, square: Vec<f32>, steps: u64 }
+
+/// Updates one parameter. `slot` says which one it is, and must count up from 0 the first time.
+pub fn AdamW.step(mut o: AdamW, slot: u64, mut p: Tensor, grad: [f32]) requires slot <= o.slots.len() && grad.len() == p.data.len() {
+    if slot == o.slots.len() {
+        o.slots.push(Moments { mean: Vec.filled(grad.len(), 0.0f32), square: Vec.filled(grad.len(), 0.0f32), steps: 0 })
+    }
+    o.slots[slot].steps += 1
+    let n = o.slots[slot].steps.to_f32()
+    let first = 1.0 - std.f32.exp(n * std.f32.ln(o.beta1))
+    let second = 1.0 - std.f32.exp(n * std.f32.ln(o.beta2))
+    for i in 0..grad.len() {
+        let m = o.beta1 * o.slots[slot].mean[i] + (1.0 - o.beta1) * grad[i]
+        let v = o.beta2 * o.slots[slot].square[i] + (1.0 - o.beta2) * grad[i] * grad[i]
+        o.slots[slot].mean[i] = m
+        o.slots[slot].square[i] = v
+        p.data[i] = p.data[i] * (1.0 - o.lr * o.decay) - o.lr * (m / first) / (std.f32.sqrt(v / second) + o.eps)
+    }
+}
+
+/// Muon with Nesterov momentum, for the matrices inside a network. Embeddings, outputs and vectors belong to AdamW.
+pub struct Muon { lr: f32 = 0.02, momentum: f32 = 0.95, decay: f32 = 0.0, iterations: u64 = 5, priv slots: Vec<Vec<f32>> = [] }
+
+pub fn Muon.new(lr: f32, decay: f32 = 0.0) -> Muon { Muon { lr, decay } }
+
+/// Updates one parameter. `slot` says which one it is, and must count up from 0 the first time.
+pub fn Muon.step(mut o: Muon, slot: u64, mut p: Tensor, grad: [f32]) requires slot <= o.slots.len() && grad.len() == p.data.len() {
+    if slot == o.slots.len() { o.slots.push(Vec.filled(grad.len(), 0.0f32)) }
+    let ahead = Tensor.filled(p.rows, p.cols, 0.0)
+    for i in 0..grad.len() {
+        let m = o.momentum * o.slots[slot][i] + (1.0 - o.momentum) * grad[i]
+        o.slots[slot][i] = m
+        ahead.data[i] = (1.0 - o.momentum) * grad[i] + o.momentum * m
+    }
+    let turn = orthogonalize(ahead, o.iterations)
+    let lr = o.lr * std.f32.sqrt(std.num.max(1.0, p.rows.to_f32() / p.cols.to_f32()))
+    for i in 0..grad.len() { p.data[i] = p.data[i] * (1.0 - o.lr * o.decay) - lr * turn.data[i] }
+}
+
+/// Moves every singular value of `x` close to 1 with Newton-Schulz iterations. They end up between about 0.5 and 1.5, not at 1.
+pub fn orthogonalize(x: Tensor, iterations: u64) -> Tensor {
+    let tall = x.rows > x.cols
+    let n = std.num.min(x.rows, x.cols)
+    let m = std.num.max(x.rows, x.cols)
+    let y = Vec.filled(n * m, 0.0f32)
+    let by = 1.0 / std.num.max(std.f32.sqrt(dot(x.data, x.data)), 0.0000001)
+    for i in 0..n { for j in 0..m { y[i * m + j] = by * x.data[if tall { j * n + i } else { i * m + j }] } }
+    let gram = Vec.filled(n * n, 0.0f32)
+    let update = Vec.filled(n * n, 0.0f32)
+    for _ in 0..iterations {
+        product(y, false, y, true, 0.0, mut gram, n, m, n)
+        product(gram, false, gram, false, 0.0, mut update, n, n, n)
+        for i in 0..n * n { update[i] = 2.0315 * update[i] - 4.7750 * gram[i] }
+        for i in 0..n { update[i * n + i] += 3.4445 }
+        let next = Vec.filled(n * m, 0.0f32)
+        product(update, false, y, false, 0.0, mut next, n, n, m)
+        y = move next
+    }
+    let out = Tensor.filled(x.rows, x.cols, 0.0)
+    for i in 0..n { for j in 0..m { out.data[if tall { j * n + i } else { i * m + j }] = y[i * m + j] } }
+    out
+}
