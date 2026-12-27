@@ -62,6 +62,9 @@ metal-test:
 metal-bench:
     bash tests/metal/run.sh bench
 
+metal-demo *args:
+    bash tests/metal/run.sh demo "$@"
+
 wgpu-setup:
     bash tools/setup-wgpu.sh
 

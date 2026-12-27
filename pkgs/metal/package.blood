@@ -7,7 +7,7 @@ Package {
         macos: Link {
             c_sources: ["shim.m"]
             c_flags: ["-O2", "-fobjc-arc"]
-            frameworks: ["Foundation", "Metal"]
+            frameworks: ["Foundation", "Metal", "QuartzCore"]
         }
     }
 }

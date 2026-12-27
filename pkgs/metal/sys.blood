@@ -85,6 +85,13 @@ pub extern service Gpu {
     priv fn draw(e: u64, kind: u32, first: u32, count: u32, instances: u32) = "bmtl_draw"
     priv fn draw_indexed(e: u64, kind: u32, count: u32, b: u64, offset: u64, instances: u32) = "bmtl_draw_indexed"
 
+    priv fn layer(d: u64, format: u32, vsync: u32, readable: u32) -> u64 = "bmtl_layer"
+    priv fn layer_resize(l: u64, w: u32, h: u32) = "bmtl_layer_resize"
+    priv fn layer_vsync(l: u64, vsync: u32) = "bmtl_layer_vsync"
+    priv fn layer_next(l: u64) -> u64 = "bmtl_layer_next"
+    priv fn drawable_texture(d: u64) -> u64 = "bmtl_drawable_texture"
+    priv fn present(c: u64, d: u64) = "bmtl_present"
+
     priv fn event(d: u64) -> u64 = "bmtl_event"
     priv fn event_value(e: u64) -> u64 = "bmtl_event_value"
     priv fn event_set(e: u64, value: u64) = "bmtl_event_set"

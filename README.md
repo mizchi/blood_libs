@@ -4,7 +4,7 @@ My personal collection of libraries for [Blood](https://blood-lang.org/) 0.0.25.
 
 | | [My picks](#my-picks) | [Ports of the top crates](#ports-of-the-top-crates) |
 |---|---|---|
-| What is in it | 44 packages | 182 crates from crates.io, as 157 packages |
+| What is in it | 45 packages | 182 crates from crates.io, as 157 packages |
 | How they were chosen | By hand: libraries I keep reaching for, and that seemed to suit Blood | By rank: from the most downloaded crates, those that Blood does not already cover |
 | How they were made | Ported from my MoonBit libraries, or written here | Ported mechanically, going down the ranking |
 
@@ -61,8 +61,9 @@ The libraries I reach for out of habit, as far as they seemed to suit Blood.
 | [`geom3d`](pkgs/geom3d) | 3D vectors, quaternions, matrices, transforms, cameras and frustum tests | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/kagura) |
 | [`scene3d`](pkgs/scene3d) | Procedural meshes, skeletal animation, inverse kinematics, particles and scene culling | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/kagura) |
 | [`game_audio`](pkgs/game_audio) | WAV decoding, stereo mixing, resampling, effects, crossfades and spatial audio | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/kagura) |
-| [`metal`](pkgs/metal) | Compute, copies, textures and offscreen rendering with Metal on macOS | Written here, after [metal](https://crates.io/crates/metal) and [objc2-metal](https://crates.io/crates/objc2-metal) |
+| [`metal`](pkgs/metal) | Compute, copies, textures and rendering with Metal on macOS | Written here, after [metal](https://crates.io/crates/metal) and [objc2-metal](https://crates.io/crates/objc2-metal) |
 | [`metal_mps`](pkgs/metal_mps) | Matrix products, blur and scaling with Metal Performance Shaders | Written here, after [objc2-metal-performance-shaders](https://crates.io/crates/objc2-metal-performance-shaders) |
+| [`metal_window`](pkgs/metal_window) | A macOS window for Metal with keyboard and mouse input | Written here, after [raw-window-metal](https://crates.io/crates/raw-window-metal) |
 | [`wgpu`](pkgs/wgpu) | Native WebGPU bindings, adapter selection and device limits | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/wgpu) |
 | [`wgpu_render`](pkgs/wgpu_render) | Automatic sprite atlases, 3D scenes, shadows, skinning, MSAA, HDR post-processing and image readback | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/native) |
 | [`wgpu_glfw`](pkgs/wgpu_glfw) | X11 window, input and presentation for the GPU renderer | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/native) |

@@ -411,3 +411,35 @@ test "events order two queues and are visible to the host" {
         assert out[0] == 122 && event.value() == 2
     }
 }
+
+test "a layer without a window hands out drawables of the asked size" {
+    provide { Gpu } {
+        let d = Device.system_default()?
+        defer d.close()
+        let q = d.queue()?
+        defer q.close()
+        assert try { d.layer(.R8)?.close(); false } catch { Error.Create { .. } => true, _ => false }
+        let copy = d.buffer(256 * 8)?
+        defer copy.close()
+        for readable in [true, false] {
+            let l = d.layer(.Bgra8, false, readable)?
+            defer l.close()
+            assert try { l.resize(0, 8)?; false } catch { Error.Bounds => true, _ => false }
+            for size in [16u32, 32, 16, 16, 16, 16] {
+                l.resize(size, 8)?
+                let c = q.commands()?
+                let .Some(next) = l.next() else { c.discard(); assert false; return }
+                let (w, h, _) = next.texture.size()
+                let b = c.render(Pass.color(next.texture, .Some([1.0, 0.0, 0.0, 1.0]))).end().blit()
+                b.texture_to_buffer(next.texture, copy, 0, 256)
+                let done = b.end()
+                done.present(move next)
+                let refused = try { let _ = done.run()?; "" } catch { Error.Encode { call, .. } => call, _ => "other" }
+                assert w == size && h == 8 && refused == if readable { "" } else { "Blit.texture_to_buffer" }
+                let pixel = [0u8, 0, 0, 0]
+                copy.read_bytes(256 * 7 + 4 * 15, mut pixel)?
+                assert pixel == [0u8, 0, 255, 255]
+            }
+        }
+    }
+}

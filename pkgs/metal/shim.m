@@ -2,6 +2,7 @@
 //  - Objective-C のメッセージ、記述子、値渡しの構造体
 //  - 返すオブジェクトは +1 の参照。Blood 側が bmtl_release で 1 回だけ放す
 #import <Metal/Metal.h>
+#import <QuartzCore/CAMetalLayer.h>
 
 #define KEEP(x) ((uint64_t)(__bridge_retained void *)(x))
 #define AS(type, h) ((__bridge type)(void *)(h))
@@ -212,7 +213,7 @@ uint64_t bmtl_texture(uint64_t d, const TextureDesc *in) {
 void bmtl_texture_info(uint64_t h, TextureDesc *out) {
     id<MTLTexture> t = AS(id<MTLTexture>, h);
     *out = (TextureDesc){(uint32_t)t.pixelFormat, (uint32_t)t.width, (uint32_t)t.height, (uint32_t)t.mipmapLevelCount,
-                         (uint32_t)t.sampleCount, (uint32_t)t.usage, t.storageMode != MTLStorageModeShared};
+                         (uint32_t)t.sampleCount, (uint32_t)t.usage, (t.storageMode != MTLStorageModeShared) | (t.framebufferOnly ? 2 : 0)};
 }
 void bmtl_texture_write(uint64_t t, uint32_t level, uint32_t w, uint32_t h, uint64_t row, const uint8_t *data, size_t length) {
     (void)length;
@@ -315,6 +316,25 @@ void bmtl_draw_indexed(uint64_t e, uint32_t kind, uint32_t count, uint64_t b, ui
     [RENDER(e) drawIndexedPrimitives:(MTLPrimitiveType)kind indexCount:count indexType:MTLIndexTypeUInt32
                          indexBuffer:AS(id<MTLBuffer>, b) indexBufferOffset:offset instanceCount:instances];
 }
+
+// ---- 画面 ---------------------------------------------------------------
+
+uint64_t bmtl_layer(uint64_t d, uint32_t format, uint32_t vsync, uint32_t readable) {
+    @autoreleasepool {
+        CAMetalLayer *l = [CAMetalLayer layer];
+        l.device = AS(id<MTLDevice>, d);
+        l.pixelFormat = (MTLPixelFormat)format;
+        l.framebufferOnly = !readable;
+        l.displaySyncEnabled = vsync;
+        return KEEP(l);
+    }
+}
+#define LAYER(l) AS(CAMetalLayer *, l)
+void bmtl_layer_resize(uint64_t l, uint32_t w, uint32_t h) { @autoreleasepool { LAYER(l).drawableSize = CGSizeMake(w, h); } }
+void bmtl_layer_vsync(uint64_t l, uint32_t vsync) { @autoreleasepool { LAYER(l).displaySyncEnabled = vsync; } }
+uint64_t bmtl_layer_next(uint64_t l) { @autoreleasepool { return KEEP([LAYER(l) nextDrawable]); } }
+uint64_t bmtl_drawable_texture(uint64_t d) { @autoreleasepool { return KEEP(AS(id<CAMetalDrawable>, d).texture); } }
+void bmtl_present(uint64_t c, uint64_t d) { @autoreleasepool { [AS(id<MTLCommandBuffer>, c) presentDrawable:AS(id<CAMetalDrawable>, d)]; } }
 
 // ---- 同期 ---------------------------------------------------------------
 

@@ -1,0 +1,142 @@
+/// Metal で描く macOS のウィンドウと、キーとマウスの入力。
+namespace metal_window
+
+@repr(C) @derive(Copy)
+struct State {
+    width: u32 = 0, height: u32 = 0, closed: u32 = 0, minimized: u32 = 0, occluded: u32 = 0, focused: u32 = 0
+    x: f64 = 0.0, y: f64 = 0.0
+}
+
+pub extern service Cocoa {
+    priv fn main_thread() -> u32 = "bwin_main_thread"
+    priv fn open(layer: u64, title: [u8], width: u32, height: u32, activate: u32) -> u64 = "bwin_open"
+    priv fn close(w: u64) = "bwin_close"
+    priv fn poll() = "bwin_poll"
+    priv fn state(w: u64, mut out: State) = "bwin_state"
+    priv fn take(w: u64, mut held: [u64], mut pressed: [u64], mut buttons: u64, mut clicks: u64, mut dx: f64, mut dy: f64) = "bwin_take"
+    priv fn set_title(w: u64, title: [u8]) = "bwin_set_title"
+    priv fn set_size(w: u64, width: u32, height: u32) = "bwin_set_size"
+    priv fn fullscreen(w: u64) = "bwin_fullscreen"
+}
+
+@derive(Eq, Show)
+pub enum Error {
+    /// AppKit は最初のスレッドでしか使えない。
+    MainThread
+    Open
+}
+
+/// キーの番号。`wgpu_glfw` と同じ。英字と数字は ASCII の大文字。
+pub const KEY_SPACE: u32 = 32
+pub const KEY_ESCAPE: u32 = 256
+pub const KEY_ENTER: u32 = 257
+pub const KEY_TAB: u32 = 258
+pub const KEY_RIGHT: u32 = 262
+pub const KEY_LEFT: u32 = 263
+pub const KEY_DOWN: u32 = 264
+pub const KEY_UP: u32 = 265
+pub const KEY_SHIFT: u32 = 340
+pub const KEY_CONTROL: u32 = 341
+pub const KEY_OPTION: u32 = 342
+pub const KEY_COMMAND: u32 = 343
+pub const MOUSE_LEFT: u32 = 0
+pub const MOUSE_RIGHT: u32 = 1
+pub const MOUSE_MIDDLE: u32 = 2
+
+@derive(Copy, Eq, Show)
+pub struct Options {
+    format: metal.Format = .Bgra8
+    vsync: bool = true
+    /// 出す前の絵を `metal.Blit` で読めるようにする。
+    readable: bool = false
+    /// 切ると、ほかのウィンドウの後ろに開き、キーの入力先も変えない。
+    activate: bool = true
+}
+
+pub linear struct Window {
+    priv raw: u64
+    layer: metal.Layer
+    /// 画素の数。Retina の画面では `open` に渡した数の 2 倍になる。
+    width: u32
+    height: u32
+    /// 最小化されているか、ほかのウィンドウに完全に隠れている。描いても画面には出ないので、休んでよい。画面のロック中も true。
+    hidden: bool
+    focused: bool
+    keys: game_loop.Buttons
+    mouse: game_loop.Buttons
+    /// 左上から数えた画素。
+    mouse_x: f64
+    mouse_y: f64
+    wheel_x: f64
+    wheel_y: f64
+    priv keyboard: game_loop.PressLatch
+    priv pointer: game_loop.PressLatch
+    priv minimized: bool
+}
+
+/// `width` と `height` は点の数。
+pub fn Window.open(d: metal.Device, title: str, width: u32, height: u32, options: Options = Options {}) -> Window
+    needs { metal.Gpu, Cocoa } fails { metal.Error, Error } {
+    if Cocoa.main_thread() == 0 { fail Error.MainThread }
+    if width == 0 || height == 0 || width > 16384 || height > 16384 { fail Error.Open }
+    let layer = d.layer(options.format, options.vsync, options.readable)?
+    let raw = Cocoa.open(layer.as_raw(), title, width, height, if options.activate { 1 } else { 0 })
+    if raw == 0 { layer.close(); fail Error.Open }
+    let w = Window {
+        raw: raw, layer: layer, width: 0, height: 0, hidden: false, focused: false, minimized: false
+        keys: game_loop.Buttons.new(), mouse: game_loop.Buttons.new(), mouse_x: 0.0, mouse_y: 0.0, wheel_x: 0.0, wheel_y: 0.0
+        keyboard: game_loop.PressLatch {}, pointer: game_loop.PressLatch {}
+    }
+    let _ = w.poll_events()
+    w
+}
+
+pub fn Window.close(move w: Window) needs { metal.Gpu, Cocoa } {
+    let Window { raw, layer, .. } = w
+    Cocoa.close(raw)
+    layer.close()
+}
+
+/// 表示ごとに 1 回。閉じるボタンか Command+Q が押されていれば false。
+pub fn Window.poll_events(mut w: Window) -> bool needs { metal.Gpu, Cocoa } {
+    Cocoa.poll()
+    let s = State {}
+    Cocoa.state(w.raw, mut s)
+    if s.width != w.width || s.height != w.height {
+        w.width = s.width
+        w.height = s.height
+        // 大きさが 0 のときは `next` が何も返さない。
+        let _ = try { w.layer.resize(s.width, s.height)? } catch { _ => {} }
+    }
+    w.minimized = s.minimized != 0
+    w.hidden = w.minimized || s.occluded != 0
+    w.focused = s.focused != 0
+    w.mouse_x = s.x
+    w.mouse_y = s.y
+    s.closed == 0
+}
+
+/// 更新ごとに 1 回。間に押して離したキーと、回したホイールの量は、次の 1 回だけに渡す。
+pub fn Window.capture(mut w: Window) needs { Cocoa } {
+    Cocoa.take(w.raw, mut w.keyboard.held, mut w.keyboard.pressed, mut w.pointer.held[0], mut w.pointer.pressed[0], mut w.wheel_x, mut w.wheel_y)
+    w.keyboard.take(mut w.keys)
+    w.pointer.take(mut w.mouse)
+}
+
+/// 表示と更新が 1 対 1 のときの近道。
+pub fn Window.poll(mut w: Window) -> bool needs { metal.Gpu, Cocoa } {
+    let open = w.poll_events()
+    w.capture()
+    open
+}
+
+/// 次に描く画像。最小化しているあいだなど、出せないときは `.None`。
+pub fn Window.next(w: Window) -> Option<metal.Drawable> needs { metal.Gpu } {
+    if w.minimized || w.width == 0 || w.height == 0 { return .None }
+    w.layer.next()
+}
+
+pub fn Window.set_title(w: Window, title: str) needs { Cocoa } { Cocoa.set_title(w.raw, title) }
+/// 点の数。次の `poll_events` で `width` と `height` に反映する。
+pub fn Window.set_size(w: Window, width: u32, height: u32) needs { Cocoa } { Cocoa.set_size(w.raw, width, height) }
+pub fn Window.toggle_fullscreen(w: Window) needs { Cocoa } { Cocoa.fullscreen(w.raw) }

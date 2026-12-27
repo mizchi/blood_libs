@@ -1,0 +1,11 @@
+Package {
+    name: "metal_demo"
+    caps: [.Stdio, .Clock, .Env, .Scheduler]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "metal", allow_ffi: true }
+        Dep { name: "metal_window", allow_ffi: true }
+        Dep { name: "game_loop" }
+        Dep { name: "png", caps: [.Scheduler] }
+    ]
+}
