@@ -1,0 +1,139 @@
+/// Runs trained layers one step at a time, without a tape. What a layer has to remember is kept in a state.
+namespace autograd
+
+/// Fixed in size, however many steps there were.
+pub struct DeltaState { priv recent: Vec<f32>, priv memory: Vec<f32> }
+
+pub fn DeltaState.new(s: LayerSize) -> DeltaState requires s.conv > 0 && s.heads > 0 {
+    let dim = s.hidden / s.heads
+    DeltaState { recent: Vec.filled((s.conv - 1) * s.hidden * 3, 0.0f32), memory: Vec.filled(s.heads * dim * dim, 0.0f32) }
+}
+
+pub fn DeltaState.bytes(m: DeltaState) -> u64 { (m.recent.len() + m.memory.len()) * 4 }
+
+/// Grows by one key and one value for each step.
+pub struct AttentionState { priv keys: Vec<f32> = [], priv values: Vec<f32> = [], priv steps: u64 = 0 }
+
+pub fn AttentionState.new() -> AttentionState { AttentionState {} }
+
+pub fn AttentionState.bytes(m: AttentionState) -> u64 { (m.keys.len() + m.values.len()) * 4 }
+
+/// The next step of `Tape.layer`, for one sequence. `p` is in the order of `layer_params`.
+pub fn DeltaState.step(mut m: DeltaState, s: LayerSize, p: [Tensor], x: [f32]) -> Vec<f32> requires p.len() == 14 && x.len() == s.hidden {
+    let dim = s.hidden / s.heads
+    let h = normed(x, p[0].data, s.eps)
+    let mixed = times(p[6], h)
+    let qkv = conv_step(mut m.recent, p[2], mixed)
+    for y in mut qkv { y *= logistic(y) }
+    let beta = times(p[5], h)
+    let rate = times(p[4], h)
+    let gate = times(p[7], h)
+    let y = Vec.filled(s.hidden, 0.0f32)
+    let u = Vec.filled(dim, 0.0f32)
+    for head in 0..s.heads {
+        let from = head * dim
+        let memory = m.memory.items.slice_mut(from * dim, (from + dim) * dim)
+        let keep = std.f32.exp(-std.f32.exp(p[1].data[head]) * soft_plus(rate[head] + p[3].data[head]))
+        for c in mut memory { c *= keep }
+        to_unit(mut qkv.items.slice_mut(from, from + dim))
+        to_unit(mut qkv.items.slice_mut(s.hidden + from, s.hidden + from + dim))
+        let key = qkv[s.hidden + from..s.hidden + from + dim]
+        let value = qkv[s.hidden * 2 + from..s.hidden * 2 + from + dim]
+        for c in 0..dim { u[c] = value[c] }
+        for r in 0..dim { axpy(-key[r], memory[r * dim..(r + 1) * dim], mut u) }
+        let b = logistic(beta[head])
+        for r in 0..dim { axpy(b * key[r], u, mut memory[r * dim..(r + 1) * dim]) }
+        let out = y.items.slice_mut(from, from + dim)
+        // q を √dim で割る分は、直後の正規化の eps にだけ現れる。
+        let by = 1.0 / std.f32.sqrt(dim.to_f32())
+        for r in 0..dim { axpy(by * qkv[from + r], memory[r * dim..(r + 1) * dim], mut out) }
+        rms(mut out, s.eps)
+        for c in 0..dim { out[c] *= p[8].data[c] * gate[from + c] * logistic(gate[from + c]) }
+    }
+    let mid = times(p[9], y)
+    axpy(1.0, x, mut mid)
+    fed(s, mid, p[13], p[10], p[11], p[12])
+}
+
+/// The next step of `Tape.attention_layer`, for one sequence. `p` is in the order of `attention_params`.
+pub fn AttentionState.step(mut m: AttentionState, s: LayerSize, a: AttentionSize, p: [Tensor], x: [f32]) -> Vec<f32>
+    requires p.len() == 11 && x.len() == s.hidden {
+    let d = a.head_dim
+    let h = normed(x, p[0].data, s.eps)
+    let both = times(p[9], h)
+    let q = Vec.with_capacity<f32>(a.heads * d)
+    for head in 0..a.heads { for y in normed(both[head * d * 2..(head * 2 + 1) * d], p[8].data, s.eps) { q.push(y) } }
+    let wide = times(p[6], h)
+    let k = Vec.with_capacity<f32>(a.kv_heads * d)
+    for head in 0..a.kv_heads { for y in normed(wide[head * d..(head + 1) * d], p[5].data, s.eps) { k.push(y) } }
+    rotate(mut q, a.heads * d, d, a.rotary, a.theta, 1, m.steps, false)
+    rotate(mut k, a.kv_heads * d, d, a.rotary, a.theta, 1, m.steps, false)
+    for y in k { m.keys.push(y) }
+    for y in times(p[10], h) { m.values.push(y) }
+    m.steps += 1
+    let row = a.kv_heads * d
+    let y = Vec.filled(a.heads * d, 0.0f32)
+    let weights = Vec.filled(m.steps, 0.0f32)
+    let by = 1.0 / std.f32.sqrt(d.to_f32())
+    for head in 0..a.heads {
+        let g = head * a.kv_heads / a.heads * d
+        let query = q[head * d..(head + 1) * d]
+        for j in 0..m.steps { weights[j] = by * dot(query, m.keys[j * row + g..j * row + g + d]) }
+        softmax(mut weights)
+        let out = y.items.slice_mut(head * d, (head + 1) * d)
+        for j in 0..m.steps { axpy(weights[j], m.values[j * row + g..j * row + g + d], mut out) }
+        for c in 0..d { out[c] *= logistic(both[(head * 2 + 1) * d + c]) }
+    }
+    let mid = times(p[7], y)
+    axpy(1.0, x, mut mid)
+    fed(s, mid, p[4], p[1], p[2], p[3])
+}
+
+/// W x, for one row.
+pub fn times(w: Tensor, x: [f32]) -> Vec<f32> requires w.cols == x.len() {
+    let out = Vec.with_capacity<f32>(w.rows)
+    for i in 0..w.rows { out.push(dot(w.data[i * w.cols..(i + 1) * w.cols], x)) }
+    out
+}
+
+/// `Tape.norm` for one row.
+pub fn normed(x: [f32], w: [f32], eps: f32) -> Vec<f32> requires x.len() == w.len() {
+    let y = x.to_vec()
+    rms(mut y, eps)
+    for i in 0..y.len() { y[i] *= 1.0 + w[i] }
+    y
+}
+
+priv fn rms(mut y: [f32], eps: f32) {
+    let by = 1.0 / std.f32.sqrt(dot(y, y) / y.len().to_f32() + eps)
+    for c in mut y { c *= by }
+}
+
+priv fn to_unit(mut y: [f32]) {
+    let by = 1.0 / std.f32.sqrt(dot(y, y) + 0.000001)
+    for c in mut y { c *= by }
+}
+
+priv fn fed(s: LayerSize, x: [f32], norm: Tensor, down: Tensor, gate: Tensor, up: Tensor) -> Vec<f32> {
+    let h = normed(x, norm.data, s.eps)
+    let a = times(gate, h)
+    let b = times(up, h)
+    for i in 0..a.len() { a[i] *= logistic(a[i]) * b[i] }
+    let y = times(down, a)
+    axpy(1.0, x, mut y)
+    y
+}
+
+/// `recent` holds the last `w.cols - 1` rows, oldest first.
+priv fn conv_step(mut recent: Vec<f32>, w: Tensor, x: [f32]) -> Vec<f32> {
+    let n = x.len()
+    let out = Vec.filled(n, 0.0f32)
+    for back in 1..w.cols { for j in 0..n { out[j] += recent[(w.cols - 1 - back) * n + j] * w.data[(j + 1) * w.cols - 1 - back] } }
+    for j in 0..n { out[j] += x[j] * w.data[(j + 1) * w.cols - 1] }
+    if w.cols > 1 {
+        for i in n..recent.len() { recent[i - n] = recent[i] }
+        let last = recent.len() - n
+        for j in 0..n { recent[last + j] = x[j] }
+    }
+    out
+}

@@ -141,10 +141,13 @@ pub fn Tape.silu(mut t: Tape, x: Var) -> Var {
     record(mut t, .Silu { x: x.id }, out)
 }
 
+@inline
+priv fn soft_plus(x: f32) -> f32 { std.num.max(x, 0.0) + std.f32.ln(1.0 + std.f32.exp(-x.abs())) }
+
 /// ln(1 + eˣ)
 pub fn Tape.softplus(mut t: Tape, x: Var) -> Var {
     let out = t.values[x.id].clone()
-    for y in mut out.data { y = std.num.max(y, 0.0) + std.f32.ln(1.0 + std.f32.exp(-y.abs())) }
+    for y in mut out.data { y = soft_plus(y) }
     record(mut t, .Softplus { x: x.id }, out)
 }
 

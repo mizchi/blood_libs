@@ -112,7 +112,7 @@ priv fn Tape.step(mut t: Tape, id: u64, op: Op, g: [f32]) {
         }
         .Rope { x, width, rotary, theta, steps } => {
             let turned = g.to_vec()
-            rotate(mut turned[..], t.values[x].cols, width, rotary, theta, steps, true)
+            rotate(mut turned[..], t.values[x].cols, width, rotary, theta, steps, 0, true)
             axpy(1.0, turned, mut t.grads[x])
         }
         .CrossEntropy { x, targets, probs } => {

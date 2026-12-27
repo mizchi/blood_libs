@@ -39,6 +39,7 @@ assert (w.data[0] - 2.0).abs() < 0.01
 | `Tape.delta_rule` | Linear attention through a memory that forgets at a learned rate and replaces the value under a key |
 | `Tape.attention`, `Tape.rope` | Softmax attention over the past, with shared key and value heads, and rotary positions |
 | `Tape.layer`, `Tape.attention_layer` | The Gated DeltaNet and the softmax decoder layers of [Qwen3.5](https://huggingface.co/Qwen/Qwen3.5-0.8B), with the names of its checkpoints |
+| `DeltaState`, `AttentionState` | Run the same layers one step at a time after the training, without a tape |
 | Optimizers | [Muon](https://kellerjordan.github.io/posts/muon/) for the matrices inside a network, AdamW for the rest |
 
 ## Why the delta rule
@@ -58,23 +59,40 @@ Guessing gives 6.3%. The task is too short to need the decay, and too small to t
 
 ## Mixing both kinds of attention
 
-Qwen3.5 puts one softmax layer after every three Gated DeltaNet layers. `just charlm` trains such a stack of four layers to predict the next character of the documents of this repository (about 51,000 characters), next to stacks of only one kind. The table is for text that was not in the training, after 400 steps with Muon, as the mean of three seeds. Lower is better.
+Qwen3.5 puts one softmax layer after every three Gated DeltaNet layers. `just charlm` trains such a stack of four layers to predict the next character of the documents of this repository (about 51,000 characters), next to stacks of only one kind. It then reads 5,646 characters that were not in the training, one at a time.
 
-| Layers | Parameters | Bits per character |
-| --- | ---: | ---: |
-| 3 linear + 1 softmax | 192,936 | 2.59 |
-| 4 linear | 198,304 | 2.61 |
-| 4 softmax | 176,832 | 2.55 |
+What a layer carries from one character to the next is its memory. That of linear attention has a fixed size. Softmax attention keeps a key and a value for every character and looks at all of them each time. `just charlm --speed` measures this, here in microseconds for one character on an Apple M3 Pro, the faster of two runs:
 
-The three are about equally good here. Windows of 64 characters are too short to show what linear attention is for, a memory that does not grow with the text. The models are also still weak: counting which character follows the last two gives 2.89 bits, and the last three 2.42. The first model writes text like this:
+| Layers | After 64 | After 1,024 | After 16,384 | Memory after 16,384 |
+| --- | ---: | ---: | ---: | ---: |
+| 3 linear + 1 softmax | 37 | 58 | 578 | 4.2 MB |
+| 4 linear | 23 | 23 | 23 | 0.026 MB |
+| 4 softmax | 18 | 152 | 2,978 | 16.8 MB |
+
+The next table shows how well the models predict, in bits per character (lower is better). The memory is cleared every 64 or 512 characters, or never. All were trained for 400 steps of 1,024 characters with Muon, and the numbers are the mean of three seeds.
+
+| Layers | Trained on windows of | Cleared every 64 | Every 512 | Never |
+| --- | ---: | ---: | ---: | ---: |
+| 3 linear + 1 softmax | 64 | 2.58 | 2.60 | 2.65 |
+| 4 linear | 64 | 2.61 | 2.55 | 2.54 |
+| 4 softmax | 64 | 2.52 | 3.59 | 4.84 |
+| 3 linear + 1 softmax | 512 | 2.69 | 2.59 | 2.58 |
+| 4 linear | 512 | 2.70 | 2.60 | 2.59 |
+| 4 softmax | 512 | 2.92 | 2.80 | 4.07 |
+
+- Within its window, softmax attention is as good as the others or better.
+- Past the window it was trained on, the stack of only softmax layers fails, because it meets distances it has never seen. Forgetting the oldest characters would avoid that. Linear attention goes on without such a limit.
+- The mix keeps its quality at any length, but its one softmax layer still grows with the text. These texts do not show a gain in quality from that layer.
+
+The models are weak: counting which character follows the last two gives 2.89 bits, and the last three 2.42. This is how the mix writes:
 
 > The callers a stray all it the calls of the move the rare compilers and the program was 1.9 to 1.1.1 times as long.
 
-It takes 1 to 1.5 minutes on an Apple M3 Pro. `just charlm FILE...` learns from other files.
+Training takes 1 to 4 minutes, depending on the window and on what else the machine does. `just charlm --window 512 FILE...` learns from other files.
 
 ## Compared with PyTorch
 
-- The outputs of both kinds of layer and all of their gradients match `Qwen3_5DecoderLayer` of transformers 5.27.1 to within 1e-5 of the largest number in each.
+- The outputs of both kinds of layer and all of their gradients match `Qwen3_5DecoderLayer` of transformers 5.27.1 to within 1e-5 of the largest number in each. So do the outputs one step at a time.
 - Three steps of both optimizers match `torch.optim` 2.16.0 to within 1e-5. PyTorch rounds to bfloat16 inside Muon. This package uses FP32, and so does the reference it was compared with.
 - `just recall-check` loads weights trained in Blood into transformers. The scores differed by 1.2e-6 of the largest one, and all 256 answers were the same.
 
@@ -82,7 +100,7 @@ It takes 1 to 1.5 minutes on an Apple M3 Pro. `just charlm FILE...` learns from 
 
 ## Limits
 
-Only matrices, FP32 and one thread per tape. `delta_rule` keeps the memory of every step for the way back, which takes `rows × columns² / heads × 8` bytes. Attention keeps no keys and values between calls, so writing text runs the whole window again for each character.
+Only matrices, FP32 and one thread per tape. `delta_rule` keeps the memory of every step for the way back, which takes `rows × columns² / heads × 8` bytes.
 
 ## Licence
 
