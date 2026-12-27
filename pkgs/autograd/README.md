@@ -99,14 +99,16 @@ Time for one update of 1,024 characters, which includes the forward pass, the ba
 
 | Layers | Window | Blood | Blood, Accelerate | PyTorch, 1 thread | PyTorch, 6 threads | PyTorch, GPU (mps) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 3 linear + 1 softmax | 64 | 117 | 48 | 29 | 33 | 18 |
-| 4 linear | 64 | 122 | 53 | 34 | 34 | 18 |
-| 4 softmax | 64 | 94 | 34 | 14 | 18 | 15 |
-| 3 linear + 1 softmax | 512 | 131 | 64 | 39 | 44 | 28 |
-| 4 linear | 512 | 121 | 52 | 41 | 47 | 32 |
-| 4 softmax | 512 | 159 | 101 | 31 | 24 | 15 |
+| 3 linear + 1 softmax | 64 | 88 | 20 | 29 | 31 | 18 |
+| 4 linear | 64 | 91 | 22 | 34 | 33 | 18 |
+| 4 softmax | 64 | 83 | 14 | 14 | 18 | 15 |
+| 3 linear + 1 softmax | 512 | 109 | 23 | 38 | 41 | 28 |
+| 4 linear | 512 | 91 | 22 | 41 | 45 | 31 |
+| 4 softmax | 512 | 163 | 25 | 31 | 24 | 16 |
 
-In Blood alone, six tenths of the time go to the matrix products of [`blas`](../blas). `just charlm --accelerate` and `just recall --accelerate` give them to `cblas_sgemm` of Apple's Accelerate, which PyTorch also uses, and train 1.6 to 2.5 times as fast. The rest of the gap is the backward pass element by element, `exp`, and attention, which Blood computes one key at a time.
+Blood computes attention as matrix products for each sequence and head, and the operations on elements eight at a time, with an `exp` of its own for eight lanes. Most of the rest of its time goes to matrix products. `just charlm --accelerate` and `just recall --accelerate` give them to `cblas_sgemm` of Apple's Accelerate, as PyTorch does, and then Blood is as fast as PyTorch on one thread or faster.
+
+Gated DeltaNet runs one step at a time. transformers splits a sequence into chunks and turns most of the work into matrix products. In an experiment with Accelerate, the forward pass of 1,024 steps with four heads took the same time both ways for heads of 16 columns, as in these models, and half the time in chunks of 64 for heads of 64 columns. Qwen3.5 has heads of 128 columns.
 
 The losses of Blood and PyTorch are the same to within 1e-5 at first. Rounding differences then grow, to 2e-2 after 30 updates for the stack of linear layers with windows of 64, and stay below 1e-5 for the others. `just charlm-bench` repeats the measurement.
 

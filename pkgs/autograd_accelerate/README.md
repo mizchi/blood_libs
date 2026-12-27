@@ -13,6 +13,6 @@ provide { autograd_accelerate.Native, autograd_accelerate.Accelerate } {
 }
 ```
 
-`autograd_accelerate.available()` tells whether the products go to Accelerate. The layer calls `cblas_sgemm` for row-major FP32 matrices, which is what PyTorch uses on macOS. It trains the models of `just charlm` [1.6 to 2.5 times as fast](../autograd#speed). The results differ from those in Blood only by rounding.
+`autograd_accelerate.available()` tells whether the products go to Accelerate. The layer calls `cblas_sgemm` for row-major FP32 matrices, which is what PyTorch uses on macOS. It trains the models of `just charlm` [4 to 6.5 times as fast](../autograd#speed). The results differ from those in Blood only by rounding.
 
 Run `blood test pkgs/autograd_accelerate --engine native`.

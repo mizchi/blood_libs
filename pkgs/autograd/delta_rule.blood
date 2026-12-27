@@ -22,19 +22,22 @@ pub fn Tape.delta_rule(mut t: Tape, q: Var, k: Var, v: Var, beta: Var, log_decay
     // 減衰させた直後の記憶と、書き込んだ後の記憶を、逆伝播のために全部の時刻で残す。
     let states = Vec.filled(rows * s.heads * s.state() * 2, 0.0f32)
     let u = Vec.filled(s.dv, 0.0f32)
+    let (none, added) = (Vec.filled(s.state(), 0.0f32), Vec.filled(s.state(), 0.0f32))
     for i in 0..rows {
         for h in 0..s.heads {
             let at = (i * s.heads + h) * s.state() * 2
             if i % steps > 0 {
                 let before = at - s.heads * s.state() * 2 + s.state()
-                let d = std.f32.exp(t.values[log_decay.id].data[i * s.heads + h])
-                for c in 0..s.state() { states[at + c] = d * states[before + c] }
+                shifted(mut states[..], at, before, std.f32.exp(t.values[log_decay.id].data[i * s.heads + h]), none)
             }
             let key = t.values[k.id].data[(i * s.heads + h) * s.dk..(i * s.heads + h + 1) * s.dk]
             t.written(s, i * s.heads + h, k, v, beta, write, states[at..at + s.state()], mut u)
             for r in 0..s.dk {
-                for c in 0..s.dv { states[at + s.state() + r * s.dv + c] = states[at + r * s.dv + c] + key[r] * u[c] }
+                let row = added.items.slice_mut(r * s.dv, (r + 1) * s.dv)
+                std.slice.fill(mut row, 0.0f32)
+                axpy(key[r], u, mut row)
             }
+            shifted(mut states[..], at + s.state(), at, 1.0, added)
             let query = t.values[q.id].data[(i * s.heads + h) * s.dk..(i * s.heads + h + 1) * s.dk]
             let y = out.data.items.slice_mut((i * s.heads + h) * s.dv, (i * s.heads + h + 1) * s.dv)
             for r in 0..s.dk { axpy(query[r], states[at + s.state() + r * s.dv..at + s.state() + (r + 1) * s.dv], mut y) }
@@ -52,9 +55,9 @@ priv fn Tape.shape_of(t: Tape, k: Var, v: Var, beta: Var, steps: u64) -> Shape {
 priv fn Tape.written(t: Tape, s: Shape, cell: u64, k: Var, v: Var, beta: Var, write: Write, state: [f32], mut u: [f32]) {
     let key = t.values[k.id].data[cell * s.dk..(cell + 1) * s.dk]
     let value = t.values[v.id].data[cell * s.dv..(cell + 1) * s.dv]
-    for c in 0..s.dv { u[c] = value[c] }
+    let _ = std.slice.copy_from(mut u, value)
     if write == .Replace { for r in 0..s.dk { axpy(-key[r], state[r * s.dv..(r + 1) * s.dv], mut u) } }
-    for x in mut u { x *= t.values[beta.id].data[cell] }
+    scale(t.values[beta.id].data[cell], mut u)
 }
 
 priv struct DeltaGrads { q: Vec<f32>, k: Vec<f32>, v: Vec<f32>, beta: Vec<f32>, log_decay: Vec<f32> }
@@ -73,9 +76,10 @@ priv fn delta_backward(t: Tape, q: Var, k: Var, v: Var, beta: Var, log_decay: Va
     let pull = Vec.filled(s.heads * s.state(), 0.0f32)
     let u = Vec.filled(s.dv, 0.0f32)
     let gu = Vec.filled(s.dv, 0.0f32)
+    let unit_u = Vec.filled(s.dv, 0.0f32)
     for back in 0..rows {
         let i = rows - 1 - back
-        if i % steps == steps - 1 { for x in mut pull { x = 0.0 } }
+        if i % steps == steps - 1 { std.slice.fill(mut pull[..], 0.0f32) }
         for h in 0..s.heads {
             let cell = i * s.heads + h
             let at = cell * s.state() * 2
@@ -87,7 +91,7 @@ priv fn delta_backward(t: Tape, q: Var, k: Var, v: Var, beta: Var, log_decay: Va
             let b = t.values[beta.id].data[cell]
             t.written(s, cell, k, v, beta, write, before, mut u)
             let big = pull.items.slice_mut(h * s.state(), (h + 1) * s.state())
-            for x in mut gu { x = 0.0 }
+            std.slice.fill(mut gu[..], 0.0f32)
             for r in 0..s.dk {
                 g.q[cell * s.dk + r] = dot(after[r * s.dv..(r + 1) * s.dv], gy)
                 axpy(query[r], gy, mut big[r * s.dv..(r + 1) * s.dv])
@@ -95,12 +99,11 @@ priv fn delta_backward(t: Tape, q: Var, k: Var, v: Var, beta: Var, log_decay: Va
                 axpy(key[r], big[r * s.dv..(r + 1) * s.dv], mut gu)
             }
             // β が 0 でも勾配は 0 ではないので、u を β で割らずに v − Sᵀk を作り直す。
-            let unit_u = Vec.filled(s.dv, 0.0f32)
-            for c in 0..s.dv { unit_u[c] = t.values[v.id].data[cell * s.dv + c] }
+            let _ = std.slice.copy_from(mut unit_u[..], t.values[v.id].data[cell * s.dv..(cell + 1) * s.dv])
             if write == .Replace { for r in 0..s.dk { axpy(-key[r], before[r * s.dv..(r + 1) * s.dv], mut unit_u) } }
             g.beta[cell] = dot(gu, unit_u)
-            for x in mut gu { x *= b }
-            for c in 0..s.dv { g.v[cell * s.dv + c] = gu[c] }
+            scale(b, mut gu[..])
+            let _ = std.slice.copy_from(mut g.v.items.slice_mut(cell * s.dv, (cell + 1) * s.dv), gu)
             if write == .Replace {
                 for r in 0..s.dk {
                     g.k[cell * s.dk + r] -= dot(before[r * s.dv..(r + 1) * s.dv], gu)
@@ -108,9 +111,9 @@ priv fn delta_backward(t: Tape, q: Var, k: Var, v: Var, beta: Var, log_decay: Va
                 }
             }
             g.log_decay[cell] = dot(big, before)
-            let d = std.f32.exp(t.values[log_decay.id].data[cell])
-            for x in mut big { x *= d }
+            scale(std.f32.exp(t.values[log_decay.id].data[cell]), mut big)
         }
     }
     g
 }
+

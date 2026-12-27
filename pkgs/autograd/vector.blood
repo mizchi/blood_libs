@@ -87,3 +87,27 @@ priv fn logistics(x: [f32], mut s: [f32]) requires x.len() == s.len() {
     }
     for j in i..x.len() { s[j] = 1.0 / (1.0 + std.f32.exp(-x[j])) }
 }
+
+/// x ← αx
+@inline
+priv fn scale(alpha: f32, mut x: [f32]) {
+    let by = std.simd.f32x8.splat(alpha)
+    let i = 0u64
+    while x.len() - i >= 8 {
+        (std.simd.f32x8.load_slice(x, i) * by).store_slice(mut x, i)
+        i += 8
+    }
+    for j in i..x.len() { x[j] *= alpha }
+}
+
+/// xs[to..to + n] ← α xs[from..from + n] + y, where y has n elements and the two ranges do not overlap.
+priv fn shifted(mut xs: [f32], to: u64, from: u64, alpha: f32, y: [f32])
+    requires (to + y.len() <= from || from + y.len() <= to) && to + y.len() <= xs.len() && from + y.len() <= xs.len() {
+    let by = std.simd.f32x8.splat(alpha)
+    let i = 0u64
+    while y.len() - i >= 8 {
+        (std.simd.f32x8.load_slice(xs, from + i) * by + std.simd.f32x8.load_slice(y, i)).store_slice(mut xs, to + i)
+        i += 8
+    }
+    for j in i..y.len() { xs[to + j] = alpha * xs[from + j] + y[j] }
+}
