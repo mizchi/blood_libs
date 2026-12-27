@@ -4,7 +4,7 @@ Package {
     entry: "blood_libs.main"
     ffi: Ffi {}
     deps: [
-        Dep { name: "autograd" }
+        Dep { name: "autograd", caps: [.Scheduler] }
         Dep { name: "distr" }
         Dep { name: "flatbuffers" }
         Dep { name: "kv_store", caps: [.Fs] }

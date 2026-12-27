@@ -8,6 +8,8 @@ Written here, for [Blood](https://blood-lang.org/) 0.0.25. The products come fro
 blood pkg add github:mizchi/blood_libs@autograd-v0.1.0 --path pkgs/autograd
 ```
 
+Add `blas` and `autograd` with `--caps Scheduler`, which `blas` asks for because of its parallel routines. Training itself runs without a task pool.
+
 ```blood
 // Learn y = 2x.
 let w = autograd.Tensor.filled(1, 1, 0.0)
