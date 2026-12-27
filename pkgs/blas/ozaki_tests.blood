@@ -87,3 +87,40 @@ test "safe signed accumulator boundary and depth fallback" {
     w.dgemm(1.0, s.bind(a[..]), s.transpose().bind(a[..]), 0.0, mut c, Layout.row_major(1, 1))?
     assert c[0] == 131072.0 && w.last == .Fallback(.Depth)
 }
+
+test "4 by 4 INT8 tile matches individual signed dots for each pitch" {
+    for pitch in [32u64, 96, 512] {
+        let stride = pitch * 3
+        let x = [(((i * 101 + 7 + i / stride) % 256).to_i64() - 128).to_i8() for i in 0..stride * 4]
+        let y = [(((i * 53 + 17) % 251).to_i64() - 128).to_i8() for i in 0..stride * 4]
+        let dots = dot4x4(x[pitch..], y[pitch..], stride, pitch)
+        for i in 0..4u64 {
+            for j in 0..4u64 {
+                let l = pitch + i * stride
+                let r = pitch + j * stride
+                assert dots[4 * i + j] == int8_dot(x[l..l + pitch], y[r..r + pitch])
+            }
+        }
+    }
+}
+
+test "exact tiles and fringe keep distinct row and column shifts through cancellation" {
+    let w = Workspace.new()
+    w.kernel = .OzakiExact
+    let s = Layout.row_major(7, 3)
+    let x: Vec<f64> = []
+    let y: Vec<f64> = []
+    let scale = [1.0f64, -2.0, 4.0, -8.0, 16.0, -32.0, 64.0]
+    for v in scale {
+        x.push(36028797018963968.0 * v)
+        x.push(v)
+        x.push(-36028797018963968.0 * v)
+        for _ in 0..3 { y.push(v) }
+    }
+    let c = [std.f64.NAN; 49]
+    w.dgemm(1.0, s.bind(x[..]), s.transpose().bind(y[..]), 0.0, mut c, Layout.row_major(7, 7))?
+    assert w.last == .Ozaki(15)
+    for i in 0..7 {
+        for j in 0..7 { assert c[i * 7 + j] == scale[i] * scale[j] }
+    }
+}

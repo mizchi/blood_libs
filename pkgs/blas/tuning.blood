@@ -1,0 +1,89 @@
+namespace blas
+
+/// FP64 blocking sizes and minimum multiply-adds per parallel band.
+@derive(Copy, Eq, Show)
+pub struct Tuning {
+    mc: u64 = 24
+    kc: u64 = 128
+    nc: u64 = 512
+    min_work: u64 = 32768
+}
+
+// Keep every block nonempty and cap the scratch needed by custom settings.
+pub fn Tuning.normalized(t: Tuning) -> Tuning {
+    Tuning {
+        mc: std.num.min(256u64, std.num.max(4u64, t.mc)) / 4 * 4
+        kc: std.num.min(512u64, std.num.max(1u64, t.kc))
+        nc: std.num.min(4096u64, std.num.max(8u64, t.nc)) / 8 * 8
+        min_work: t.min_work
+    }
+}
+
+/// Measure the host with the current task pool. This is opt-in and runs
+/// independently of the caller's operands, kernel policy and last route.
+pub fn Workspace.autotune(mut w: Workspace, workers: u64) -> Tuning
+    needs { std.tasks.Tasks } fails { Error } {
+    provide { Portable } { w.autotune_using(workers)? }
+}
+
+pub fn Workspace.autotune_using(mut w: Workspace, workers: u64) -> Tuning
+    needs { std.tasks.Tasks, TileKernel } fails { Error } {
+    let probe = Workspace.new()
+    probe.kernel = .Packed
+    // Include both an aligned and an uneven problem. Reuse the same buffers
+    // for every candidate. Timing includes packing and dispatch.
+    let values = [((i * 17) % 251 + 1).to_f64() / 256.0 for i in 0..512*256u64]
+    let out = Vec.filled(values.len(), 0.0f64)
+    let best = Tuning {}
+    let fastest = std.u64.MAX
+    for config in [Tuning {},
+                   Tuning { mc: 16, kc: 64, nc: 128 },
+                   Tuning { mc: 32, kc: 96, nc: 256 },
+                   Tuning { mc: 32, kc: 128, nc: 512 },
+                   Tuning { mc: 48, kc: 128, nc: 256 },
+                   Tuning { mc: 64, kc: 128, nc: 512 },
+                   Tuning { mc: 32, kc: 256, nc: 512 },
+                   Tuning { mc: 64, kc: 256, nc: 256 }] {
+        probe.tuning = config
+        let large = probe.measure(values[..], mut out.view_of_mut(), 256, 512, 256, workers)?
+        let odd = probe.measure(values[..], mut out.view_of_mut(), 137, 263, 151, workers)?
+        let score = large + 4 * odd
+        if score < fastest {
+            best = config
+            fastest = score
+        }
+    }
+    let width = std.tasks.Tasks.width()
+    let limit = if workers == 0 { width } else { std.num.min(width, workers) }
+    if limit > 1 {
+        probe.tuning = Tuning { min_work: 0, ..best }
+        let threshold = 0u64
+        for n in [48u64, 80, 128, 192] {
+            let single = probe.measure(values[..], mut out.view_of_mut(), n, n, n, 1)?
+            let parallel = probe.measure(values[..], mut out.view_of_mut(), n, n, n, workers)?
+            if parallel < single { break }
+            threshold = (1 + (n - 1) / limit) * n * n
+        }
+        best.min_work = threshold
+    }
+    w.tuning = best
+    best
+}
+
+// Warm each configuration before taking the median. The input matrix
+// dimensions differ but both fit the fixed calibration buffer.
+fn Workspace.measure(mut w: Workspace, input: [f64], mut c: [f64], m: u64, n: u64, k: u64, workers: u64) -> u64
+    needs { std.tasks.Tasks, TileKernel } fails { Error } {
+    let a = Layout.row_major(m, k).bind(input)
+    let b = Layout.row_major(k, n).bind(input)
+    let dst = Layout.row_major(m, n)
+    let times: Vec<u64> = []
+    for round in 0..4 {
+        let start = std.perf.now_ns()
+        w.dgemm_using(1.0, a, b, 0.0, mut c, dst, workers)?
+        let elapsed = std.perf.now_ns() - start
+        if round != 0 { times.push(elapsed) }
+    }
+    times.sort()
+    times[1]
+}

@@ -2,14 +2,14 @@ namespace blas
 
 /// Maximum number of independent row bands. Zero requests the entire pool.
 /// Keep the full reduction in one task so worker count cannot change the sum.
-fn band_height(s: Layout, k: u64, workers: u64) -> u64 needs { std.tasks.Tasks } {
+fn band_height(s: Layout, k: u64, workers: u64, min_work: u64) -> u64 needs { std.tasks.Tasks } {
     let width = std.tasks.Tasks.width()
     let count = if workers == 0 { width } else { std.num.min(workers, width) }
     if count < 2 || s.rows < 2 || s.cols == 0 || k == 0 { return s.rows }
     if s.rs <= (s.cols - 1) * s.cs { return s.rows }
     let limit = std.num.min(count, s.rows)
     let height = 1 + (s.rows - 1) / limit
-    if height <= 32768 / k / s.cols { return s.rows }
+    if height <= min_work / k / s.cols { return s.rows }
     height
 }
 
@@ -20,6 +20,11 @@ fn Layout.band(s: Layout, start: u64, count: u64) -> Layout {
 /// Like dgemm, with at most workers independent tasks on the caller's pool.
 pub fn Workspace.dgemm_parallel(mut w: Workspace, alpha: f64, a: Matrix<f64>, b: Matrix<f64>, beta: f64, mut c: [f64], out: Layout, workers: u64)
     needs { std.tasks.Tasks } fails { Error } {
+    provide { Portable } { w.dgemm_using(alpha, a, b, beta, mut c, out, workers)? }
+}
+
+pub fn Workspace.dgemm_using(mut w: Workspace, alpha: f64, a: Matrix<f64>, b: Matrix<f64>, beta: f64, mut c: [f64], out: Layout, workers: u64)
+    needs { std.tasks.Tasks, TileKernel } fails { Error } {
     w.kernel.check()?
     w.last = .Native
     validate(a, b, c.len(), out)?
@@ -33,8 +38,8 @@ pub fn Workspace.dgemm_parallel(mut w: Workspace, alpha: f64, a: Matrix<f64>, b:
 }
 
 fn Workspace.parallel(mut w: Workspace, alpha: f64, a: Matrix<f64>, b: Matrix<f64>, beta: f64, mut c: [f64], out: Layout, workers: u64)
-    needs { std.tasks.Tasks } {
-    let rows = band_height(out, a.layout.cols, workers)
+    needs { std.tasks.Tasks, TileKernel } {
+    let rows = band_height(out, a.layout.cols, workers, w.tuning.min_work)
     if rows == out.rows {
         w.multiply(alpha, a.layout, b.layout, .Some((a.data, b.data)), beta, mut c, out)
         return
@@ -49,15 +54,11 @@ fn Workspace.parallel(mut w: Workspace, alpha: f64, a: Matrix<f64>, b: Matrix<f6
             .Err(reason) => w.last = .Fallback(reason)
         }
     }
-    // The last band may be too short to select the same kernel on its own.
-    let kernel = w.kernel.resolve(out.rows, out.cols, a.layout.cols)
-    let end = out.index(out.rows - 1, out.cols - 1) + 1
-    std.tasks.par_for_chunks_mut(mut c[out.offset..end], rows * out.rs, |i: u64, mut band: [f64]| -> () {
-        let local = Workspace { kernel: kernel }
-        let left = a.layout.band(i * rows, rows)
-        let dst = Layout { offset: 0, rows: left.rows, ..out }
-        local.native(alpha, left, b.layout, .Some((a.data, b.data)), beta, mut band, dst)
-    })
+    if w.kernel.resolve(out.rows, out.cols, a.layout.cols) == .Direct {
+        w.native(alpha, a.layout, b.layout, .Some((a.data, b.data)), beta, mut c, out)
+        return
+    }
+    w.shared_product(a.layout, b.layout, .Some((a.data, b.data)), alpha, beta, mut c, out, rows)
 }
 
 pub fn sgemm_parallel(alpha: f32, a: Matrix<f32>, b: Matrix<f32>, beta: f32, mut c: [f32], out: Layout, workers: u64)
@@ -71,7 +72,7 @@ pub fn sgemm_parallel(alpha: f32, a: Matrix<f32>, b: Matrix<f32>, beta: f32, mut
 
 fn single_parallel(alpha: f32, a: Matrix<f32>, b: Matrix<f32>, beta: f32, mut c: [f32], out: Layout, workers: u64)
     needs { std.tasks.Tasks } {
-    let rows = band_height(out, a.layout.cols, workers)
+    let rows = band_height(out, a.layout.cols, workers, 32768)
     if rows == out.rows { single(alpha, a, b, beta, mut c, out); return }
     let end = out.index(out.rows - 1, out.cols - 1) + 1
     std.tasks.par_for_chunks_mut(mut c[out.offset..end], rows * out.rs, |i: u64, mut band: [f32]| -> () {
@@ -92,10 +93,15 @@ fn Product.parallel_write(p: Product, alpha: f64, beta: f64, mut c: [f64], out: 
 /// owns full rows of the lower panel, including the multipliers it reads.
 pub fn Workspace.update_trailing_parallel(mut w: Workspace, mut data: [f64], s: Layout, k: u64, row: u64, col: u64, workers: u64)
     needs { std.tasks.Tasks } fails { Error } {
+    provide { Portable } { w.update_trailing_using(mut data, s, k, row, col, workers)? }
+}
+
+pub fn Workspace.update_trailing_using(mut w: Workspace, mut data: [f64], s: Layout, k: u64, row: u64, col: u64, workers: u64)
+    needs { std.tasks.Tasks, TileKernel } fails { Error } {
     w.kernel.check()?
     w.last = .Native
     let .Some((a, b, dst)) = trailing(s, k, row, col, data.len())? else { return }
-    let rows = band_height(dst, k, workers)
+    let rows = band_height(dst, k, workers, w.tuning.min_work)
     let last = dst.index(0, dst.cols - 1)
     if rows == dst.rows || a.rs <= last - a.offset || w.kernel.resolve(dst.rows, dst.cols, k) == .Direct {
         w.multiply(-1.0, a, b, .None, 1.0, mut data, dst)
@@ -111,26 +117,83 @@ pub fn Workspace.update_trailing_parallel(mut w: Workspace, mut data: [f64], s: 
             .Err(reason) => w.last = .Fallback(reason)
         }
     }
+    w.shared_product(a, b, .None, -1.0, 1.0, mut data, dst, rows)
+}
+
+// A slab is a sequence of contiguous KC panels. Workers pack disjoint
+// panels, then all row bands read them in the same reduction order.
+fn pack_shared(mut slab: [[f64; 8]], data: [f64], b: Layout, p0: u64, j0: u64,
+    pitch: u64, cols: u64, kc: u64, bands: u64) needs { std.tasks.Tasks } {
+    let groups = (cols + 7) / 8
+    if pitch <= kc {
+        if slab.len() < 4096 {
+            pack_b(mut slab, data, b, p0, j0, pitch, cols)
+        } else {
+            let count = 1 + (groups - 1) / bands
+            std.tasks.par_for_chunks_mut(mut slab, count * pitch, |i: u64, mut chunk: [[f64; 8]]| -> () {
+                let j = i * count * 8
+                pack_b(mut chunk, data, b, p0, j0 + j, pitch, std.num.min(cols - j, count * 8))
+            })
+        }
+        return
+    }
+    let strip = (1 + (pitch - 1) / kc / bands) * kc
+    std.tasks.par_for_chunks_mut(mut slab, strip * groups, |i: u64, mut chunk: [[f64; 8]]| -> () {
+        let p = 0u64
+        let length = chunk.len() / groups
+        while p < length {
+            let depth = std.num.min(length - p, kc)
+            pack_b(mut chunk[p * groups..(p + depth) * groups], data, b, p0 + i * strip + p, j0, depth, cols)
+            p += depth
+        }
+    })
+}
+
+fn Workspace.shared_product(mut w: Workspace, a: Layout, b: Layout, inputs: Option<([f64], [f64])>,
+    alpha: f64, beta: f64, mut data: [f64], dst: Layout, rows: u64) needs { std.tasks.Tasks, TileKernel } {
+    let config = w.tuning.normalized()
+    let bands = 1 + (dst.rows - 1) / rows
     let end = dst.index(dst.rows - 1, dst.cols - 1) + 1
+    let start = if inputs is .Some(_) { dst.offset } else { a.offset }
+    let source: Option<[f64]> = if inputs is .Some(pair) { .Some(pair.0) } else { .None }
+    let pool = std.sync.Mutex.new(move w.scratch)
     let j0 = 0u64
     while j0 < dst.cols {
-        let cols = std.num.min(NC, dst.cols - j0)
-        let p0 = 0u64
-        while p0 < k {
-            let depth = std.num.min(KC, k - p0)
-            pack_b(mut w.right, data, b, p0, j0, depth, cols)
-            let shared = w.right[..]
-            std.tasks.par_for_chunks_mut(mut data[a.offset..end], rows * a.rs, |i: u64, mut band: [f64]| -> () {
-                let count = std.num.min(rows, a.rows - rows * i)
-                let src = Layout { rows: count, offset: 0, ..a }
-                let out = Layout { rows: count, offset: dst.offset - a.offset, ..dst }
-                let buffer: Vec<[f64; 4]> = []
-                packed_rows(mut buffer, shared, .None, src, p0, j0, depth, cols, -1.0, 1.0, mut band, out)
+        let cols = std.num.min(config.nc, dst.cols - j0)
+        let groups = (cols + 7) / 8
+        // Keep up to 2 MiB of B, or one complete KC block if larger.
+        let blocks = std.num.max(1u64, 32768 / groups / config.kc)
+        let base = 0u64
+        while base < a.cols {
+            let pitch = std.num.min(a.cols - base, blocks * config.kc)
+            let size = groups * pitch
+            ensure_right(mut w.right, size)
+            let panel = w.right.view_of_mut()
+            if inputs is .Some(pair) { pack_shared(mut panel[0..size], pair.1, b, base, j0, pitch, cols, config.kc, bands) }
+            else { pack_shared(mut panel[0..size], data, b, base, j0, pitch, cols, config.kc, bands) }
+            let shared = panel[0..size]
+            let origin = base
+            let first = j0
+            std.tasks.par_for_chunks_mut(mut data[start..end], rows * dst.rs, |i: u64, mut band: [f64]| -> () {
+                let left = a.band(i * rows, rows)
+                let src = if source is .Some(_) { left } else { Layout { offset: 0, ..left } }
+                let out = Layout { rows: left.rows, offset: dst.offset - start, ..dst }
+                // Only ownership transfers use the lock. No packing or math runs under it.
+                let buffer = pool.with { mut buffers => buffers.pop() ?? [] }
+                let p = 0u64
+                while p < pitch {
+                    let depth = std.num.min(config.kc, pitch - p)
+                    packed_rows(mut buffer, shared[p * groups..(p + depth) * groups], source, src, origin + p, first, depth, cols,
+                        config.mc, alpha, beta, mut band, out)
+                    p += depth
+                }
+                pool.with { mut buffers => buffers.push(move buffer) }
             })
-            p0 += depth
+            base += pitch
         }
         j0 += cols
     }
+    w.scratch = std.sync.Mutex.into_inner(move pool)
 }
 
 fn prepare_parallel(kernel: Kernel, a: Matrix<f64>, b: Matrix<f64>, workers: u64) -> Product

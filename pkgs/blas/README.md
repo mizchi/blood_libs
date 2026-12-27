@@ -31,11 +31,13 @@ Strides are unsigned. Elements must be distinct, including for input views. Bind
 
 Triangular solves take the triangle of the view **after** transposition. Use `.Unit` to ignore the stored diagonal. `.NonUnit` reports the first zero diagonal as `Singular(index)`. Transpose both operands for a right-side solve.
 
+For column-major A, `dtrsm` and `dtrsv` propagate each solved entry along its column, updating four FP64 values per SIMD operation. Contiguous RHS columns are updated in place. For up to eight strided RHS columns of length 32 or more, the solver reuses a single temporary column. Other layouts use the general loop. Backward substitution in the column kernel accumulates contributions in descending order, so the last few bits can differ from the general loop.
+
 ## Repeated products
 
 Reuse `let work = blas.Workspace.new()` and call `work.dgemm(...)?` with the same arguments as `blas.dgemm`. The workspace retains its packing buffers. Set `work.kernel` to `.Direct` or `.Packed` to force a path for comparison. The default `.Auto` skips packing on small or thin products.
 
-The packed path blocks M, K and N at 24, 128 and 512 and accumulates a 4 × 8 tile in eight SIMD registers. Column-major outputs use the transposed product. The first K block applies β and subsequent blocks add to it. `schur` and `update_trailing` let [lapack](../lapack) update disjoint regions of one buffer without allocating a copy of the trailing matrix. Single precision uses a separate direct 4 × 8 SIMD loop for contiguous rows and a scalar path for irregular strides.
+By default the packed path blocks M, K and N at 24, 128 and 512 and accumulates a 4 × 8 tile in eight SIMD registers. Column-major outputs use the transposed product. The first K block applies β and subsequent blocks add to it. `schur` and `update_trailing` let [lapack](../lapack) update disjoint regions of one buffer without allocating a copy of the trailing matrix. Single precision uses a separate direct 4 × 8 SIMD loop for contiguous rows and a scalar path for irregular strides.
 
 ## Parallel products
 
@@ -53,9 +55,21 @@ assert c == [14.0, 32.0, 32.0, 77.0]
 
 Set `BLOOD_THREADS=4` before startup to size the pool. The final argument limits the number of concurrent tasks. Use zero for the whole pool or one for serial execution. `blas.sgemm_parallel` takes the same arguments with FP32 data. Each task owns complete output rows or columns, keeping the reduction order independent of the worker count. Small products and layouts with interleaved output bands run serially.
 
+Packed parallel DGEMM and in-place LU updates pack each slab of B once. All output bands share it read-only. The workspace keeps the B buffer and a pool of A buffers for reuse across calls. Only taking and returning a buffer requires a lock. The slab holds up to 2 MiB of B or a complete KC × NC panel if that is larger. Each concurrent band can retain up to MC × KC doubles for A. The next call repacks its inputs, even when their shape is unchanged.
+
+## Host tuning
+
+Inside a task pool, call `let settings = work.autotune(4)?` once before repeated products. This benchmarks eight FP64 configurations on two shapes, then compares serial and parallel timings on small squares to select a threshold. It uses synthetic inputs and keeps the selected settings in `work.tuning`. Copy that value to another workspace to reuse it. Recalibrate when changing CPU, backend or worker count. Timings include packing and task dispatch and can be sensitive to host load.
+
+The default is `blas.Tuning { mc: 24, kc: 128, nc: 512, min_work: 32768 }`. `min_work` counts multiply-adds per band. Manual settings are normalized to MC in 4..256 in multiples of four, KC in 1..512 and NC in 8..4096 in multiples of eight. Changing KC can change the low bits of FP64 results by regrouping the sum. With fixed settings each element retains the same K order across thread counts.
+
+For an explicitly provided `blas.TileKernel`, use `work.autotune_using(workers)?` and `work.dgemm_using(..., workers)?`. See [the optional AVX-512 backend](../blas_avx512) for a complete example. The ordinary APIs always use the portable backend.
+
 ## Ozaki-II for DGEMM
 
 Set `work.kernel` before either serial or parallel DGEMM. The [playground Ozaki-II experiment](https://github.com/mizchi/playground/tree/main/2026-12-20-linalg-lib-design/ozaki) inspired this portable SIMD implementation. It uses signed INT8 dot products with INT32 accumulation. It requires no AMX instructions.
+
+Each full 4 × 4 output tile reuses four row vectors and four column vectors across 16 dot products for each modulus. The remaining rows and columns of a task use individual SIMD dot products. Both paths reconstruct the signed result in the same modulus order.
 
 - `.Ozaki(16)` requests a fixed number of pairwise coprime moduli. Values from 8 through 16 are valid. Any other count returns `Error.Moduli` before writing. Smaller counts trade precision for fewer integer products. Even at 16, a wide exponent range within one row of A or column of B can truncate small values toward zero.
 - `.OzakiExact` chooses the smallest count that preserves every input bit needed for the product. If no count fits, it runs packed FP64 for the whole product. This guarantee covers conversion to integers. The dot product rounds once to FP64 after reconstruction, then α and β are applied in FP64.

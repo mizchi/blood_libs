@@ -23,6 +23,12 @@ let lu = lapack.getrf(mut a, s)?
 lapack.getrs(s.bind(a), lu, mut b, rhs)?
 ```
 
+## LU storage
+
+When allocating a matrix for in-place LU, `lapack.lu_layout(m, n)` returns a column-major layout. For a positive multiple of 512 rows and at least two columns, it inserts one extra double per column to avoid a 4 KiB stride multiple. Allocate `s.cs * s.cols` entries and populate only the logical matrix via `s.index(i, j)`. Existing buffers keep their supplied layout. The FP64 path of `solve` uses this layout for its private factor copy, including after a mixed-precision fallback.
+
+Column-major LU swaps rows immediately within the active panel. At the panel boundary it applies the recorded pivots to the remaining columns in elimination order, one column at a time. The same pivot vector is used by `getrs` and `getrs_transposed`.
+
 ## Parallel LU
 
 Use the same inputs as above for an in-place solve. Provide a task pool in `main` or a test from a package with the `.Scheduler` capability.
@@ -36,6 +42,8 @@ provide { std.tasks.PoolTasks } {
 ```
 
 For factorization alone use `lapack.getrf_parallel(mut a, s, mut work, 4)?`. The worker limit follows the [BLAS pool conventions](../blas#parallel-products). Recursive LU parallelizes the trailing matrix updates. Pivot selection, small panels and triangular solves retain their serial order. Small problems may see no speedup.
+
+A [calibrated workspace](../blas#host-tuning) also controls blocking and parallel dispatch for LU. `getrf_using` and `gesv_using` select the caller's `blas.TileKernel` for the recursive trailing updates above the 48-pivot cutoff. The small recursive base case and triangular solves stay portable. See [blas_avx512](../blas_avx512).
 
 Setting `work.kernel = .Ozaki(16)` or `.OzakiExact` applies the [Ozaki-II policy](../blas#ozaki-ii-for-dgemm) to GEMM updates, including those in `getrf_with`. Each update makes its own conversion decision. `work.last` describes only the latest update. Check the residuals when using fixed counts because truncation can change pivots or the solution.
 

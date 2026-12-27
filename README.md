@@ -4,7 +4,7 @@ My personal collection of libraries for [Blood](https://blood-lang.org/) 0.0.25.
 
 | | [My picks](#my-picks) | [Ports of the top crates](#ports-of-the-top-crates) |
 |---|---|---|
-| What is in it | 34 packages | 182 crates from crates.io, as 157 packages |
+| What is in it | 35 packages | 182 crates from crates.io, as 157 packages |
 | How they were chosen | By hand: libraries I keep reaching for, and that seemed to suit Blood | By rank: from the most downloaded crates, those that Blood does not already cover |
 | How they were made | Ported from my MoonBit libraries, or written here | Ported mechanically, going down the ranking |
 
@@ -49,6 +49,7 @@ The libraries I reach for out of habit, as far as they seemed to suit Blood.
 | [`snapshot`](pkgs/snapshot) | Saves the contents of `kv_store` as FlatBuffers, and looks keys up in them | Written here |
 | [`plan`](pkgs/plan) | Finish times and the critical path of tasks that depend on each other | Written here |
 | [`blas`](pkgs/blas) | Strided dense matrix views, vector operations, triangular solves, parallel SIMD GEMM and Ozaki-II | [Linear algebra design](https://github.com/mizchi/playground/tree/main/2026-12-20-linalg-lib-design) |
+| [`blas_avx512`](pkgs/blas_avx512) | Optional AVX-512 FP64 kernel with runtime CPU dispatch | Written here |
 | [`lapack`](pkgs/lapack) | Parallel pivoted LU, mixed precision, Cholesky, QR, least squares and symmetric eigenpairs | [Linear algebra design](https://github.com/mizchi/playground/tree/main/2026-12-20-linalg-lib-design) |
 | [`game_loop`](pkgs/game_loop) | Frame pacing, input bindings, tweens, animation time and seeded random numbers | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/kagura) |
 | [`pathfinding`](pkgs/pathfinding) | A* paths, weighted reachability and line traversal on rectangular grids | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/kagura) |
@@ -71,7 +72,7 @@ The libraries I reach for out of habit, as far as they seemed to suit Blood.
 
 ### Dense linear algebra
 
-[`blas`](pkgs/blas) and [`lapack`](pkgs/lapack) provide serial and parallel CPU operations in pure Blood. The default DGEMM uses FP64. Select Ozaki-II explicitly to run the INT8 implementation. Both use the same layout for row-major, column-major, transposed and padded matrices. Run `just linalg-test` for native tests or `just linalg-bench` to [compare with system BLAS and LAPACK](bench/linalg) on identical inputs.
+[`blas`](pkgs/blas) and [`lapack`](pkgs/lapack) provide serial and parallel CPU operations in pure Blood. The default DGEMM uses FP64. A reusable workspace can tune the block sizes and parallel threshold on the host. [`blas_avx512`](pkgs/blas_avx512) adds an optional native kernel. Select Ozaki-II explicitly to run the INT8 implementation. Both use the same layout for row-major, column-major, transposed and padded matrices. Run `just linalg-test` for native tests or `just linalg-bench` to [compare with system BLAS and LAPACK](bench/linalg) on identical inputs.
 
 ### Kagura
 

@@ -101,3 +101,38 @@ test "inverse uses the LU swaps and supports a different output layout" {
     blas.dgemm(1.0, s.bind(a), s.transpose().bind(inv), 0.0, mut eye, s)?
     for i in 0..9 { assert (eye[i] - if i % 4 == 0 { 1.0 } else { 0.0 }).abs() < 1e-13 }
 }
+
+test "batched swaps cross panels, including a singular column, without touching padding" {
+    let s = lu_layout(512, 45)
+    assert s.cs == 513 && s.rs == 1
+    assert lu_layout(1024, 2).cs == 1025
+    assert lu_layout(513, 513) == blas.Layout.col_major(513, 513)
+    assert lu_layout(0, 1) == blas.Layout.col_major(0, 1)
+    let a = sample(s)
+    for i in 0..s.rows { a[s.index(i, 12)] = 0.0 }
+    for j in 0..s.cols {
+        if j != 12 { a[s.index(s.rows - 1 - j, j)] = 128.0 }
+    }
+    let work = blas.Workspace.new()
+    let f0 = a.clone()
+    let reference = getrf_with(mut f0.view_of_mut(), s, .Unblocked, mut work)?
+    assert reference.singular == .Some(12)
+    for algo in [Algorithm.Recursive, .Blocked(7)] {
+        let f = a.clone()
+        let lu = getrf_with(mut f.view_of_mut(), s, algo, mut work)?
+        assert lu.pivots == reference.pivots && lu.singular == reference.singular
+        assert factor_error(s.bind(a[..]), s.bind(f[..]), lu)? < 30.0
+        for j in 0..s.cols { assert f[j * s.cs + s.rows] == -999.0 }
+    }
+}
+
+test "owned double solve preserves inputs and returns row-major solutions for several columns" {
+    let n = 37u64
+    let s = blas.Layout.row_major(n, n)
+    let rhs = blas.Layout.col_major(n, 3)
+    let a = sample(s)
+    let b = sample(rhs)
+    let x = solve(s.bind(a[..]), rhs.bind(b[..]), .Double)?
+    assert x.layout == blas.Layout.row_major(n, 3)
+    assert x.residual < 16.0 && a == sample(s) && b == sample(rhs)
+}

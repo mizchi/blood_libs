@@ -36,7 +36,7 @@ def build(root):
     pkgs = root / 'pkgs'
     pkgs.mkdir()
     (root / 'workspace.blood').write_text('Workspace { members: ["pkgs/*"], toolchain: "0.0.25" }\n')
-    for name in ('blas', 'lapack'):
+    for name in ('blas', 'lapack', 'blas_avx512'):
         shutil.copytree(ROOT / 'pkgs' / name, pkgs / name)
     shutil.copytree(HERE, pkgs / 'compare_linalg', ignore=shutil.ignore_patterns('*.py', '__pycache__'))
     exe = root / 'run'
@@ -44,8 +44,9 @@ def build(root):
     return exe
 
 
-def compare(exe, n, rounds, gemm, gesv, threads, ozaki):
-    raw = subprocess.check_output([exe, str(n), str(rounds), str(threads), ozaki],
+def compare(exe, n, rounds, gemm, gesv, threads, ozaki, pad_lu=False, avx512=False, tuning=()):
+    raw = subprocess.check_output([exe, str(n), str(rounds), str(threads), ozaki,
+                                   'pad' if pad_lu else 'dense', 'avx512' if avx512 else 'portable', *tuning],
                                   env=dict(os.environ, BLOOD_THREADS=str(threads)))
     tm, ts, factor, residual, used, pool = struct.unpack_from('<6d', raw)
     route = {0: 'native', -1: 'fallback'}.get(used, f'ozaki{int(used)}')
@@ -59,6 +60,14 @@ def compare(exe, n, rounds, gemm, gesv, threads, ozaki):
         return values
 
     a, b, y, product, solution = take(num), take(num), take(3*n), take(num), take(3*n)
+    mc, kc, nc, minimum, wide = map(int, struct.unpack_from('<5d', raw, pos))
+    pos += 40
+    if tuning == ('tune',):
+        print(f'Calibrated MC={mc} KC={kc} NC={nc} min_work={minimum}')
+    if wide and (used == -1 or (used == 0 and n > 24)):
+        route = 'avx512' if used == 0 else 'fb-avx512'
+    if avx512 and not wide:
+        print('AVX-512 unavailable on this host, using portable FP64')
     if pos != len(raw) or not (0 <= factor < 30 and 0 <= residual < 16):
         raise ValueError(f'{n=} {ozaki=} {factor=} {residual=} bytes={len(raw)}')
     c = (D * num)()
@@ -88,6 +97,7 @@ def compare(exe, n, rounds, gemm, gesv, threads, ozaki):
     print(f'{n:5} {flops/tm:10.2f} {flops/statistics.median(mult):10.2f} '
           f'{ts/1e6:11.3f} {statistics.median(solve)/1e6:11.3f} {factor:10.3g} {residual:10.3g} '
           f'{route:>9} {int(pool):4}')
+    return tuple(map(str, (mc, kc, nc, minimum)))
 
 
 def main():
@@ -95,6 +105,9 @@ def main():
     parser.add_argument('sizes', type=int, nargs='*', default=[63, 128, 257, 512])
     parser.add_argument('--rounds', type=int, default=5)
     parser.add_argument('--threads', type=int, default=1)
+    parser.add_argument('--avx512', action='store_true', help='request AVX-512 for FP64 on supported hosts')
+    parser.add_argument('--tune', action='store_true', help='calibrate FP64 blocking and dispatch once before timing')
+    parser.add_argument('--pad-lu', action='store_true', help='use lapack.lu_layout for Blood factor storage')
     parser.add_argument('--ozaki', choices=['exact', *map(str, range(8, 17))], default='native',
                         help='request Ozaki-II with 8 to 16 moduli or lossless input conversion')
     args = parser.parse_args()
@@ -103,12 +116,16 @@ def main():
     if args.rounds <= 0 or args.rounds % 2 == 0 or min(args.sizes) < 1:
         parser.error('use positive sizes and a positive odd number of rounds')
     gemm, gesv = libraries(args.threads)
+    if args.pad_lu:
+        print("Blood LU uses lapack.lu_layout")
     with tempfile.TemporaryDirectory() as tmp:
         exe = build(Path(tmp))
         print('           GEMM GFLOP/s         GESV ms         scaled errors')
         print('    n      Blood        ref       Blood         ref     factor      solve      gemm pool')
+        tuning = ('tune',) if args.tune else ()
         for n in args.sizes:
-            compare(exe, n, args.rounds, gemm, gesv, args.threads, args.ozaki)
+            tuning = compare(exe, n, args.rounds, gemm, gesv, args.threads, args.ozaki,
+                             args.pad_lu, args.avx512, tuning)
 
 
 if __name__ == '__main__':

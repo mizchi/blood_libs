@@ -19,6 +19,24 @@ pub fn dtrsm(triangle: Triangle, diagonal: Diagonal, alpha: f64, a: Matrix<f64>,
         for i in 0..n { if a.at(i, i) == 0.0 { fail .Singular(i) } }
     }
     scale(mut b, rhs, alpha)
+    if a.layout.rs == 1 && rhs.rs == 1 {
+        for j in 0..rhs.cols {
+            let base = rhs.index(0, j)
+            solve_column(triangle, diagonal, a, mut b[base..base + n])
+        }
+        return
+    }
+    // A few strided right-hand sides also benefit from contiguous updates.
+    // Reuse one temporary vector for all of them.
+    if a.layout.rs == 1 && n >= 32 && rhs.cols <= 8 {
+        let x = Vec.filled(n, 0.0f64)
+        for j in 0..rhs.cols {
+            for i in 0..n { x[i] = b[rhs.index(i, j)] }
+            solve_column(triangle, diagonal, a, mut x.view_of_mut())
+            for i in 0..n { b[rhs.index(i, j)] = x[i] }
+        }
+        return
+    }
     for step in 0..n {
         let i = if triangle == .Lower { step } else { n - 1 - step }
         let begin = if triangle == .Lower { 0u64 } else { i + 1 }
@@ -30,6 +48,33 @@ pub fn dtrsm(triangle: Triangle, diagonal: Diagonal, alpha: f64, a: Matrix<f64>,
         if diagonal == .NonUnit {
             let d = a.at(i, i)
             for j in 0..rhs.cols { b[rhs.index(i, j)] /= d }
+        }
+    }
+}
+
+// Propagate each solved entry down (or up) the column. The unit diagonal
+// and the unstored triangle may contain NaNs and must never be loaded.
+@overflow(wrap)
+fn solve_column(triangle: Triangle, diagonal: Diagonal, a: Matrix<f64>, mut b: [f64]) {
+    let n = b.len()
+    for step in 0..n {
+        let k = if triangle == .Lower { step } else { n - 1 - step }
+        let col = a.layout.index(0, k)
+        if diagonal == .NonUnit { b[k] /= a.data[col + k] }
+        let x = b[k]
+        let v = std.simd.f64x4.splat(x)
+        let i = if triangle == .Lower { k + 1 } else { 0u64 }
+        let end = if triangle == .Lower { n } else { k }
+        while end - i >= 4 {
+            let src = std.simd.f64x4.load_slice(a.data, col + i)
+            let dst = std.simd.f64x4.load_slice(b, i)
+            let y = dst - v * src
+            y.store_slice(mut b, i)
+            i += 4
+        }
+        while i < end {
+            b[i] -= x * a.data[col + i]
+            i += 1
         }
     }
 }

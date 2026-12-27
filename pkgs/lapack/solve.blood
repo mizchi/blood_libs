@@ -17,14 +17,15 @@ pub struct Solution {
 
 pub fn Solution.view(x: Solution) -> blas.Matrix<f64> from { x } { x.layout.bind(x.values[..]) }
 
-fn dense(a: blas.Matrix<f64>) -> Vec<f64> fails { Error } {
-    let v: Vec<f64> = Vec.with_capacity(a.layout.rows * a.layout.cols)
+fn copy_rows(a: blas.Matrix<f64>, stride: u64) -> Vec<f64> fails { Error } {
+    let v: Vec<f64> = Vec.with_capacity(a.layout.rows * stride)
     for i in 0..a.layout.rows {
         for j in 0..a.layout.cols {
             let x = a.at(i, j)
             if !x.is_finite() { fail Error.NonFinite }
             v.push(x)
         }
+        for _ in a.layout.cols..stride { v.push(0.0) }
     }
     v
 }
@@ -38,7 +39,7 @@ pub fn solve(a: blas.Matrix<f64>, b: blas.Matrix<f64>, precision: Precision) -> 
     if n != a.layout.cols || b.layout.rows != n { fail blas.Error.Shape }
     let rhs = blas.Layout.row_major(n, cols)
     let iterations = 0u32
-    let x = dense(b)?
+    let x = copy_rows(b, cols)?
     if precision is .Mixed(limit) {
         if factor32(a)? is .Some(lu) {
             let r = x.clone()
@@ -58,11 +59,12 @@ pub fn solve(a: blas.Matrix<f64>, b: blas.Matrix<f64>, precision: Precision) -> 
                 previous = err
                 iterations += 1
             }
-            x = dense(b)?
+            x = copy_rows(b, cols)?
         }
     }
-    let f = dense(a)?
-    let _ = gesv(mut f.view_of_mut(), blas.Layout.row_major(n, n), mut x.view_of_mut(), rhs)?
+    let factors = lu_layout(n, n)
+    let f = copy_rows(a.transpose(), factors.cs)?
+    let _ = gesv(mut f.view_of_mut(), factors, mut x.view_of_mut(), rhs)?
     let err = solve_error(a, rhs.bind(x[..]), b)?
     if !err.is_finite() { fail Error.NonFinite }
     let path: Path = if precision == .Double { .Double } else { .Fallback }

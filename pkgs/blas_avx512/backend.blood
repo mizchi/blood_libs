@@ -1,0 +1,21 @@
+namespace blas_avx512
+
+/// Both functions use only CPU feature information and the caller's disjoint buffers.
+pub shareable extern service Native {
+    fn available() -> u32 = "blood_blas_avx512_available"
+    fn update(a: [[f64; 4]], b: [[f64; 8]], depth: u64, alpha: f64, beta: f64,
+        mut c: [f64], rows: u64, cols: u64, rs: u64) -> u32 = "blood_blas_avx512_update"
+}
+
+pub fn available() -> bool needs { Native } { Native.available() != 0 }
+
+/// A non-contiguous output or unsupported host uses the portable SIMD kernel.
+pub layer Avx512: blas.TileKernel needs { Native } {
+    fn update(a: [[f64; 4]], b: [[f64; 8]], depth: u64, alpha: f64, beta: f64,
+        mut c: [f64], out: blas.Layout) {
+        if out.cs == 1 {
+            if Native.update(a, b, depth, alpha, beta, mut c[out.offset..], out.rows, out.cols, out.rs) != 0 { return }
+        }
+        blas.portable_update(a, b, depth, alpha, beta, mut c, out)
+    }
+}

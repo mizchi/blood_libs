@@ -26,10 +26,37 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.
         "exact" => .OzakiExact
         _ => .Ozaki(std.num.parse_u64(args[3])?)
     }
-    provide { std.tasks.PoolTasks } { compare(n, rounds, workers, kernel)? }
+    let pad = args.len() > 4 && args[4] == "pad"
+    let avx = args.len() > 5 && args[5] == "avx512"
+    let tune = args.len() > 6 && args[6] == "tune"
+    let work = blas.Workspace.new()
+    work.kernel = kernel
+    if args.len() == 10 {
+        work.tuning = blas.Tuning {
+            mc: std.num.parse_u64(args[6])?
+            kc: std.num.parse_u64(args[7])?
+            nc: std.num.parse_u64(args[8])?
+            min_work: std.num.parse_u64(args[9])?
+        }
+    }
+    let wide = false
+    if avx {
+        provide { std.tasks.PoolTasks, blas_avx512.Native, blas_avx512.Avx512 } {
+            wide = blas_avx512.available()
+            if tune { let _ = work.autotune_using(workers)? }
+            compare(n, rounds, workers, mut work, pad)?
+        }
+    } else {
+        provide { std.tasks.PoolTasks, blas.Portable } {
+            if tune { let _ = work.autotune_using(workers)? }
+            compare(n, rounds, workers, mut work, pad)?
+        }
+    }
+    let t = work.tuning
+    emit([t.mc.to_f64(), t.kc.to_f64(), t.nc.to_f64(), t.min_work.to_f64(), if wide { 1.0 } else { 0.0 }])?
 }
 
-fn compare(n: u64, rounds: u64, workers: u64, kernel: blas.Kernel) needs { std.tasks.Tasks, std.sys.Stdio } fails { std.sys.IoError, blas.Error } {
+fn compare(n: u64, rounds: u64, workers: u64, mut work: blas.Workspace, pad: bool) needs { std.tasks.Tasks, blas.TileKernel, std.sys.Stdio } fails { std.sys.IoError, blas.Error } {
     let seed = 427u64
     let s = blas.Layout.col_major(n, n)
     let rhs = blas.Layout.col_major(n, 3)
@@ -38,9 +65,15 @@ fn compare(n: u64, rounds: u64, workers: u64, kernel: blas.Kernel) needs { std.t
     let y = random(mut seed, n * 3)
     // Well-conditioned but pivoting across panel boundaries.
     for j in 0..n { a[s.index(n - 1 - j, j)] += n.to_f64() }
+    let factors = if pad { lapack.lu_layout(n, n) } else { s }
+    let padded: Vec<f64> = []
+    if factors.cs != n {
+        padded = Vec.filled(factors.cs * n, 0.0f64)
+        for j in 0..n {
+            for i in 0..n { padded[factors.index(i, j)] = a[s.index(i, j)] }
+        }
+    }
     let c = Vec.filled(n * n, 0.0f64)
-    let work = blas.Workspace.new()
-    work.kernel = kernel
     let route: blas.Route = .Native
     let mult: Vec<u64> = []
     let solve: Vec<u64> = []
@@ -48,17 +81,17 @@ fn compare(n: u64, rounds: u64, workers: u64, kernel: blas.Kernel) needs { std.t
     let check = 0.0f64
     for r in 0..rounds + 1 {
         let start = std.perf.now_ns()
-        work.dgemm_parallel(1.0, s.bind(a[..]), s.bind(b[..]), 0.0, mut c.view_of_mut(), s, workers)?
+        work.dgemm_using(1.0, s.bind(a[..]), s.bind(b[..]), 0.0, mut c.view_of_mut(), s, workers)?
         let elapsed = std.perf.now_ns() - start
         route = work.last
         if r > 0 { mult.push(elapsed) }
-        let f = a.clone()
+        let f = if factors.cs == n { a.clone() } else { padded.clone() }
         x = y.clone()
         let begin = std.perf.now_ns()
-        let lu = lapack.gesv_parallel(mut f.view_of_mut(), s, mut x.view_of_mut(), rhs, mut work, workers)?
+        let lu = lapack.gesv_using(mut f.view_of_mut(), factors, mut x.view_of_mut(), rhs, mut work, workers)?
         let dt = std.perf.now_ns() - begin
         if r > 0 { solve.push(dt) }
-        if r == rounds { check = lapack.factor_error(s.bind(a[..]), s.bind(f[..]), lu)? }
+        if r == rounds { check = lapack.factor_error(s.bind(a[..]), factors.bind(f[..]), lu)? }
     }
     mult.sort()
     solve.sort()

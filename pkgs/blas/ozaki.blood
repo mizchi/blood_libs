@@ -129,22 +129,75 @@ fn int8_dot(a: [i8], b: [i8]) -> i32 {
     std.simd.i32x8.reduce_add(accum)
 }
 
+// One modulus, four rows by four columns. Each signed INT8 vector feeds
+// four independent dot products. The pitch includes zero padding to 32.
+@inline(always) @overflow(wrap)
+fn dot4x4(a: [i8], b: [i8], stride: u64, pitch: u64) -> [i32; 16] {
+    let sums = [std.simd.i32x8.splat(0); 16]
+    for t in 0..pitch / 32 {
+        let k = t * 32
+        let b0 = std.simd.i8x32.load_slice(b, k)
+        let b1 = std.simd.i8x32.load_slice(b, stride + k)
+        let b2 = std.simd.i8x32.load_slice(b, 2 * stride + k)
+        let b3 = std.simd.i8x32.load_slice(b, 3 * stride + k)
+        for r in 0..4u64 {
+            let x = std.simd.i8x32.load_slice(a, r * stride + k)
+            sums[4 * r] = std.simd.i8x32.sdot(sums[4 * r], x, b0)
+            sums[4 * r + 1] = std.simd.i8x32.sdot(sums[4 * r + 1], x, b1)
+            sums[4 * r + 2] = std.simd.i8x32.sdot(sums[4 * r + 2], x, b2)
+            sums[4 * r + 3] = std.simd.i8x32.sdot(sums[4 * r + 3], x, b3)
+        }
+    }
+    let dots = [0i32; 16]
+    for i in 0..16 { dots[i] = std.simd.i32x8.reduce_add(sums[i]) }
+    dots
+}
+
+@inline @overflow(wrap)
+fn Product.store(p: Product, x: Wide, row: u64, col: u64, alpha: f64, beta: f64, mut c: [f64], dest: u64) {
+    let v = p.plan.finish(x, -p.left.shifts[row] - p.right.shifts[col])
+    c[dest] = if beta == 0.0 { alpha * v } else { alpha * v + beta * c[dest] }
+}
+
 @overflow(wrap)
 fn Product.write(p: Product, alpha: f64, beta: f64, mut c: [f64], out: Layout, start: u64) {
     let count = p.plan.stages.len()
     let step = p.pitch
+    let stride = count * step
+    let rows = out.rows / 4 * 4
+    let cols = out.cols / 4 * 4
+    for ii in 0..rows / 4 {
+        let i = 4 * ii
+        for jj in 0..cols / 4 {
+            let j = 4 * jj
+            let tile = [Wide {}; 16]
+            for l in 0..count {
+                let left = (start + i) * stride + l * step
+                let right = j * stride + l * step
+                let dots = dot4x4(p.left.bytes[left..], p.right.bytes[right..], stride, step)
+                let stage = p.plan.stages[l]
+                let m = MODULI[l]
+                for r in 0..16 { tile[r] = stage.append(tile[r], m, dots[r]) }
+            }
+            for r in 0..4u64 {
+                for t in 0..4u64 {
+                    p.store(tile[4 * r + t], start + i + r, j + t, alpha, beta, mut c, out.index(i + r, j + t))
+                }
+            }
+        }
+    }
+    // Only the final rows and columns of each task need scalar outputs.
     for i in 0..out.rows {
-        for j in 0..out.cols {
+        let first = if i < rows { cols } else { 0u64 }
+        for j in first..out.cols {
             let x = Wide {}
             for l in 0..count {
-                let left = ((start + i) * count + l) * step
-                let right = (j * count + l) * step
+                let left = (start + i) * stride + l * step
+                let right = j * stride + l * step
                 let dot = int8_dot(p.left.bytes[left..left + step], p.right.bytes[right..right + step])
                 x = p.plan.stages[l].append(x, MODULI[l], dot)
             }
-            let v = p.plan.finish(x, -p.left.shifts[start + i] - p.right.shifts[j])
-            let dest = out.index(i, j)
-            c[dest] = if beta == 0.0 { alpha * v } else { alpha * v + beta * c[dest] }
+            p.store(x, start + i, j, alpha, beta, mut c, out.index(i, j))
         }
     }
 }

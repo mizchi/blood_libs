@@ -1,0 +1,11 @@
+Package {
+    name: "blas_avx512"
+    version: "0.1.0"
+    caps: []
+    test_caps: [.Scheduler]
+    deps: [Dep { name: "blas" }]
+    ffi: Ffi {
+        symbols: ["blood_blas_avx512_available", "blood_blas_avx512_update"]
+        common: Link { c_sources: ["kernel.c"], c_flags: ["-O3", "-std=c11"] }
+    }
+}

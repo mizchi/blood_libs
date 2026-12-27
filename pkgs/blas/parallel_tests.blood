@@ -25,3 +25,75 @@ test "parallel products keep serial summation order and padded row boundaries" {
         }
     }
 }
+
+test "parallel packing reuses scratch and refreshes every panel across calls and worker counts" {
+    provide { std.tasks.PoolTasks } {
+        let work = Workspace.new()
+        work.tuning = Tuning { mc: 12, kc: 23, nc: 72, min_work: 0 }
+        let a = Layout { rows: 49, cols: 123, rs: 126, cs: 1, offset: 1 }
+        let b = Layout.col_major(123, 167)
+        let dst = Layout { rows: 49, cols: 167, rs: 336, cs: 2, offset: 3 }
+        let x = [(i % 31).to_f64() / 17.0 for i in 0..49*126u64]
+        let y = [(i % 101).to_f64() / 19.0 for i in 0..123*167u64]
+        let serial = Workspace.new()
+        serial.tuning = work.tuning
+        for workers in [3u64, 2, 4, 1, 0] {
+            x[5] += 1.0
+            y[14] -= 3.0
+            let ref = Vec.filled(49 * 336, -7.25f64)
+            let c = ref.clone()
+            serial.dgemm(1.75, a.bind(x[..]), b.bind(y[..]), 0.25, mut ref.view_of_mut(), dst)?
+            work.dgemm_parallel(1.75, a.bind(x[..]), b.bind(y[..]), 0.25, mut c.view_of_mut(), dst, workers)?
+            assert c == ref
+            if std.tasks.Tasks.width() > 1 {
+                assert !work.scratch.is_empty()
+                assert work.scratch.len() <= std.tasks.Tasks.width()
+                for buf in work.scratch { assert !buf.is_empty() }
+            }
+        }
+    }
+}
+
+test "bounded shared slabs preserve beta once across the depth boundary" {
+    provide { std.tasks.PoolTasks } {
+        let work = Workspace.new()
+        work.tuning = Tuning { min_work: 0 }
+        let x = Vec.filled(5 * 1025, 1.0f64)
+        let y = Vec.filled(1025 * 512, 2.0f64)
+        let c = Vec.filled(5 * 512, 5.0f64)
+        work.dgemm_parallel(0.5, Layout.row_major(5, 1025).bind(x[..]), Layout.row_major(1025, 512).bind(y[..]),
+            -2.0, mut c.view_of_mut(), Layout.row_major(5, 512), 3)?
+        for v in c { assert v == 1015.0 }
+        assert work.right.len() <= 32768
+    }
+}
+
+test "tuning is bounded and calibration preserves user kernel and route" {
+    provide { std.tasks.PoolTasks } {
+        let edge = Tuning { mc: 0, kc: 0, nc: 0 }.normalized()
+        assert edge.mc == 4 && edge.kc == 1 && edge.nc == 8
+        let huge = Tuning { mc: std.u64.MAX, kc: std.u64.MAX, nc: std.u64.MAX }.normalized()
+        assert huge.mc == 256 && huge.kc == 512 && huge.nc == 4096
+        let work = Workspace.new()
+        work.kernel = .OzakiExact
+        work.last = .Ozaki(11)
+        let t = work.autotune(2)?
+        assert t == t.normalized() && t == work.tuning
+        assert work.kernel == .OzakiExact && work.last == .Ozaki(11)
+    }
+}
+
+test "shared trailing panels leave the gap and left multipliers intact across blocks" {
+    provide { std.tasks.PoolTasks } {
+        let work = Workspace.new()
+        work.tuning = Tuning { mc: 16, kc: 7, nc: 24, min_work: 0 }
+        for s in [Layout { offset: 3, rows: 110, cols: 95, rs: 101, cs: 1 },
+                  Layout { offset: 1, rows: 110, cols: 95, rs: 1, cs: 117 }] {
+            let v = [((i * 17) % 97).to_f64() / 100.0 for i in 0..11200u64]
+            let ref = v.clone()
+            work.update_trailing(mut ref.view_of_mut(), s, 27, 33, 36)?
+            work.update_trailing_parallel(mut v.view_of_mut(), s, 27, 33, 36, 3)?
+            assert v == ref
+        }
+    }
+}

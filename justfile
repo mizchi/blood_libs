@@ -45,7 +45,7 @@ ports-bench *args:
     python3 bench/ports.py "$@"
 
 linalg-test:
-    blood test pkgs/blas pkgs/lapack --engine native
+    blood test pkgs/blas pkgs/lapack pkgs/blas_avx512 --engine native
 
 linalg-bench *args:
     python3 bench/linalg/compare.py "$@"

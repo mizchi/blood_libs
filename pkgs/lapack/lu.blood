@@ -6,6 +6,17 @@ pub enum Algorithm { Recursive, Blocked(u64), Unblocked }
 /// Zero-based swap targets in elimination order. Singular factors can still be inspected.
 pub struct Lu { pivots: Vec<u64>, singular: Option<u64> = .None }
 
+/// Preferred column-major storage when allocating LU factors. A stride
+/// divisible by 4 KiB puts every column's first entry in the same cache set
+/// on common CPUs. One extra double per column breaks that alignment.
+pub fn lu_layout(rows: u64, cols: u64) -> blas.Layout {
+    let s = blas.Layout.col_major(rows, cols)
+    if rows != 0 && rows % 512 == 0 && cols > 1 {
+        return blas.Layout { cs: rows + 1, ..s }
+    }
+    s
+}
+
 pub fn getrf(mut a: [f64], s: blas.Layout) -> Lu fails { blas.Error } {
     let work = blas.Workspace.new()
     getrf_with(mut a, s, .Recursive, mut work)?
@@ -48,8 +59,13 @@ fn recursive(mut a: [f64], s: blas.Layout, mut lu: Lu, mut work: blas.Workspace,
 
 @overflow(wrap)
 fn swap_rows(mut a: [f64], s: blas.Layout, x: u64, y: u64) {
+    swap_range(mut a, s, x, y, 0, s.cols)
+}
+
+@inline @overflow(wrap)
+fn swap_range(mut a: [f64], s: blas.Layout, x: u64, y: u64, begin: u64, end: u64) {
     if x == y { return }
-    for j in 0..s.cols {
+    for j in begin..end {
         let p = s.index(x, j)
         let q = s.index(y, j)
         let t = a[p]
@@ -58,17 +74,38 @@ fn swap_rows(mut a: [f64], s: blas.Layout, x: u64, y: u64) {
     }
 }
 
-// Every pivot swaps the complete rows, including already computed L and columns
-// beyond the current panel. Only the rank-one updates stop at the panel boundary.
+// Apply the panel's pivots in elimination order while each column is hot.
+@overflow(wrap)
+fn apply_pivots(mut a: [f64], s: blas.Layout, pivots: [u64], start: u64, begin: u64, end: u64) {
+    for j in begin..end {
+        let col = s.index(0, j)
+        for i in start..pivots.len() {
+            let p = col + i
+            let q = col + pivots[i]
+            let value = a[p]
+            a[p] = a[q]
+            a[q] = value
+        }
+    }
+}
+
+// For column-major storage only the active panel needs each swap immediately.
+// Delay the rest until the end of the panel. Row-major swaps are contiguous.
 @overflow(wrap)
 fn panel(mut a: [f64], s: blas.Layout, mut lu: Lu, start: u64, end: u64) {
+    let batch = s.rs == 1 && (start != 0 || end != s.cols)
+    let swapped = false
     for i in start..std.num.min(s.rows, end) {
         let pivot = i
         for p in i + 1..s.rows {
             if a[s.index(p, i)].abs() > a[s.index(pivot, i)].abs() { pivot = p }
         }
         lu.pivots.push(pivot)
-        swap_rows(mut a, s, i, pivot)
+        if pivot != i {
+            swapped = true
+            if batch { swap_range(mut a, s, i, pivot, start, end) }
+            else { swap_rows(mut a, s, i, pivot) }
+        }
         let d = a[s.index(i, i)]
         if d == 0.0 {
             if lu.singular is .None { lu.singular = .Some(i) }
@@ -90,6 +127,10 @@ fn panel(mut a: [f64], s: blas.Layout, mut lu: Lu, start: u64, end: u64) {
                 for j in i + 1..end { a[s.index(r, j)] -= l * a[s.index(i, j)] }
             }
         }
+    }
+    if batch && swapped {
+        apply_pivots(mut a, s, lu.pivots[..], start, 0, start)
+        apply_pivots(mut a, s, lu.pivots[..], start, end, s.cols)
     }
 }
 

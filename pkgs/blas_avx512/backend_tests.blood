@@ -1,0 +1,37 @@
+namespace blas_avx512
+
+test "AVX-512 and portable updates agree on full tiles and masked tails" {
+    provide { Native, Avx512, std.tasks.PoolTasks } {
+        let work = blas.Workspace.new()
+        work.tuning = blas.Tuning { min_work: 0, kc: 17, nc: 32 }
+        let s = blas.Layout.row_major(47, 47)
+        let x = [(i % 317).to_f64() / 123.0 for i in 0..47*47u64]
+        let y = [(i % 23).to_f64() / 7.0 for i in 0..47*47u64]
+        for out in [blas.Layout { offset: 2, rows: 47, cols: 47, rs: 49, cs: 1 }, s.transpose(),
+                    blas.Layout { rows: 47, cols: 47, rs: 97, cs: 2 }] {
+            let ref = Vec.filled(47*97+2, 0.7f64)
+            let z = ref.clone()
+            work.dgemm(0.5, s.bind(x[..]), s.bind(y[..]), -1.1, mut ref.view_of_mut(), out)?
+            work.dgemm_using(0.5, s.bind(x[..]), s.bind(y[..]), -1.1, mut z.view_of_mut(), out, 3)?
+            assert ref == z
+        }
+    }
+}
+
+test "native dispatch, masked stores, zero beta and packed bounds" {
+    provide { Native } {
+        let a = [[2.0f64; 4]; 2]
+        let b = [[3.0f64; 8]; 4]
+        let c = [std.f64.NAN; 120]
+        assert Native.update(a, b, 3, 1.0, 0.0, mut c, 4, 12, 15) == 0
+        assert c[0].is_nan()
+        let used = Native.update(a, b, 2, 1.0, 0.0, mut c, 4, 12, 15)
+        assert (used == 1) == available()
+        for i in 0..8 {
+            for j in 0..15 {
+                if used == 1 && i < 4 && j < 12 { assert c[i * 15 + j] == 12.0 }
+                else { assert c[i * 15 + j].is_nan() }
+            }
+        }
+    }
+}
