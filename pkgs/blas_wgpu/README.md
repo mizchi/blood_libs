@@ -45,3 +45,11 @@ Metal, Blood 0.0.25, `--opt 3`, square matrices. Times are in milliseconds and i
 On this machine the parallel CPU path is faster at n = 257 and the GPU is faster from n = 512.
 
 Shader variants measured on the same GPU at n = 2048, GPU time only: a 4×8 workgroup took 7.0 ms against 7.7 ms for 8×8. Larger blocks per invocation (4×8, 8×4, 8×8, 4×16) took 8.0 ms or more. Repacking B into contiguous panels took 9.9 ms including the packing pass. Splitting the depth into slices made no clear difference, and disabling the runtime checks gained about 2%.
+
+## TODO — Verify SGEMM on a non-Apple GPU
+
+The initial Linux Vulkan run used Mesa llvmpipe (`Kind.Cpu`) for correctness checks. The [M3 Pro measurements](#apple-m3-pro-sample) cover Metal on Apple silicon.
+
+- [ ] Run `just linalg-gpu-test` and `just linalg-gpu-bench` on Linux x86_64 with a hardware Vulkan driver. Confirm `Kind.Discrete` or `Kind.Integrated` and record the adapter, backend and driver version.
+- [ ] Check that GPU results match serial and parallel CPU SGEMM at all five sizes, including the partial tiles at 257.
+- [ ] Record median times including transfers and readback. Report the smallest tested size at which the GPU beats the parallel CPU, if any.

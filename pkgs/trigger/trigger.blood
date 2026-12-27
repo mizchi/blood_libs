@@ -1,0 +1,30 @@
+namespace trigger
+
+@derive(Copy, Eq, Show)
+pub enum Event { Enter(u64), Exit(u64) }
+
+/// One tracker per observer. Events are ordered by stable collider ID.
+pub struct Tracker {
+    events: Vec<Event> = []
+    inside: Vec<u64> = []
+    priv next: Vec<u64> = []
+}
+
+pub fn Tracker.new() -> Tracker { Tracker {} }
+
+pub fn Tracker.update(mut t: Tracker, world: collision3d.World, center: geom3d.Vec3, half: geom3d.Vec3, mask: u32) {
+    world.overlaps(center, half, mask, mut t.next)
+    t.events.clear()
+    let (i, j) = (0u64, 0u64)
+    while i < t.inside.len() || j < t.next.len() {
+        if j == t.next.len() || (i < t.inside.len() && t.inside[i] < t.next[j]) {
+            t.events.push(.Exit(t.inside[i]))
+            i += 1
+        } else if i == t.inside.len() || t.next[j] < t.inside[i] {
+            t.events.push(.Enter(t.next[j]))
+            j += 1
+        } else { i += 1; j += 1 }
+    }
+    let next = std.mem.take(mut t.next)
+    t.next = std.mem.replace(mut t.inside, move next)
+}

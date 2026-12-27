@@ -1,0 +1,67 @@
+namespace engine
+
+fn play(mut g: Game) needs { wgpu.Setup, wgpu.Frame, wgpu_glfw.Glfw } fails { wgpu_render.NoGpu, gltf.Error } {
+    let app = game_app.App.open(c"Tidegate", WIDTH, HEIGHT)?
+    defer app.close()
+    for (action, key) in [(LEFT, 65u32), (RIGHT, 68), (FORWARD, 87), (BACK, 83), (RESET, 82), (JUMP, 32), (QUIT, 256),
+                          (LEFT, 263), (RIGHT, 262), (FORWARD, 265), (BACK, 264)] {
+        app.bindings.bind(action, .Key(key))
+    }
+    let stage = scene3d.Stage.new()
+    let gpu = wgpu_render.Scenery.new(app.window.renderer, 1024, 4)?
+    defer gpu.close()
+    g.upload(mut app.window.renderer, mut gpu, mut stage)?
+    app.run_3d(mut g, mut gpu, mut stage)?
+}
+
+fn shot(mut g: Game) needs { wgpu.Setup, wgpu.Frame, std.sys.Stdio, std.tasks.Tasks }
+    fails { wgpu_render.NoGpu, gltf.Error, png.Error, std.sys.IoError } {
+    let r = wgpu_render.Renderer.offscreen()?
+    defer r.close()
+    let out = r.make_offscreen(WIDTH, HEIGHT)?
+    defer out.close()
+    let stage = scene3d.Stage.new()
+    let gpu = wgpu_render.Scenery.new(r, 1024, 4)?
+    defer gpu.close()
+    g.upload(mut r, mut gpu, mut stage)?
+    let hud = raster2d.Canvas.new()
+    hud.begin(WIDTH, HEIGHT, raster2d.CLEAR)
+    game_app.Game3d.draw(g, mut stage, mut hud, 1.0)?
+    r.render_scene(mut gpu, stage, hud, out.screen)?
+    let image = out.read(r)?
+    let rgba: Vec<u8> = Vec.with_capacity(image.pixels.len() * 4)
+    for p in image.pixels { rgba.push_u32_le(p) }
+    let bytes = png.encode(png.Image { width: image.width.to_u64(), height: image.height.to_u64(), rgba: move rgba }, .Parallel)?
+    std.sys.Stdio.write_out(bytes[..])?
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    let path = if args.len() > 0 { args[0] } else { "engine/assets/tidegate.glb" }
+    try {
+        let bytes = std.sys.Fs.read(path)?
+        let g = Game.new(gltf.read_glb(bytes[..])?)?
+        provide { wgpu.Setup, wgpu.Frame, wgpu_glfw.Glfw, std.tasks.PoolTasks } {
+            if args.contains("--check") {
+                verify(mut g, args.contains("--room"))?
+                std.sys.Stdio.eprintln("Replay passed for $path")
+            } else if args.contains("--shot") {
+                let ticks = if args.len() > 2 { std.num.parse_u64(args[2])? } else { 0u64 }
+                if ticks > 600 { fail Invalid { reason: "Replay ticks must be 0..600" } }
+                replay(mut g, ticks)
+                shot(mut g)?
+            } else {
+                g.smoke = args.contains("--smoke")
+                play(mut g)?
+            }
+            0
+        }
+    } catch {
+        Invalid { reason } => { std.sys.Stdio.eprintln(reason); 1 }
+        wgpu_render.NoGpu { what } => { std.sys.Stdio.eprintln("Renderer failed at $what"); 1 }
+        gltf.Error.Unsupported => { std.sys.Stdio.eprintln("Unsupported GLB feature or image in $path"); 1 }
+        gltf.Error.Geometry => { std.sys.Stdio.eprintln("Invalid geometry or embedded PNG in $path"); 1 }
+        gltf.Error.Bounds => { std.sys.Stdio.eprintln("Invalid GLB index or byte range in $path"); 1 }
+        _ => { std.sys.Stdio.eprintln("Failed to load or render $path"); 1 }
+    }
+}

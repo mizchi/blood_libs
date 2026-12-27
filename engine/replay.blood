@@ -1,0 +1,52 @@
+namespace engine
+
+// Scripted actions use exactly the same fixed update as windowed play.
+fn replay(mut g: Game, ticks: u64) {
+    let input = game_app.Input.new()
+    for t in 0..ticks {
+        if t < 24 { input.advance([LEFT]) }
+        else if t < 48 { input.advance([FORWARD]) }
+        else if t < 96 { input.advance([RIGHT]) }
+        else if t < 121 { input.advance([FORWARD]) }
+        else if t < 145 { input.advance([LEFT]) }
+        else { input.advance([FORWARD]) }
+        let _ = game_app.Game3d.update(mut g, input)
+    }
+}
+
+fn verify(mut g: Game, room: bool) fails { Invalid } {
+    let input = game_app.Input.new()
+    if room {
+        if g.level.spawn != v(3.0, config().half.y, 2.0) || g.level.objects.len() != 2 {
+            fail Invalid { reason: "Godot parent transform or metadata lost" }
+        }
+    } else if g.level.total != 3 || g.model.images.len() != 1 {
+        fail Invalid { reason: "Blender materials or pickup markers missing" }
+    }
+    for _ in 0..180 {
+        input.advance([FORWARD])
+        let _ = game_app.Game3d.update(mut g, input)
+    }
+    if room {
+        if !g.won || g.player.floor.is_none() { fail Invalid { reason: "Failed to walk across Godot room" } }
+        return
+    }
+    if g.won || g.collected != 1 || (g.player.center.z + 4.555).abs() > 0.01 {
+        fail Invalid { reason: "Closed gate did not block the direct path" }
+    }
+    input.advance([RESET])
+    let _ = game_app.Game3d.update(mut g, input)
+    replay(mut g, 250)
+    if !g.won || g.collected != g.level.total { fail Invalid { reason: "Pickup replay did not open the exit" } }
+    for obj in g.level.objects {
+        if (obj.kind == .Door || obj.kind == .Pickup) && g.model.nodes[obj.node].visible {
+            fail Invalid { reason: "Consumed pickup or open door still visible" }
+        }
+    }
+    g.reset()
+    for _ in 0..120 {
+        input.advance([BACK])
+        let _ = game_app.Game3d.update(mut g, input)
+    }
+    if g.collected != 0 || g.won || g.player.center.y < 0.0 { fail Invalid { reason: "Fall did not respawn" } }
+}

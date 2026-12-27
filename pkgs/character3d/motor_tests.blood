@@ -1,0 +1,37 @@
+namespace character3d
+
+fn v(x: f64, y: f64, z: f64) -> geom3d.Vec3 { geom3d.Vec3.new(x, y, z) }
+fn ground() -> collision3d.Box { collision3d.Box.aligned(v(0.0, -0.5, 0.0), v(10.0, 0.5, 10.0), 1) }
+fn config() -> Config { Config { half: v(0.25, 0.5, 0.25) } }
+
+test "wall slide, floor snap, moving support and jump" {
+    let w = collision3d.World.new([ground(), collision3d.Box.aligned(v(2.0, 1.0, 0.0), v(0.1, 2.0, 6.0), 1)])
+    let m = Motor.new(v(0.0, 0.5, 0.0))
+    for i in 0..60 { m.tick(w, config(), v(1.0, 0.0, -1.0), false, 1.0/60.0) }
+    assert (m.center.x - 1.65).abs() < 1e-6 && m.center.z < -3.4 && m.floor == .Some(0)
+    assert m.velocity.x.abs() < 1e-6 && m.velocity.z < -3.4
+    assert w.set(0, collision3d.Box { center: v(0.0, -0.2, 1.0), ..ground() })
+    let from = m.center
+    m.tick(w, config(), v(0.0, 0.0, 0.0), false, 1.0/60.0)
+    assert (m.center.z - from.z - 1.0).abs() < 1e-6 && (m.center.y - 0.8).abs() < 1e-6
+    m.tick(w, config(), v(0.0, 0.0, 0.0), true, 1.0/60.0)
+    assert m.floor.is_none() && m.center.y > 0.9
+}
+
+test "climb a low step and stop at a tall step" {
+    let w = collision3d.World.new([ground(),
+        collision3d.Box.aligned(v(1.0, 0.1, 0.0), v(0.5, 0.1, 1.0), 1),
+        collision3d.Box.aligned(v(2.0, 0.6, 0.0), v(0.5, 0.6, 1.0), 1)])
+    let m = Motor.new(v(0.0, 0.5, 0.0))
+    for _ in 0..30 { m.tick(w, config(), v(1.0, 0.0, 0.0), false, 1.0/60.0) }
+    assert (m.center.x - 1.25).abs() < 1e-6 && m.floor == .Some(1)
+}
+
+test "ascending a rotated platform preserves contact" {
+    let matrix = geom3d.Mat4.rotation_z(0.3).multiply(geom3d.Mat4.scaling(16.0, 0.1, 5.0))
+    let .Some(slope) = collision3d.Box.transformed(matrix, 1) else { assert false; return }
+    let w = collision3d.World.new([slope])
+    let m = Motor.new(v(0.0, 0.8, 0.0))
+    for _ in 0..60 { m.tick(w, config(), v(1.0, 0.0, 0.0), false, 1.0/60.0) }
+    assert m.floor == .Some(0) && m.center.x > 4.0 && m.center.y > 1.8
+}

@@ -1,0 +1,18 @@
+namespace gltf_prefab
+
+test "only active nodes are packed, preserving extras, parent transforms and empty markers" {
+    let json = r#"{
+        "asset":{"version":"2.0"},"buffers":[{"byteLength":0}],"bufferViews":[],"accessors":[],"meshes":[],
+        "scenes":[{"nodes":[2]},{"nodes":[1]}],
+        "nodes":[{"name":"Gate","translation":[0,1,0],"extras":{"kagura_kind":"door","cost":3}},
+                 {"name":"Other"},{"children":[0],"translation":[5,0,0]}]
+    }"#
+    let model = gltf.read(json, [])?
+    let p = prefab.Packed.load(pack(model).save()?)?
+    let scene = p.instantiate(geom3d.Mat4.identity(), [])?
+    assert scene.nodes.len() == 2 && scene.nodes[1].name == "Gate" && scene.nodes[1].parent == .Some(0)
+    assert scene.nodes[1].properties.contains("kagura_kind") && scene.nodes[1].properties.contains("cost")
+    let box = box_transform(model, 1, scene.world[1])?
+    assert geom3d.narrow(box.c3) == geom3d.Vec3.new(5.0, 1.0, 0.0)
+    assert (try box_transform(model, 2, box)) is .Err(.Bounds)
+}

@@ -4,22 +4,30 @@ pub struct Part {
     mesh: scene3d.mesh.Mesh
     color: raster2d.Color
     material: scene3d.Material
+    image: Option<u64>
     priv required_joints: u64
 }
 
-fn tint(f: File, id: Option<u64>) -> (raster2d.Color, scene3d.Material) fails { Error } {
-    let plain = (raster2d.WHITE, scene3d.Material.new(1.0, 1.0, 0.0))
+fn tint(f: File, id: Option<u64>) -> (raster2d.Color, scene3d.Material, Option<u64>) fails { Error } {
+    let plain: (raster2d.Color, scene3d.Material, Option<u64>) = (raster2d.WHITE, scene3d.Material.new(1.0, 1.0, 0.0), .None)
     let .Some(index) = id else { return plain }
     if index >= f.materials.len() { fail .Bounds }
     let .Some(p) = f.materials[index].pbr_metallic_roughness else { return plain }
-    if p.base_color_texture.is_some() { fail .Unsupported }
+    let image: Option<u64> = .None
+    if p.base_color_texture is .Some(info) {
+        if info.tex_coord != 0 { fail .Unsupported }
+        if info.index >= f.textures.len() { fail .Bounds }
+        let .Some(source) = f.textures[info.index].source else { fail .Unsupported }
+        if source >= f.images.len() { fail .Bounds }
+        image = .Some(source)
+    }
     let rgba: [u32; 4] = [255; 4]
     if !p.base_color_factor.is_empty() {
         if p.base_color_factor.len() != 4 { fail .Geometry }
         for k in 0..4u64 { rgba[k] = (p.base_color_factor[k].max(0.0).min(1.0) * 255.0).round().to_u32() }
     }
     let color = raster2d.Color.rgba(rgba[0], rgba[1], rgba[2], rgba[3]);
-    (color, scene3d.Material.new(p.metallic_factor, p.roughness_factor, 0.0))
+    (color, scene3d.Material.new(p.metallic_factor, p.roughness_factor, 0.0), image)
 }
 
 fn attribute(f: File, p: Primitive, name: str, shape: str, lanes: u64, count: u64) -> Option<View> fails { Error } {
@@ -88,6 +96,7 @@ fn primitive(f: File, p: Primitive, b: [u8]) -> Part fails { Error } {
             m.words[offset + 5] = n.z.to_f32().to_bits()
         }
     }
-    let (color, material) = tint(f, p.material)?
-    Part { mesh: move m, color: color, material: material, required_joints: required }
+    let (color, material, image) = tint(f, p.material)?
+    if image.is_some() && uv.is_none() { fail .Geometry }
+    Part { mesh: move m, image: image, color: color, material: material, required_joints: required }
 }

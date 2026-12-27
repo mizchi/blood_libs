@@ -91,3 +91,19 @@ pub fn App.run<G: Game>(mut a: App, mut g: G) needs { wgpu.Setup, wgpu.Frame, wg
         let _ = a.window.present(a.canvas)?
     }
 }
+
+/// Keep simulation, scene submission and overlay drawing on the same fixed clock.
+pub trait Game3d {
+    fn update(mut g: Self, input: Input) -> bool
+    fn draw(g: Self, mut stage: scene3d.Stage, mut hud: raster2d.Canvas, alpha: f32) fails { wgpu_render.NoGpu }
+}
+
+pub fn App.run_3d<G: Game3d>(mut a: App, mut g: G, mut gpu: wgpu_render.Scenery, mut stage: scene3d.Stage)
+    needs { wgpu.Setup, wgpu.Frame, wgpu_glfw.Glfw } fails { wgpu_render.NoGpu } {
+    while a.frame() {
+        while a.next() { if !g.update(a.input) { return } }
+        a.canvas.begin(a.width, a.height, raster2d.CLEAR)
+        g.draw(mut stage, mut a.canvas, a.alpha)?
+        let _ = a.window.present_scene(mut gpu, stage, a.canvas)?
+    }
+}

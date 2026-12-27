@@ -1,0 +1,31 @@
+namespace gltf_prefab
+
+// Preserve arbitrary custom properties. Only the game decides which keys have meaning.
+pub fn pack(m: gltf.Model) -> prefab.Packed {
+    let result = prefab.Packed { nodes: [] }
+    for n in m.nodes {
+        let node = prefab.Node.new(n.name.clone(), n.parent, n.local)
+        if n.extras is .Some(.Object { keys, values }) {
+            for i in 0..keys.len() { node.properties.insert(keys.get(i).clone(), values.get(i).clone()) }
+        }
+        result.nodes.push(move node)
+    }
+    result
+}
+
+/// Transform a unit cube into the union of local primitive bounds. Empty nodes use the supplied transform.
+pub fn box_transform(m: gltf.Model, index: u64, world: geom3d.Mat4) -> geom3d.Mat4 fails { gltf.Error } {
+    if index >= m.nodes.len() { fail gltf.Error.Bounds }
+    let node = m.nodes[index]
+    if node.first == node.end { return world }
+    let lo = m.parts[node.first].mesh.lo
+    let hi = m.parts[node.first].mesh.hi
+    for j in node.first + 1..node.end {
+        let mesh = m.parts[j].mesh
+        lo = geom3d.Vec3.new(lo.x.min(mesh.lo.x), lo.y.min(mesh.lo.y), lo.z.min(mesh.lo.z))
+        hi = geom3d.Vec3.new(hi.x.max(mesh.hi.x), hi.y.max(mesh.hi.y), hi.z.max(mesh.hi.z))
+    }
+    let c = hi.add(lo).scale(0.5)
+    let size = hi.sub(lo)
+    world.multiply(geom3d.Mat4.translation(c.x, c.y, c.z)).multiply(geom3d.Mat4.scaling(size.x, size.y, size.z))
+}

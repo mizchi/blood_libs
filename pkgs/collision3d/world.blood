@@ -1,0 +1,124 @@
+namespace collision3d
+
+@derive(Copy)
+struct Bounds { lo: geom3d.Vec3, hi: geom3d.Vec3 }
+
+fn smaller(a: geom3d.Vec3, b: geom3d.Vec3) -> geom3d.Vec3 { geom3d.Vec3.new(a.x.min(b.x), a.y.min(b.y), a.z.min(b.z)) }
+fn larger(a: geom3d.Vec3, b: geom3d.Vec3) -> geom3d.Vec3 { geom3d.Vec3.new(a.x.max(b.x), a.y.max(b.y), a.z.max(b.z)) }
+fn Box.bounds(b: Box) -> Bounds {
+    let extent = geom3d.Vec3.new(b.project(geom3d.Vec3.unit_x()), b.project(geom3d.Vec3.unit_y()), b.project(geom3d.Vec3.unit_z()))
+    Bounds { lo: b.center.sub(extent), hi: b.center.add(extent) }
+}
+fn Bounds.merge(a: Bounds, b: Bounds) -> Bounds { Bounds { lo: smaller(a.lo, b.lo), hi: larger(a.hi, b.hi) } }
+fn Bounds.touches(a: Bounds, b: Bounds) -> bool {
+    a.lo.x <= b.hi.x && a.hi.x >= b.lo.x && a.lo.y <= b.hi.y && a.hi.y >= b.lo.y && a.lo.z <= b.hi.z && a.hi.z >= b.lo.z
+}
+
+// Preorder nodes. A failed bounds test skips the entire subtree.
+struct Branch { bounds: Bounds, end: u64, leaf: Option<u64>, parent: Option<u64> }
+
+pub struct World {
+    priv shapes: Vec<Box>
+    priv tree: Vec<Branch>
+    priv leaves: Vec<u64>
+}
+
+fn build(mut w: World, ids: [u64], parent: Option<u64>) -> u64 {
+    let i = w.tree.len()
+    let id = ids[0]
+    w.tree.push(Branch { bounds: w.shapes[id].bounds(), end: i + 1, leaf: .None, parent: parent })
+    if ids.len() == 1 {
+        w.tree[i].leaf = .Some(id)
+        w.leaves[id] = i
+    } else {
+        let mid = ids.len() / 2
+        let a = build(mut w, ids[..mid], .Some(i))
+        let b = build(mut w, ids[mid..], .Some(i))
+        let bounds = w.tree[a].bounds.merge(w.tree[b].bounds)
+        w.tree[i].bounds = bounds
+        w.tree[i].end = w.tree.len()
+    }
+    i
+}
+
+/// IDs are indices in the input vector, independent of tree traversal order.
+pub fn World.new(move shapes: Vec<Box>) -> World {
+    let ids: Vec<u64> = []
+    let size = geom3d.Vec3.zero()
+    if !shapes.is_empty() {
+        let lo = shapes[0].center
+        let hi = lo
+        for i in 0..shapes.len() {
+            ids.push(i)
+            lo = smaller(lo, shapes[i].center)
+            hi = larger(hi, shapes[i].center)
+        }
+        size = hi.sub(lo)
+    }
+    let axis = if size.z > size.x.max(size.y) { geom3d.Vec3.unit_z() }
+        else if size.y > size.x { geom3d.Vec3.unit_y() } else { geom3d.Vec3.unit_x() }
+    ids.sort_by() { i, j =>
+        let a = shapes[i].center.dot(axis)
+        let b = shapes[j].center.dot(axis)
+        if a < b { .Less } else if a > b { .Greater } else { i.cmp(j) }
+    }
+    let w = World { shapes: move shapes, tree: [], leaves: Vec.filled(ids.len(), 0u64) }
+    if !ids.is_empty() { let _ = build(mut w, ids[..], .None) }
+    w
+}
+
+pub fn World.get(w: World, id: u64) -> Option<Box> {
+    if id >= w.shapes.len() { return .None }
+    .Some(w.shapes[id])
+}
+
+/// Refit only the ancestors of a moved box. A zero layer disables it.
+pub fn World.set(mut w: World, id: u64, shape: Box) -> bool {
+    if id >= w.shapes.len() { return false }
+    w.shapes[id] = shape
+    let i = w.leaves[id]
+    w.tree[i].bounds = shape.bounds()
+    while w.tree[i].parent is .Some(p) {
+        let b = w.tree[p + 1].end
+        let bounds = w.tree[p + 1].bounds.merge(w.tree[b].bounds)
+        w.tree[p].bounds = bounds
+        i = p
+    }
+    true
+}
+
+pub fn World.ray(w: World, start: geom3d.Vec3, delta: geom3d.Vec3, mask: u32) -> Option<Hit> {
+    w.sweep(start, geom3d.Vec3.zero(), delta, mask, .None)
+}
+
+pub fn World.sweep(w: World, center: geom3d.Vec3, half: geom3d.Vec3, delta: geom3d.Vec3, mask: u32, ignore: Option<u64>) -> Option<Hit> {
+    let end = center.add(delta)
+    let area = Bounds { lo: smaller(center, end).sub(half), hi: larger(center, end).add(half) }
+    let closest: Option<Hit> = .None
+    let i = 0u64
+    while i < w.tree.len() {
+        let node = w.tree[i]
+        if !area.touches(node.bounds) { i = node.end; continue }
+        i += 1
+        let .Some(id) = node.leaf else { continue }
+        if ignore == .Some(id) || (w.shapes[id].layer & mask) == 0 { continue }
+        let .Some(hit) = w.shapes[id].contact(id, center, half, delta, false) else { continue }
+        if closest is .Some(h) && (h.fraction < hit.fraction || (h.fraction == hit.fraction && h.id < id)) { continue }
+        closest = .Some(hit)
+    }
+    closest
+}
+
+pub fn World.overlaps(w: World, center: geom3d.Vec3, half: geom3d.Vec3, mask: u32, mut ids: Vec<u64>) {
+    ids.clear()
+    let area = Bounds { lo: center.sub(half), hi: center.add(half) }
+    let i = 0u64
+    while i < w.tree.len() {
+        let node = w.tree[i]
+        if !area.touches(node.bounds) { i = node.end; continue }
+        i += 1
+        if node.leaf is .Some(id) && (w.shapes[id].layer & mask) != 0 &&
+            w.shapes[id].contact(id, center, half, geom3d.Vec3.zero(), true).is_some() { ids.push(id) }
+    }
+    ids.sort()
+}

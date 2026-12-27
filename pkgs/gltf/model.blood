@@ -11,8 +11,21 @@ struct Bone { node: u64, inverse: geom3d.Mat4 }
 
 struct Skeleton { bones: Vec<Bone> }
 
-@derive(Copy)
-struct Instance { node: u64, first: u64, end: u64, skin: Option<u64> }
+/// Active scene in parent-first order. Parent indices refer to Model.nodes.
+/// The half-open range first..end indexes Model.parts. Empty nodes are markers.
+pub struct SceneNode {
+    name: str
+    extras: Option<std.json.Value>
+    parent: Option<u64>
+    local: geom3d.Mat4
+    first: u64
+    end: u64
+    visible: bool = true
+    priv node: u64
+    priv skin: Option<u64>
+}
+
+pub struct Image { mime_type: str, bytes: Vec<u8> }
 
 pub struct Model {
     parts: Vec<Part>
@@ -20,7 +33,8 @@ pub struct Model {
     priv rest: Vec<Local>
     priv order: Vec<Link>
     priv skins: Vec<Skeleton>
-    priv instances: Vec<Instance>
+    nodes: Vec<SceneNode>
+    images: Vec<Option<Image>>
     priv pose: Vec<Local>
     priv world: Vec<geom3d.Mat4>
 }
@@ -111,13 +125,29 @@ pub fn read(json: [u8], bytes: [u8]) -> Model fails { Error } {
         for p in m.primitives { parts.push(primitive(f, p, bytes)?) }
         ranges.push((start, parts.len()))
     }
-    let instances: Vec<Instance> = []
+    let images: Vec<Option<Image>> = []
+    for _ in 0..f.images.len() { images.push(.None) }
+    for part in parts {
+        let .Some(id) = part.image else { continue }
+        if images[id].is_some() { continue }
+        let source = f.images[id]
+        let .Some(view) = source.buffer_view else { fail .Unsupported }
+        if view >= f.buffer_views.len() { fail .Bounds }
+        let v = f.buffer_views[view]
+        let start = v.byte_offset.to_u64()
+        let stop = start + v.byte_length.to_u64()
+        if v.buffer != 0 || stop > f.buffers[0].byte_length.to_u64() { fail .Bounds }
+        images[id] = .Some(Image { mime_type: source.mime_type.clone(), bytes: bytes[start..stop].to_vec() })
+    }
+    let nodes: Vec<SceneNode> = []
+    let slots = Vec.filled(f.nodes.len(), 0u64)
     for link in order {
         if !visible[link.node] { continue }
         let node = f.nodes[link.node]
-        let .Some(id) = node.mesh else { continue }
-        if id >= ranges.len() { fail .Hierarchy }
-        let (first, end) = ranges[id]
+        let (first, end) = if node.mesh is .Some(id) {
+            if id >= ranges.len() { fail .Hierarchy }
+            ranges[id]
+        } else { (0u64, 0u64) }
         let available = 0u64
         if node.skin is .Some(s) {
             if s >= skins.len() { fail .Hierarchy }
@@ -126,13 +156,19 @@ pub fn read(json: [u8], bytes: [u8]) -> Model fails { Error } {
         for j in first..end {
             if parts[j].required_joints > available || parts[j].mesh.skinned != node.skin.is_some() { fail .Geometry }
         }
-        instances.push(Instance { node: link.node, first: first, end: end, skin: node.skin })
+        let parent: Option<u64> = if link.parent is .Some(p) { .Some(slots[p]) } else { .None }
+        slots[link.node] = nodes.len()
+        let t = rest[link.node]
+        nodes.push(SceneNode {
+            node: link.node, first: first, end: end, skin: node.skin, name: node.name.clone()
+            parent: parent, local: t.matrix ?? t.trs.to_mat4(), extras: node.extras.clone()
+        })
     }
     let clips: Vec<Clip> = []
     for a in f.animations { clips.push(clip(f, a, bytes)?) }
     let model = Model {
         parts: move parts, clips: move clips, pose: rest.clone(), rest: move rest, order: move order
-        skins: move skins, instances: move instances, world: Vec.filled(f.nodes.len(), geom3d.Mat4.identity())
+        skins: move skins, nodes: move nodes, images: move images, world: Vec.filled(f.nodes.len(), geom3d.Mat4.identity())
     }
     model.sample(.None, 0.0)?
     model
@@ -142,7 +178,8 @@ pub fn read(json: [u8], bytes: [u8]) -> Model fails { Error } {
 pub fn Model.place(m: Model, mut stage: scene3d.Stage, ids: [u32], root: geom3d.Mat4) fails { Error } {
     if ids.len() != m.parts.len() { fail .Bounds }
     for id in ids { if id.to_u64() >= stage.buckets.len() { fail .Bounds } }
-    for item in m.instances {
+    for item in m.nodes {
+        if !item.visible || item.first == item.end { continue }
         let world = m.world[item.node]
         let at = stage.joints.len().to_u32()
         if item.skin is .Some(s) {

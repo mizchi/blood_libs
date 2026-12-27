@@ -1,0 +1,92 @@
+namespace collision3d
+
+/// Half extents and three orthonormal axes. The layer is a bit set.
+@derive(Copy)
+pub struct Box {
+    center: geom3d.Vec3
+    half: geom3d.Vec3
+    axes: [geom3d.Vec3; 3]
+    layer: u32
+}
+
+fn basis() -> [geom3d.Vec3; 3] { [geom3d.Vec3.unit_x(), geom3d.Vec3.unit_y(), geom3d.Vec3.unit_z()] }
+
+pub fn Box.aligned(center: geom3d.Vec3, half: geom3d.Vec3, layer: u32) -> Box {
+    Box { center: center, half: half, axes: basis(), layer: layer }
+}
+
+/// A transformed unit cube centered on the origin. Reject shear and degenerate scales.
+pub fn Box.transformed(m: geom3d.Mat4, layer: u32) -> Option<Box> {
+    let raw = m.to_array()
+    for x in raw { if !x.is_finite() { return .None } }
+    if raw[3] != 0.0 || raw[7] != 0.0 || raw[11] != 0.0 || raw[15] != 1.0 { return .None }
+    let axes = basis()
+    let scale = [0.0f64; 3]
+    for i in 0..3u64 {
+        let v = geom3d.narrow(m.transform(axes[i].wide(0.0)))
+        scale[i] = v.length()
+        if scale[i] < 1e-9 || !scale[i].is_finite() { return .None }
+        axes[i] = v.scale(1.0 / scale[i])
+        for j in 0..i { if axes[i].dot(axes[j]).abs() > 1e-6 { return .None } }
+    }
+    .Some(Box {
+        center: geom3d.Vec3.new(raw[12], raw[13], raw[14]), layer: layer, axes: axes
+        half: geom3d.Vec3.new(scale[0], scale[1], scale[2]).scale(0.5)
+    })
+}
+
+@derive(Copy)
+pub struct Hit { id: u64, fraction: f64, normal: geom3d.Vec3, depth: f64 }
+
+fn radius(half: geom3d.Vec3, n: geom3d.Vec3) -> f64 {
+    half.x * n.x.abs() + half.y * n.y.abs() + half.z * n.z.abs()
+}
+
+fn Box.project(b: Box, n: geom3d.Vec3) -> f64 {
+    b.half.x * b.axes[0].dot(n).abs() + b.half.y * b.axes[1].dot(n).abs() + b.half.z * b.axes[2].dot(n).abs()
+}
+
+// Continuous separating axis test. Intersect the time intervals of overlap
+// on six face normals and the non-degenerate edge cross products.
+fn Box.contact(b: Box, id: u64, center: geom3d.Vec3, half: geom3d.Vec3, delta: geom3d.Vec3, overlap: bool) -> Option<Hit> {
+    let rel = center.sub(b.center)
+    let axes = basis()
+    let enter = -std.f64.INFINITY
+    let leave = 1.0f64
+    let depth = std.f64.INFINITY
+    let normal = geom3d.Vec3.zero()
+    let push = normal
+    for i in 0..15u64 {
+        let axis = if i < 3 { axes[i] } else if i < 6 { b.axes[i-3] } else { axes[(i-6)/3].cross(b.axes[i%3]) }
+        if axis.length_squared() < 1e-20 { continue }
+        let n = if i < 6 { axis } else { axis.normalize() }
+        let r = radius(half, n) + b.project(n)
+        let d = rel.dot(n)
+        let v = delta.dot(n)
+        let gap = r - d.abs()
+        if gap < depth {
+            depth = gap
+            push = if d < 0.0 { n.negate() } else { n }
+        }
+        if overlap {
+            if gap < 0.0 { return .None }
+        } else if v.abs() < 1e-12 {
+            // Sliding along a shared face must not catch on a seam.
+            if gap <= 1e-9 { return .None }
+        } else {
+            let t0 = (-r - d) / v
+            let t1 = (r - d) / v
+            if t0.min(t1) > enter {
+                enter = t0.min(t1)
+                normal = if v < 0.0 { n } else { n.negate() }
+            }
+            leave = leave.min(t0.max(t1))
+            if leave < enter || leave <= 0.0 { return .None }
+        }
+    }
+    if overlap || depth > 1e-8 {
+        return .Some(Hit { id: id, fraction: 0.0, normal: push, depth: depth })
+    }
+    if enter < -1e-7 || enter > 1.0 { return .None }
+    .Some(Hit { id: id, fraction: enter.max(0.0), normal: normal, depth: 0.0 })
+}

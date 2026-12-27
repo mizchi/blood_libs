@@ -21,7 +21,7 @@ test "skin outside the default scene animates without instantiating the other sc
         "scenes":[{"nodes":[0]},{"nodes":[3]}],
         "nodes":[{"mesh":0,"skin":0},{"children":[2],"translation":[1,0,0]},{},{"mesh":0,"skin":0}],
         "skins":[{"joints":[2]}],
-        "animations":[{"channels":[{"sampler":0,"target":{"node":2,"path":"translation"}}],
+        "animations":[{"name":"Walk","channels":[{"sampler":0,"target":{"node":2,"path":"translation"}}],
                        "samplers":[{"input":3,"output":4}]}]
     }"#
     let b: Vec<u8> = []
@@ -30,6 +30,7 @@ test "skin outside the default scene animates without instantiating the other sc
     for _ in 0..3 { for x in [1.0f32,0.0,0.0,0.0] { b.push_u32_le(x.to_bits()) } }
     for x in [0.0f32,2.0, 0.0,0.0,0.0, 4.0,0.0,0.0] { b.push_u32_le(x.to_bits()) }
     let m = read(json, b[..])?
+    assert m.nodes.len() == 1 && m.clip_index("Walk") == .Some(0) && m.clip_index("Run").is_none()
     assert m.parts.len() == 1 && m.clips[0].duration == 2.0
     let stage = scene3d.Stage.new()
     let id = stage.add(m.parts[0].mesh)
@@ -49,4 +50,23 @@ test "skin outside the default scene animates without instantiating the other sc
 test "a cyclic node tree cannot be traversed" {
     let json = r#"{"asset":{"version":"2.0"},"buffers":[{"byteLength":0}],"bufferViews":[],"accessors":[],"meshes":[],"scenes":[{"nodes":[]}],"nodes":[{"children":[1]},{"children":[0]}]}"#
     assert (try read(json, [])) is .Err(.Hierarchy)
+}
+
+test "embedded base color textures resolve through texture and image indices with checked bounds" {
+    let json = r#"{
+        "asset":{"version":"2.0"},"buffers":[{"byteLength":64}],
+        "bufferViews":[{"buffer":0,"byteLength":60},{"buffer":0,"byteOffset":60,"byteLength":4}],
+        "accessors":[{"bufferView":0,"componentType":5126,"type":"VEC3","count":3},
+                     {"bufferView":0,"byteOffset":36,"componentType":5126,"type":"VEC2","count":3}],
+        "materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}}],
+        "images":[{"uri":"unused.png"},{"bufferView":1,"mimeType":"image/png"}],"textures":[{"source":1}],
+        "meshes":[{"primitives":[{"attributes":{"POSITION":0,"TEXCOORD_0":1},"material":0}]}],
+        "scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}]
+    }"#
+    let bytes = Vec.filled(64, 0u8)
+    bytes[60] = 42
+    let m = read(json, bytes[..])?
+    assert m.parts[0].image == .Some(1) && m.images[0].is_none()
+    assert m.images[1] is .Some(data) && data.bytes.len() == 4 && data.bytes[0] == 42
+    assert (try read(std.text.replace(json, "byteLength\":4", "byteLength\":5"), bytes[..])) is .Err(.Bounds)
 }

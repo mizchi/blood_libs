@@ -1,0 +1,21 @@
+namespace gltf_render
+
+/// Decode and upload each referenced image once. Keep the returned IDs for Model.place.
+pub fn upload(m: gltf.Model, mut r: wgpu_render.Renderer, mut gpu: wgpu_render.Scenery, mut stage: scene3d.Stage) -> Vec<u32>
+    needs { wgpu.Setup, wgpu.Frame } fails { gltf.Error, wgpu_render.NoGpu } {
+    let images = Vec.filled(m.images.len(), 0u32)
+    for i in 0..m.images.len() {
+        let .Some(source) = m.images[i] else { continue }
+        if source.mime_type != "image/png" { fail gltf.Error.Unsupported }
+        let image = png.decode(source.bytes[..]) ?? fail gltf.Error.Geometry
+        let pixels: Vec<u32> = Vec.with_capacity(image.width * image.height)
+        for j in 0..image.width * image.height { pixels.push(std.bytes.load_u32_le(image.rgba[..], j * 4)) }
+        images[i] = r.add(raster2d.Image.from_pixels(image.width.to_u32(), image.height.to_u32(), move pixels))?
+    }
+    let ids: Vec<u32> = []
+    for part in m.parts {
+        let texture = if part.image is .Some(i) { images[i] } else { 0u32 }
+        ids.push(gpu.add(r, mut stage, part.mesh, texture)?)
+    }
+    ids
+}

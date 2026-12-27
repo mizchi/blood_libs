@@ -1,0 +1,14 @@
+Package {
+    name: "gltf_render"
+    version: "0.1.0"
+    caps: [.Scheduler]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "gltf" }
+        Dep { name: "scene3d" }
+        Dep { name: "raster2d" }
+        Dep { name: "png", caps: [.Scheduler] }
+        Dep { name: "wgpu", allow_ffi: true }
+        Dep { name: "wgpu_render", allow_ffi: true }
+    ]
+}

@@ -1,0 +1,152 @@
+namespace engine
+
+const SOLID: u32 = 1
+const SENSE: u32 = 2
+
+@derive(Copy, Eq, Show)
+enum Kind { Solid, Pickup, Door, Exit }
+
+@derive(Copy)
+struct Object { node: u64, kind: Kind, shape: collision3d.Box }
+
+struct Level {
+    spawn: geom3d.Vec3
+    world: collision3d.World
+    objects: Vec<Object>
+    total: u64
+}
+
+@derive(Show)
+struct Invalid { reason: str }
+
+fn v(x: f64, y: f64, z: f64) -> geom3d.Vec3 { geom3d.Vec3.new(x, y, z) }
+
+fn config() -> character3d.Config {
+    character3d.Config { half: v(0.28, 0.72, 0.28), mask: SOLID }
+}
+
+fn Level.load(m: gltf.Model) -> Level fails { Invalid, prefab.Error, gltf.Error } {
+    let instance = gltf_prefab.pack(m).instantiate(geom3d.Mat4.identity(), [])?
+    let spawn: Option<geom3d.Vec3> = .None
+    let objects: Vec<Object> = []
+    let boxes: Vec<collision3d.Box> = []
+    let total = 0u64
+    for i in 0..instance.nodes.len() {
+        let n = instance.nodes[i]
+        let .Some(tag) = n.properties.get_view("kagura_kind") else { continue }
+        let .Str { value } = tag else { fail Invalid { reason: "Expected a string on ${n.name}" } }
+        let world = instance.world[i]
+        if value == "player_spawn" {
+            if spawn.is_some() { fail Invalid { reason: "Duplicate player_spawn" } }
+            spawn = .Some(geom3d.narrow(world.c3).add(v(0.0, config().half.y, 0.0)))
+            continue
+        }
+        let kind: Kind = match value {
+            "solid" => .Solid
+            "pickup" => .Pickup
+            "door" => .Door
+            "exit" => .Exit
+            _ => fail Invalid { reason: "Unknown kagura_kind $value on ${n.name}" }
+        }
+        let layer = if kind == .Solid || kind == .Door { SOLID } else { SENSE }
+        let .Some(shape) = collision3d.Box.transformed(gltf_prefab.box_transform(m, i, world)?, layer) else {
+            fail Invalid { reason: "Sheared or degenerate box on ${n.name}" }
+        }
+        if kind == .Pickup { total += 1 }
+        objects.push(Object { node: i, kind: kind, shape: shape })
+        boxes.push(shape)
+    }
+    let .Some(start) = spawn else { fail Invalid { reason: "Missing player_spawn" } }
+    Level { spawn: start, world: collision3d.World.new(move boxes), objects: move objects, total: total }
+}
+
+struct Game {
+    level: Level
+    model: gltf.Model
+    player: character3d.Motor
+    last: geom3d.Vec3
+    areas: trigger.Tracker
+    collected: u64 = 0
+    won: bool = false
+    phase: f64 = 0.0
+    facing: f64 = 0.0
+    ids: Vec<u32> = []
+    cube: u32 = 0
+    ball: u32 = 0
+    smoke: bool = false
+}
+
+fn Game.new(move m: gltf.Model) -> Game fails { Invalid, prefab.Error, gltf.Error } {
+    let level = Level.load(m)?
+    let spawn = level.spawn
+    let g = Game {
+        level: move level, model: move m, player: character3d.Motor.new(spawn)
+        last: spawn, areas: trigger.Tracker.new()
+    }
+    g.reset()
+    g
+}
+
+fn Game.enable(mut g: Game, i: u64, on: bool) {
+    let obj = g.level.objects[i]
+    g.model.nodes[obj.node].visible = on
+    let shape = if on { obj.shape } else { collision3d.Box { layer: 0, ..obj.shape } }
+    let _ = g.level.world.set(i, shape)
+}
+
+fn Game.reset(mut g: Game) {
+    g.last = g.level.spawn
+    g.player = character3d.Motor.new(g.last)
+    g.phase = 0.0
+    g.facing = 0.0
+    g.areas = trigger.Tracker.new()
+    g.collected = 0
+    g.won = false
+    for i in 0..g.level.objects.len() {
+        let kind = g.level.objects[i].kind
+        if kind == .Pickup { g.enable(i, true) }
+        if kind == .Door { g.enable(i, g.level.total > 0) }
+    }
+}
+
+const LEFT: u32 = 0
+const RIGHT: u32 = 1
+const FORWARD: u32 = 2
+const BACK: u32 = 3
+const JUMP: u32 = 4
+const RESET: u32 = 5
+const QUIT: u32 = 6
+
+fn Game.step(mut g: Game, input: game_app.Input) -> bool {
+    let a = input.actions
+    if a.just_pressed(QUIT) || (g.smoke && input.tick > 6) { return false }
+    if a.just_pressed(RESET) { g.reset(); return true }
+    g.last = g.player.center
+    if g.won { return true }
+    let d = geom3d.Vec3.zero()
+    if a.is_pressed(LEFT) { d.x -= 1.0 }
+    if a.is_pressed(RIGHT) { d.x += 1.0 }
+    if a.is_pressed(FORWARD) { d.z -= 1.0 }
+    if a.is_pressed(BACK) { d.z += 1.0 }
+    if d.length_squared() > 0.0 { g.facing = (-d.x).atan2(-d.z) }
+    g.player.tick(g.level.world, config(), d, a.just_pressed(JUMP), 1.0 / 60.0)
+    let pos = g.player.center
+    if pos.y < g.level.spawn.y - 7.0 { g.reset(); return true }
+    g.phase += pos.sub(g.last).length() * 3.0
+    g.areas.update(g.level.world, pos, config().half, SENSE)
+    for k in 0..g.areas.events.len() {
+        if g.areas.events[k] is .Enter(i) && g.level.objects[i].kind == .Pickup {
+            g.enable(i, false)
+            g.collected += 1
+            if g.collected == g.level.total {
+                for j in 0..g.level.objects.len() {
+                    if g.level.objects[j].kind == .Door { g.enable(j, false) }
+                }
+            }
+        }
+    }
+    if g.collected == g.level.total {
+        for i in g.areas.inside { if g.level.objects[i].kind == .Exit { g.won = true } }
+    }
+    true
+}
