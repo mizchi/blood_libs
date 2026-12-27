@@ -1,0 +1,171 @@
+namespace raster2d
+
+fn hash(image: Image) -> u32 {
+    let h: u32 = 0x811c9dc5
+    for p in image.pixels { h = scramble(h, p) }
+    h
+}
+
+@overflow(wrap)
+fn scramble(h: u32, p: u32) -> u32 { (h ^ p) * 16777619 }
+
+const BACK: Color = Color { bits: 0xff403020 }
+
+// 期待値は `gamedesign/experiments/blood/tools/golden.sh` で kagura を動かして得た。
+test "the CPU rasterizer paints the same bits as kagura" {
+    let r = Raster.new(128, 128)
+    let image = r.add(move sample_image())
+    let c = Canvas.new()
+    c.begin(128, 128, BACK)
+    sample_quads(mut c, image)
+    r.render(c)
+    assert hash(r.screen) == 0x5e0a36c1
+    assert r.drawn == 121
+    c.begin(128, 128, BACK)
+    sample_triangles(mut c, image)
+    r.render(c)
+    assert hash(r.screen) == 0xdd86769c
+    assert r.drawn == 94
+    c.begin(128, 128, BACK)
+    sample_clips(mut c, image)
+    r.render(c)
+    assert hash(r.screen) == 0x18d453e6
+    assert r.drawn == 64
+    let smooth = r.add(Image { smooth: true, ..sample_image() })
+    c.begin(128, 128, BACK)
+    sample_smooth(mut c, smooth)
+    r.render(c)
+    assert hash(r.screen) == 0xff20acfd
+    assert r.drawn == 82
+}
+
+test "neighbours sharing an edge through pixel centres paint each pixel once" {
+    let r = Raster.new(8, 8)
+    let c = Canvas.new()
+    c.begin(8, 8, BLACK)
+    // 縁が画素の中心 (2.5 と 5.5) を通る。左と上の縁の画素を塗り、右と下は塗らない。
+    c.rect(2.5, 2.5, 3.0, 3.0, Color.rgba(255, 255, 255, 128))
+    r.render(c)
+    for y in 0..8u64 {
+        for x in 0..8u64 {
+            let inside = x >= 2 && x < 5 && y >= 2 && y < 5
+            assert (r.screen.pixels[y * 8 + x] != BLACK.bits) == inside
+        }
+    }
+    let once = r.screen.pixels[3 * 8 + 3]
+    c.rect(5.5, 2.5, 2.0, 3.0, Color.rgba(255, 255, 255, 128))
+    r.render(c)
+    for x in 2..7u64 { assert r.screen.pixels[3 * 8 + x] == once }
+}
+
+test "sprites that share all state are one batch" {
+    let c = Canvas.new()
+    c.begin(100, 100, BLACK)
+    let s = Source.whole(1)
+    for i in 0..500u32 { c.sprite(s, i.to_f32(), 0.0, 1.0, 1.0, Color.rgba(i, 0, 0, 255)) }
+    assert c.batches.len() == 1
+    assert c.batches[0].count == 3000
+    assert c.vertex_count() == 2000
+    c.rect(0.0, 0.0, 1.0, 1.0, WHITE)
+    c.set_blend(ADD)
+    c.rect(0.0, 0.0, 1.0, 1.0, WHITE)
+    c.set_clip(Clip { x: 1, y: 1, width: 2, height: 2 })
+    c.rect(0.0, 0.0, 1.0, 1.0, WHITE)
+    c.circle(5.0, 5.0, 3.0, WHITE)
+    assert c.batches.len() == 5
+    c.begin(100, 100, BLACK)
+    assert c.batches.len() == 0 && c.used == 0
+}
+
+test "an atlas keeps every image apart and reports what changed" {
+    let atlas = Atlas.new(1, 64, 64)
+    let first = atlas.add(Image.new(8, 8, Color.rgba(255, 0, 0, 255))) ?? Source.whole(0)
+    let second = atlas.add(Image.new(16, 4, Color.rgba(0, 255, 0, 255))) ?? Source.whole(0)
+    assert atlas.dirty != CLEAN
+    let r = Raster.new(32, 16)
+    let id = r.add(Image.from_pixels(64, 64, atlas.page.pixels.clone()))
+    assert id == atlas.id
+    let c = Canvas.new()
+    c.begin(32, 16, BLACK)
+    c.sprite(first, 0.0, 0.0, 8.0, 8.0, WHITE)
+    c.sprite(second, 8.0, 0.0, 16.0, 4.0, WHITE)
+    assert c.batches.len() == 1
+    r.render(c)
+    assert r.screen.pixels[7 * 32 + 7] == Color.rgba(255, 0, 0, 255).bits
+    assert r.screen.pixels[3 * 32 + 23] == Color.rgba(0, 255, 0, 255).bits
+    assert r.screen.pixels[4 * 32 + 8] == BLACK.bits
+    assert atlas.add(Image.new(65, 1, WHITE)) is .None
+}
+
+test "text is painted as 3x5 dots" {
+    let r = Raster.new(16, 8)
+    let c = Canvas.new()
+    c.begin(16, 8, BLACK)
+    c.text(1.0, 1.0, "a7", 1.0, WHITE)
+    r.render(c)
+    let want = [
+        "................", "..#..###........", ".#.#...#........", ".###...#........"
+        ".#.#...#........", ".#.#...#........", "................", "................"
+    ]
+    for y in 0..8u64 {
+        let row = ""
+        for x in 0..16u64 { row.push(if r.screen.pixels[y * 16 + x] == WHITE.bits { "#" } else { "." }) }
+        assert row == want[y]
+    }
+    assert text_width("a7", 1.0) == 7.0
+}
+
+test "aligned sprites match two triangles after clipping, tint and blending" {
+    let fast = Raster.new(32, 32)
+    let reference = Raster.new(32, 32)
+    let image = fast.add(move sample_image())
+    assert reference.add(move sample_image()) == image
+    let q = Canvas.new()
+    let t = Canvas.new()
+    // 全体の2倍、アトラスの一部分の4倍、単色。左端を切ると画像の1画素の途中から始まる。
+    let part = Source { image: image, u0: 0.25, v0: 0.5, u1: 0.75, v1: 1.0 }
+    for s in [Source.whole(image), part, Source.whole(NO_IMAGE)] {
+        for clip in [
+            Clip { x: 0, y: 0, width: 32, height: 32 },
+            Clip { x: 2, y: 6, width: 9, height: 8 },
+            Clip { x: 0, y: 6, width: 1, height: 1 },
+            Clip { x: 0, y: 18, width: 1, height: 1 },
+            Clip { x: 12, y: 3, width: 1, height: 1 },
+            Clip { x: 13, y: 3, width: 1, height: 1 },
+        ] {
+            for i in 0..16u32 {
+                let color = if i < 8 { WHITE } else { Color.rgba(181, 72, 243, 106) }
+                let back = Color.rgba(12, 198, 35, 97)
+                q.begin(32, 32, back)
+                t.begin(32, 32, back)
+                q.set_clip(clip)
+                t.set_clip(clip)
+                q.set_blend(sample_blend(i))
+                t.set_blend(sample_blend(i))
+                q.sprite(s, -3.0, 3.0, 16.0, 16.0, color)
+                t.triangles(s.image, [
+                    -3.0, 3.0, s.u0, s.v0, 13.0, 3.0, s.u1, s.v0,
+                    13.0, 19.0, s.u1, s.v1, -3.0, 19.0, s.u0, s.v1,
+                ], [0, 1, 2, 2, 3, 0], color)
+                fast.render(q)
+                reference.render(t)
+                assert fast.drawn == reference.drawn
+                assert fast.screen.pixels == reference.screen.pixels
+            }
+        }
+    }
+}
+
+test "packed alpha blending rounds like the floating point formula" {
+    let r = Raster.new(1, 1)
+    let line: [u32; 256] = [0; 256]
+    for alpha in 0..256u32 {
+        let color = Color.rgba(0, 255, 127, alpha)
+        for i in 0..256u32 { line[i.to_u64()] = Color.rgba(i, i, i, i).bits }
+        fill(mut line, r.unit, ALPHA, color)
+        let over = Over.of(channels(r.unit, color.bits))
+        for i in 0..256u32 {
+            assert line[i.to_u64()] == over.on(r.unit, Color.rgba(i, i, i, i).bits)
+        }
+    }
+}

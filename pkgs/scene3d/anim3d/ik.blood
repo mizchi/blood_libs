@@ -1,0 +1,98 @@
+/// 手足の先を目標に届かせる（`core/anim3d/ik3d`）。姿勢をその場で書き換える。
+namespace scene3d.anim3d
+
+/// `from` を `to` に重ねる、いちばん短い回転。どちらも長さ 1。
+pub fn turn_between(from: geom3d.Vec3, to: geom3d.Vec3) -> geom3d.Quat {
+    let dot = from.dot(to)
+    if dot > 0.99999 { return geom3d.Quat.identity() }
+    if dot < -0.99999 {
+        // 真逆。`from` と直交する軸ならどれでもよい。
+        let side = geom3d.Vec3.unit_x().cross(from)
+        if side.length_squared() < 1.0e-6 { side = geom3d.Vec3.unit_y().cross(from) }
+        let axis = side.normalize()
+        return geom3d.Quat { x: axis.x, y: axis.y, z: axis.z, w: 0.0 }
+    }
+    let axis = from.cross(to)
+    geom3d.Quat { x: axis.x, y: axis.y, z: axis.z, w: 1.0 + dot }.normalize()
+}
+
+/// 根からその骨までの回転を掛けたもの。
+pub fn Rig.world_turn(r: Rig, p: Pose, bone: u32) -> geom3d.Quat {
+    if bone == ROOT { return geom3d.Quat.identity() }
+    r.world_turn(p, r.parents[bone.to_u64()]).multiply(p.bones[bone.to_u64()].turn).normalize()
+}
+
+fn joint_at(world: Vec<geom3d.Mat4>, bone: u32) -> geom3d.Vec3 { geom3d.narrow(world[bone.to_u64()].c3) }
+
+/// 肘や膝のある2本の骨。`pole` は曲がる側にある点。
+@derive(Copy)
+pub struct Limb { upper: u32, lower: u32, end: u32, pole: Option<geom3d.Vec3> = .None }
+
+/// `end` を `target` に合わせる。届かなければ伸ばしきって false を返す。
+pub fn Limb.reach(l: Limb, r: Rig, mut p: Pose, target: geom3d.Vec3, mut world: Vec<geom3d.Mat4>) -> bool {
+    r.world(p, mut world)
+    let a = joint_at(world, l.upper)
+    let b = joint_at(world, l.lower)
+    let c = joint_at(world, l.end)
+    let ab = a.sub(b).length()
+    let bc = b.sub(c).length()
+    let to_target = target.sub(a)
+    let distance = to_target.length()
+    // 三角形が作れる長さに収める。
+    let span = if distance > ab + bc - 1.0e-6 { ab + bc - 1.0e-6 }
+        else if distance < (ab - bc).abs() + 1.0e-6 { (ab - bc).abs() + 1.0e-6 }
+        else { distance }
+    let ahead = to_target.normalize()
+    let angle = ((ab * ab + span * span - bc * bc) / (2.0 * ab * span)).min(1.0).max(-1.0).acos()
+
+    let normal = if l.pole is .Some(pole) { ahead.cross(pole.sub(a).normalize()) } else { geom3d.Vec3.zero() }
+    if normal.length_squared() < 1.0e-6 { normal = c.sub(a).normalize().cross(b.sub(a).normalize()) }
+    let hinge = if normal.length_squared() < 1.0e-6 { geom3d.Vec3.unit_z() } else { normal.normalize() }
+
+    let upper_dir = geom3d.Quat.from_axis_angle(hinge, angle).rotate(ahead).normalize()
+    let lower_dir = target.sub(a.add(upper_dir.scale(ab))).normalize()
+    let parent = r.world_turn(p, r.parents[l.upper.to_u64()])
+    let upper = turn_between(p.bones[l.lower.to_u64()].at.normalize(), parent.conjugate().rotate(upper_dir))
+    p.bones[l.upper.to_u64()].turn = upper
+    let turned = parent.multiply(upper).normalize()
+    p.bones[l.lower.to_u64()].turn = turn_between(p.bones[l.end.to_u64()].at.normalize(), turned.conjugate().rotate(lower_dir))
+    distance <= ab + bc
+}
+
+/// 何本もつながった骨（尾や触手）を届かせる（FABRIK）。`chain` は根から先への順。
+pub fn reach_chain(r: Rig, mut p: Pose, chain: [u32], target: geom3d.Vec3, tolerance: f64, rounds: u32, mut world: Vec<geom3d.Mat4>) -> bool {
+    let n = chain.len()
+    if n < 2 { return true }
+    r.world(p, mut world)
+    let at: Vec<geom3d.Vec3> = []
+    for bone in chain { at.push(joint_at(world, bone)) }
+    let lengths: Vec<f64> = []
+    let total = 0.0
+    for i in 0..n - 1 {
+        lengths.push(at[i].sub(at[i + 1]).length())
+        total += lengths[i]
+    }
+    let root = at[0]
+    let reachable = root.sub(target).length() <= total
+    for _ in 0..rounds {
+        if at[n - 1].sub(target).length() < tolerance { break }
+        // 先端を目標に置いて根まで戻り、根を元に戻して先端まで進む。
+        at[n - 1] = target
+        for back in 1..n {
+            let i = n - 1 - back
+            at[i] = at[i + 1].add(at[i].sub(at[i + 1]).normalize().scale(lengths[i]))
+        }
+        at[0] = root
+        for i in 0..n - 1 { at[i + 1] = at[i].add(at[i + 1].sub(at[i]).normalize().scale(lengths[i])) }
+    }
+    let turned = r.world_turn(p, r.parents[chain[0].to_u64()])
+    for i in 0..n - 1 {
+        let bone = chain[i].to_u64()
+        let offset = p.bones[chain[i + 1].to_u64()].at
+        if offset.length() >= 1.0e-8 {
+            p.bones[bone].turn = turn_between(offset.normalize(), turned.conjugate().rotate(at[i + 1].sub(at[i]).normalize()))
+        }
+        turned = turned.multiply(p.bones[bone].turn).normalize()
+    }
+    reachable
+}

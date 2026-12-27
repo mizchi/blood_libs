@@ -1,0 +1,68 @@
+/// 小さな画像を1枚の大きな画像にまとめる（`engine/atlas`）。同じ画像から描く限り、区切りが増えない。
+namespace raster2d
+
+/// RGBA8 の画像。画素の並びは `Color` と同じ。
+pub struct Image {
+    width: u32
+    height: u32
+    pixels: Vec<u32>
+    /// 拡大や縮小のとき、いちばん近い画素ではなく、まわりの4画素を混ぜる。
+    smooth: bool = false
+}
+
+pub fn Image.new(width: u32, height: u32, fill: Color) -> Image {
+    Image { width: width, height: height, pixels: Vec.filled(width.to_u64() * height.to_u64(), fill.bits), smooth: false }
+}
+
+pub fn Image.from_pixels(width: u32, height: u32, move pixels: Vec<u32>) -> Image {
+    assert pixels.len() == width.to_u64() * height.to_u64()
+    Image { width: width, height: height, pixels: pixels, smooth: false }
+}
+
+pub struct Atlas {
+    id: u32
+    page: Image
+    packer: maxrects.MaxRects
+    /// 前に GPU へ送ってから書き換わった範囲。`x1 <= x0` なら無い。
+    dirty: Dirty
+}
+
+@derive(Copy, Eq)
+pub struct Dirty { x0: u32, y0: u32, x1: u32, y1: u32 }
+
+pub const CLEAN: Dirty = Dirty { x0: 0xffff_ffff, y0: 0xffff_ffff, x1: 0, y1: 0 }
+
+/// `id` は描画側でこの1枚を指す番号。
+pub fn Atlas.new(id: u32, width: u32, height: u32) -> Atlas {
+    Atlas {
+        id: id, page: Image.new(width, height, CLEAR), packer: maxrects.MaxRects.new(width.to_i32(), height.to_i32())
+        dirty: CLEAN
+    }
+}
+
+/// 画像を写して、描くときに使う範囲を返す。入らなければ `None`。
+///
+/// 隣の画像の色がにじまないよう、右と下に1画素の隙間を空ける。
+pub fn Atlas.add(mut a: Atlas, image: Image) -> Option<Source> {
+    let .Some(at) = a.packer.insert(image.width.to_i32() + 1, image.height.to_i32() + 1) else { return .None }
+    let x = at.0.to_u32()
+    let y = at.1.to_u32()
+    for row in 0..image.height {
+        let from = (row * image.width).to_u64()
+        let to = ((y + row) * a.page.width + x).to_u64()
+        let width = image.width.to_u64()
+        let line: [u32] = a.page.pixels.slice_mut(to, to + width)
+        line.copy_from(image.pixels[from..from + width])
+    }
+    a.dirty = Dirty {
+        x0: if x < a.dirty.x0 { x } else { a.dirty.x0 }, y0: if y < a.dirty.y0 { y } else { a.dirty.y0 }
+        x1: if x + image.width > a.dirty.x1 { x + image.width } else { a.dirty.x1 }
+        y1: if y + image.height > a.dirty.y1 { y + image.height } else { a.dirty.y1 }
+    }
+    let w = a.page.width.to_f32()
+    let h = a.page.height.to_f32();
+    .Some(Source {
+        image: a.id, u0: x.to_f32() / w, v0: y.to_f32() / h
+        u1: (x + image.width).to_f32() / w, v1: (y + image.height).to_f32() / h
+    })
+}

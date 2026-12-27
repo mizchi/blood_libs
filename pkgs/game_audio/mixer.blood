@@ -1,0 +1,330 @@
+/// 音を混ぜる（`mizchi/audio` の `mixer`、`voice_control`、`engine/audio` の `MixerAudioContext`）。
+///
+/// 鳴っている音を1つずつ、まとまったフレーム数で処理する。取り出す、効果を掛ける、足す、の順に
+/// 同じ作業領域を回すので、足す所は8フレームずつ進む。
+///
+/// 再生位置は小数部32ビットの整数で持つ。長い曲でも桁が足りなくならない（kagura は f64）。
+namespace game_audio
+
+@derive(Copy, Eq)
+pub enum Quality { Nearest, Linear, Cubic }
+
+@derive(Copy, Eq, Show)
+pub enum State { Playing, Paused, Stopped }
+
+/// 鳴っている音を指す。鳴り終わった音の番号を使っても、別の音には当たらない。
+@derive(Copy, Eq)
+pub struct Voice { slot: u32, generation: u32 }
+
+/// 鳴らし方。位置はフレーム数で、`loop_end` が 0 なら終わりまで。
+@derive(Copy)
+pub struct Play {
+    gain: f32 = 1.0
+    pan: f32 = 0.0
+    looping: bool = false
+    loop_start: u64 = 0
+    loop_end: u64 = 0
+    shape: Option<Shape> = .None
+    /// 鳴り終わっても残し、`release` されるまで使い回す。
+    keep: bool = false
+    paused: bool = false
+}
+
+struct Track {
+    generation: u32
+    used: bool
+    sound: u32
+    /// 再生位置と、1フレームに進む量。
+    at: u64
+    step: u64
+    gain: f32
+    sides: [f32; 2]
+    state: State
+    looping: bool
+    keep: bool
+    first: u64
+    end: u64
+    envelope: Option<Envelope>
+    effects: Vec<Effect>
+}
+
+const ONE: u64 = 1 << 32
+
+pub struct Mixer {
+    rate: u32
+    quality: Quality
+    gain: f32
+    sounds: Vec<Sound>
+    tracks: Vec<Track>
+    /// 鳴らし始めた順の番号。足す順番で端数が変わるので、順番を保つ。
+    order: Vec<u32>
+    free: Vec<u32>
+    /// 作業領域。
+    sum: [Vec<f32>; 2]
+    side: Vec<f32>
+    levels: Vec<f32>
+}
+
+pub fn Mixer.new(rate: u32) -> Mixer {
+    assert rate > 0
+    Mixer { rate: rate, quality: .Linear, gain: 1.0, sounds: [], tracks: [], order: [], free: [], sum: [[], []], side: [], levels: [] }
+}
+
+/// 音を登録して、`play` に渡す番号を返す。
+pub fn Mixer.add(mut m: Mixer, move s: Sound) -> u32 {
+    m.sounds.push(s)
+    (m.sounds.len() - 1).to_u32()
+}
+
+/// 左右の大きさ。どこに置いても、合わせた強さは変わらない。
+fn sides(pan: f32) -> [f32; 2] {
+    let quarter: f32 = std.f32.PI / 2.0
+    let (sin, cos) = ((pan.max(-1.0).min(1.0) + 1.0) * 0.5 * quarter).to_f64().sin_cos()
+    [cos.to_f32(), sin.to_f32()]
+}
+
+pub fn Mixer.play(mut m: Mixer, sound: u32, how: Play) -> Voice {
+    let frames = m.sounds[sound.to_u64()].frames
+    let end = if how.loop_end > 0 { least(how.loop_end, frames) } else { frames }
+    let track = Track {
+        generation: 0, used: true, sound: sound, at: 0, step: (m.sounds[sound.to_u64()].rate.to_u64() << 32) / m.rate.to_u64()
+        gain: how.gain, sides: sides(how.pan), state: if how.paused { .Paused } else { .Playing }
+        looping: how.looping && how.loop_start < end, keep: how.keep, first: how.loop_start, end: end
+        envelope: if how.shape is .Some(s) { .Some(Envelope.new(s, m.rate)) } else { .None }, effects: []
+    }
+    let slot = m.free.pop() ?? m.tracks.len().to_u32()
+    if slot.to_u64() < m.tracks.len() {
+        track.generation = m.tracks[slot.to_u64()].generation
+        m.tracks[slot.to_u64()] = track
+    } else {
+        m.tracks.push(track)
+    }
+    m.order.push(slot)
+    Voice { slot: slot, generation: m.tracks[slot.to_u64()].generation }
+}
+
+fn Mixer.index(m: Mixer, v: Voice) -> Option<u64> {
+    let i = v.slot.to_u64()
+    if i < m.tracks.len() && m.tracks[i].used && m.tracks[i].generation == v.generation { .Some(i) } else { .None }
+}
+
+/// 鳴り終わって片づいた音は `Stopped`。
+pub fn Mixer.state(m: Mixer, v: Voice) -> State { if m.index(v) is .Some(i) { m.tracks[i].state } else { .Stopped } }
+
+pub fn Mixer.pause(mut m: Mixer, v: Voice) { if m.index(v) is .Some(i) { if m.tracks[i].state == .Playing { m.tracks[i].state = .Paused } } }
+
+/// 続きから鳴らす。止まっていた音は最初から。
+pub fn Mixer.resume(mut m: Mixer, v: Voice) {
+    let .Some(i) = m.index(v) else { return }
+    if m.tracks[i].state == .Stopped { m.tracks[i].at = 0 }
+    m.tracks[i].state = .Playing
+}
+
+/// 止めて、位置を先頭に戻す。`keep` でない音は、次に混ぜたあとで消える。
+pub fn Mixer.stop(mut m: Mixer, v: Voice) {
+    let .Some(i) = m.index(v) else { return }
+    m.tracks[i].state = .Stopped
+    m.tracks[i].at = 0
+}
+
+/// 止めて、`keep` の音も消す。
+pub fn Mixer.release(mut m: Mixer, v: Voice) {
+    let .Some(i) = m.index(v) else { return }
+    m.tracks[i].state = .Stopped
+    m.tracks[i].keep = false
+}
+
+/// `shape` の余韻に入れる。`shape` のない音は、すぐに止まる。
+pub fn Mixer.let_go(mut m: Mixer, v: Voice) {
+    let .Some(i) = m.index(v) else { return }
+    if m.tracks[i].envelope is .Some(e) {
+        let next = e
+        next.let_go()
+        m.tracks[i].envelope = .Some(next)
+    } else {
+        m.tracks[i].state = .Stopped
+    }
+}
+
+pub fn Mixer.set_gain(mut m: Mixer, v: Voice, gain: f32) { if m.index(v) is .Some(i) { m.tracks[i].gain = gain.max(0.0) } }
+/// -1 が左、1 が右。
+pub fn Mixer.set_pan(mut m: Mixer, v: Voice, pan: f32) { if m.index(v) is .Some(i) { m.tracks[i].sides = sides(pan) } }
+pub fn Mixer.add_effect(mut m: Mixer, v: Voice, move e: Effect) { if m.index(v) is .Some(i) { m.tracks[i].effects.push(e) } }
+
+/// 再生位置（秒）。
+pub fn Mixer.position(m: Mixer, v: Voice) -> f64 {
+    let .Some(i) = m.index(v) else { return 0.0 }
+    m.tracks[i].at.to_f64() / ONE.to_f64() / m.sounds[m.tracks[i].sound.to_u64()].rate.to_f64()
+}
+
+pub fn Mixer.seek(mut m: Mixer, v: Voice, seconds: f64) {
+    let .Some(i) = m.index(v) else { return }
+    let rate = m.sounds[m.tracks[i].sound.to_u64()].rate.to_f64()
+    m.tracks[i].at = (seconds.max(0.0) * rate).min(m.tracks[i].end.to_f64()).to_u64() << 32
+}
+
+/// 鳴らしている音の数。止めてある音も数える。
+pub fn Mixer.voice_count(m: Mixer) -> u64 { m.order.len() }
+
+/// `out` を左右交互の音で埋める。長さは2の倍数。
+pub fn Mixer.mix(mut m: Mixer, mut out: [f32]) {
+    let frames = out.len() / 2
+    assert out.len() == frames * 2
+    m.prepare(frames)
+    for k in 0..m.order.len() {
+        let i = m.order[k].to_u64()
+        if m.tracks[i].state == .Playing { m.mix_track(i, frames) }
+    }
+    let left = m.sum[0][0..frames]
+    let right = m.sum[1][0..frames]
+    let gain = m.gain
+    for f in 0..frames {
+        out[f * 2] = left[f] * gain
+        out[f * 2 + 1] = right[f] * gain
+    }
+    m.sweep()
+}
+
+fn Mixer.prepare(mut m: Mixer, frames: u64) {
+    if m.side.len() < frames {
+        for side in 0..2u64 { m.sum[side] = Vec.filled(frames, 0.0f32) }
+        m.side = Vec.filled(frames, 0.0f32)
+        m.levels = Vec.filled(frames, 0.0f32)
+        return
+    }
+    for side in 0..2u64 {
+        let s: [f32] = m.sum[side].slice_mut(0, frames)
+        s.fill(0.0)
+    }
+}
+
+/// 止まった音を片づける。
+fn Mixer.sweep(mut m: Mixer) {
+    let kept: u64 = 0
+    for k in 0..m.order.len() {
+        let slot = m.order[k]
+        let i = slot.to_u64()
+        if m.tracks[i].state == .Stopped && !m.tracks[i].keep {
+            m.tracks[i].used = false
+            m.tracks[i].generation += 1
+            m.tracks[i].effects.clear()
+            m.free.push(slot)
+        } else {
+            m.order[kept] = slot
+            kept += 1
+        }
+    }
+    m.order.truncate(kept)
+}
+
+fn Mixer.mix_track(mut m: Mixer, i: u64, frames: u64) {
+    let done: u64 = 0
+    while done < frames {
+        let end = m.tracks[i].end << 32
+        if m.tracks[i].at >= end {
+            if !m.tracks[i].looping {
+                m.tracks[i].state = .Stopped
+                return
+            }
+            // はみ出した分は捨てない。くり返すたびに拍がずれるのを防ぐ。
+            let first = m.tracks[i].first << 32
+            m.tracks[i].at = first + (m.tracks[i].at - end) % (end - first)
+        }
+        let at = m.tracks[i].at
+        let step = m.tracks[i].step
+        let n = least((end - at + step - 1) / step, frames - done)
+        let loud = n
+        if m.tracks[i].envelope is .Some(e) {
+            let next = e
+            loud = next.fill(mut m.levels.slice_mut(0, n))
+            m.tracks[i].envelope = .Some(next)
+        }
+        m.add_track(i, done, loud)
+        m.tracks[i].at = at + n * step
+        if loud < n {
+            m.tracks[i].state = .Stopped
+            return
+        }
+        done += n
+    }
+}
+
+/// `n` フレームを取り出し、左右の合計の `from` から後ろに足す。
+fn Mixer.add_track(mut m: Mixer, i: u64, from: u64, n: u64) {
+    if n == 0 { return }
+    let sound = m.tracks[i].sound.to_u64()
+    let stereo = !m.sounds[sound].right.is_empty()
+    let gain = m.tracks[i].gain
+    for side in 0..2u64 {
+        // 片方だけの音は、取り出して効果を掛けたものを左右で使い回す。
+        if side == 0 || stereo {
+            let samples = if side == 0 { m.sounds[sound].left[..] } else { m.sounds[sound].right[..] }
+            fetch(samples, m.tracks[i].at, m.tracks[i].step, m.quality, mut m.side.slice_mut(0, n))
+            for e in 0..m.tracks[i].effects.len() { m.tracks[i].effects[e].run(side, mut m.side.slice_mut(0, n)) }
+        }
+        let pan = m.tracks[i].sides[side]
+        if m.tracks[i].envelope.is_some() {
+            add_shaped(mut m.sum[side].slice_mut(from, from + n), m.side[0..n], m.levels[0..n], gain, pan)
+        } else {
+            add_flat(mut m.sum[side].slice_mut(from, from + n), m.side[0..n], gain, pan)
+        }
+    }
+}
+
+fn add_flat(mut to: [f32], from: [f32], gain: f32, pan: f32) {
+    let n = to.len()
+    let xs = from[0..n]
+    for i in 0..n { to[i] += xs[i] * gain * pan }
+}
+
+fn add_shaped(mut to: [f32], from: [f32], levels: [f32], gain: f32, pan: f32) {
+    let n = to.len()
+    let xs = from[0..n]
+    let ls = levels[0..n]
+    for i in 0..n { to[i] += xs[i] * (gain * ls[i]) * pan }
+}
+
+/// 位置の小数部を 0 から 1 にする。
+@inline(always)
+fn fraction(at: u64) -> f32 { (at & 0xffff_ffff).to_f32() * (1.0 / 4294967296.0) }
+
+/// `at` から `step` ずつ進みながら取り出す。`from` の先頭には `LEAD` 個の余分がある。
+@overflow(wrap)
+fn fetch(from: [f32], at: u64, step: u64, quality: Quality, mut out: [f32]) {
+    let n = out.len()
+    if step == ONE && at & 0xffff_ffff == 0 {
+        // 装置と同じ速さなら、写すだけ。
+        let start = (at >> 32) + LEAD
+        out.copy_from(from[start..start + n])
+        return
+    }
+    let p = at
+    match quality {
+        .Nearest => {
+            for i in 0..n {
+                out[i] = from[((p + (ONE >> 1)) >> 32) + LEAD]
+                p += step
+            }
+        }
+        .Linear => {
+            for i in 0..n {
+                let k = (p >> 32) + LEAD
+                let s0 = from[k]
+                out[i] = s0 + (from[k + 1] - s0) * fraction(p)
+                p += step
+            }
+        }
+        .Cubic => {
+            for i in 0..n {
+                let k = p >> 32
+                let (s0, s1, s2, s3) = (from[k], from[k + 1], from[k + 2], from[k + 3])
+                let t = fraction(p)
+                let c1 = (s2 - s0) * 0.5
+                let c2 = s0 - s1 * 2.5 + s2 * 2.0 - s3 * 0.5
+                let c3 = (s3 - s0) * 0.5 + (s1 - s2) * 1.5
+                out[i] = ((c3 * t + c2) * t + c1) * t + s1
+                p += step
+            }
+        }
+    }
+}

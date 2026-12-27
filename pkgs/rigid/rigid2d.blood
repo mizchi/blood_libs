@@ -1185,7 +1185,9 @@ priv fn joined2(w: World2, a: u32, b: u32) -> bool {
 }
 
 // 新しい組は待ち行列に入れる。
-priv fn World2.link(mut w: World2, ia: u32, ib: u32) { let _ = open_lane(mut w.colors[WAITING], ia, ib) }
+fn World2.link(mut w: World2, ia: u32, ib: u32) {
+    queue_pair(mut w.colors[WAITING], ia, ib, w.awake)
+}
 
 // 近づいた組に色を割り当て、解く対象にする。
 priv fn World2.attach(mut w: World2, ia: u32, ib: u32) {

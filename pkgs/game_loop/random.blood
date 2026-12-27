@@ -1,0 +1,78 @@
+/// 種を決めた乱数（`core/random/rng.mbt`）。同じ種からは kagura と同じ数が出る。
+namespace game_loop
+
+/// 32ビットの xorshift。小さくて速いが、秘密の値には使わない。
+@derive(Copy)
+pub struct Rng { state: u32 }
+
+@overflow(wrap)
+pub fn Rng.new(seed: i32) -> Rng {
+    let r = Rng { state: seed.cast_unsigned() * 2654435761 + 0x9e3779b9 }
+    // 0 からは抜け出せない。
+    if r.state == 0 { r.state = 1 }
+    // 隣り合う種は出だしが似るので、少し進めて離す。
+    for _ in 0..4u32 { r.next() }
+    r
+}
+
+@inline(always)
+fn Rng.next(mut r: Rng) -> u32 {
+    let x = r.state
+    x = x ^ (x << 13)
+    x = x ^ (x >> 17)
+    x = x ^ (x << 5)
+    r.state = x
+    x
+}
+
+/// 0 から `limit - 1`。`limit` が 0 なら 0 を返し、数は消費しない。
+@inline
+pub fn Rng.below(mut r: Rng, limit: u32) -> u32 { if limit == 0 { 0 } else { (r.next() >> 4) % limit } }
+
+/// `low` から `high` まで、両端を含む。
+@inline
+pub fn Rng.range(mut r: Rng, low: i32, high: i32) -> i32 {
+    if high < low { low } else { low + r.below((high - low + 1).to_u32()).to_i32() }
+}
+
+const STEPS: u32 = 16777216
+
+/// 0.0 以上 1.0 未満。2^-24 刻み。
+@inline
+pub fn Rng.unit(mut r: Rng) -> f64 { r.below(STEPS).to_f64() / STEPS.to_f64() }
+
+/// `low` 以上 `high` 未満。
+@inline
+pub fn Rng.between(mut r: Rng, low: f64, high: f64) -> f64 {
+    low + (high - low) * r.below(STEPS).to_f64() / STEPS.to_f64()
+}
+
+/// この確率で真。
+pub fn Rng.chance(mut r: Rng, probability: f64) -> bool { r.unit() < probability }
+
+/// 100回にこの回数だけ真。0 や 100 でも数を1つ消費するので、割合を変えても後の数はずれない。
+pub fn Rng.percent(mut r: Rng, percent: i32) -> bool { r.below(100).to_i32() < percent }
+
+/// 重みに比例して番号を選ぶ。少なくとも1つは正であること。
+pub fn Rng.weighted(mut r: Rng, weights: [u32]) -> u64 {
+    let total: u32 = 0
+    for w in weights { total += w }
+    let roll = r.below(total)
+    for i in 0..weights.len() {
+        if roll < weights[i] { return i }
+        roll -= weights[i]
+    }
+    weights.len() - 1
+}
+
+/// その場で混ぜる（Fisher-Yates）。
+pub fn Rng.shuffle<T: std.Copy>(mut r: Rng, mut items: [T]) {
+    let i = items.len()
+    while i > 1 {
+        i -= 1
+        let j = r.below((i + 1).to_u32()).to_u64()
+        let held = items[i]
+        items[i] = items[j]
+        items[j] = held
+    }
+}

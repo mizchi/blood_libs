@@ -1,0 +1,10 @@
+/// 照合で使う音（`gamedesign/experiments/blood/tools/golden/benchmarks/blood_golden/media_test.mbt` と同じ）。
+namespace game_audio
+
+fn sample_values(channels: u32, frames: u32, seed: u32) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for f in 0..frames { for c in 0..channels { out.push(((f * 37 + c * 53 + seed) % 201).to_f32() / 128.0 - 100.0 / 128.0) } }
+    out
+}
+
+fn sample_sound(channels: u32, rate: u32, frames: u32, seed: u32) -> Sound { Sound.new(channels, rate, sample_values(channels, frames, seed)[..]) }

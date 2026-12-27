@@ -183,3 +183,18 @@ test "Rigid2: a pinned body never makes its neighbour in the list look awake" {
     }
     assert slept > 60
 }
+
+test "waiting pairs can first meet while asleep" {
+    let w = World2.new(0.0, 0.0)
+    let _ = w.add(Body2.fixed(0.0, -1.0, 2.0, 1.0))
+    let _ = w.add(Body2.circle(0.0, 0.5, 0.5))
+    let _ = w.add(Body2.circle(1.0, 0.5, 0.5))
+    w.awake[1] = 0
+    w.link(0, 1)
+    assert w.colors[WAITING].stir == 0
+    w.link(1, 2)
+    assert w.colors[WAITING].stir == 1
+    assert w.colors[WAITING].count == 2
+    assert w.colors[WAITING].ids[0] == 1 && w.colors[WAITING].ids[8] == 2
+    assert w.colors[WAITING].ids[1] == 0 && w.colors[WAITING].ids[9] == 1
+}

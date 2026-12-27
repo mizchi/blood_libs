@@ -1,0 +1,87 @@
+/// 回転を表す四元数（`Quaternion`）。スカラーの `w` は最後。
+namespace geom3d;
+
+@derive(Copy, Eq, Show)
+pub struct Quat { x: f64, y: f64, z: f64, w: f64 }
+
+@inline(always) pub fn Quat.new(x: f64, y: f64, z: f64, w: f64) -> Quat { Quat { x: x, y: y, z: z, w: w } }
+@inline(always) pub fn Quat.identity() -> Quat { Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 } }
+
+/// 軸のまわりの回転。軸の先から見て反時計回り。
+pub fn Quat.from_axis_angle(axis: Vec3, angle: f64) -> Quat {
+    let (s, c) = (angle / 2.0).sin_cos()
+    let a = axis.normalize()
+    Quat { x: a.x * s, y: a.y * s, z: a.z * s, w: c }
+}
+
+/// `pitch` は X、`yaw` は Y、`roll` は Z のまわり。roll、yaw、pitch の順に回す。
+pub fn Quat.from_euler(pitch: f64, yaw: f64, roll: f64) -> Quat {
+    let (sx, cx) = (pitch / 2.0).sin_cos()
+    let (sy, cy) = (yaw / 2.0).sin_cos()
+    let (sz, cz) = (roll / 2.0).sin_cos()
+    Quat {
+        x: sx * cy * cz + cx * sy * sz
+        y: cx * sy * cz - sx * cy * sz
+        z: cx * cy * sz + sx * sy * cz
+        w: cx * cy * cz - sx * sy * sz
+    }
+}
+
+/// `a` のあとに掛ける側が先に効く。`a.multiply(b)` は b で回してから a で回す。
+@inline(always)
+pub fn Quat.multiply(a: Quat, b: Quat) -> Quat {
+    Quat {
+        x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y
+        y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x
+        z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w
+        w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z
+    }
+}
+
+@inline(always)
+pub fn Quat.normalize(q: Quat) -> Quat {
+    let len = (q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w).sqrt()
+    if len < 1.0e-12 { return Quat.identity() }
+    let inv = 1.0 / len
+    Quat { x: q.x * inv, y: q.y * inv, z: q.z * inv, w: q.w * inv }
+}
+
+@inline(always) pub fn Quat.conjugate(q: Quat) -> Quat { Quat { x: -q.x, y: -q.y, z: -q.z, w: q.w } }
+
+/// 逆の回転。長さが 1 でなくてもよい。
+pub fn Quat.inverse(q: Quat) -> Quat {
+    let square = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w
+    if square < 1.0e-12 { return Quat.identity() }
+    let inv = 1.0 / square
+    Quat { x: -q.x * inv, y: -q.y * inv, z: -q.z * inv, w: q.w * inv }
+}
+
+@inline(always)
+pub fn Quat.rotate(q: Quat, v: Vec3) -> Vec3 {
+    let axis = Vec3 { x: q.x, y: q.y, z: q.z }
+    let uv = axis.cross(v)
+    let uuv = axis.cross(uv)
+    v.add(uv.scale(2.0 * q.w)).add(uuv.scale(2.0))
+}
+
+/// 二つの向きの間。近い側を通る。
+pub fn Quat.slerp(a: Quat, b: Quat, t: f64) -> Quat {
+    let dot = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w
+    let to = b
+    if dot < 0.0 {
+        dot = -dot
+        to = Quat { x: -b.x, y: -b.y, z: -b.z, w: -b.w }
+    }
+    if dot > 0.9995 {
+        // ほぼ同じ向きなら、直線で混ぜて長さを直す。
+        return Quat {
+            x: a.x + (to.x - a.x) * t, y: a.y + (to.y - a.y) * t
+            z: a.z + (to.z - a.z) * t, w: a.w + (to.w - a.w) * t
+        }.normalize()
+    }
+    let theta = dot.acos()
+    let sin_theta = theta.sin()
+    let s0 = ((1.0 - t) * theta).sin() / sin_theta
+    let s1 = (t * theta).sin() / sin_theta
+    Quat { x: a.x * s0 + to.x * s1, y: a.y * s0 + to.y * s1, z: a.z * s0 + to.z * s1, w: a.w * s0 + to.w * s1 }
+}

@@ -1,0 +1,147 @@
+/// タイルを敷いた地図（`engine/tilemap2d`）。
+namespace raster2d
+
+/// 番号が負なら何も置いていない。
+pub struct Tiles { columns: u32, rows: u32, ids: Vec<i32> }
+
+/// タイルの番号ごとの絵。
+pub struct TileSet { sources: Vec<Option<Source>> }
+
+/// 地図の一部。タイルを単位とする。
+@derive(Copy, Eq, Show)
+pub struct Region { x: u32, y: u32, width: u32, height: u32 }
+
+/// 地図の置き場所。`x`、`y` は左上。
+@derive(Copy)
+pub struct Placement { x: f64 = 0.0, y: f64 = 0.0, tile_width: f64, tile_height: f64 }
+
+pub fn Tiles.new(columns: u32, rows: u32) -> Tiles {
+    Tiles { columns: columns, rows: rows, ids: Vec.filled(columns.to_u64() * rows.to_u64(), -1i32) }
+}
+
+pub fn Tiles.set(mut t: Tiles, x: u32, y: u32, id: i32) { t.ids[y.to_u64() * t.columns.to_u64() + x.to_u64()] = id }
+pub fn Tiles.whole(t: Tiles) -> Region { Region { x: 0, y: 0, width: t.columns, height: t.rows } }
+
+/// 重なる部分。なければ `None`。
+pub fn Region.clip(a: Region, b: Region) -> Option<Region> {
+    let x = if a.x > b.x { a.x } else { b.x }
+    let y = if a.y > b.y { a.y } else { b.y }
+    let right = if a.x + a.width < b.x + b.width { a.x + a.width } else { b.x + b.width }
+    let bottom = if a.y + a.height < b.y + b.height { a.y + a.height } else { b.y + b.height }
+    if right <= x || bottom <= y { return .None };
+    .Some(Region { x: x, y: y, width: right - x, height: bottom - y })
+}
+
+/// `low` から `high` までが掛かるタイルの範囲を、始まりと数で返す。
+fn span(origin: f64, size: f64, low: f64, high: f64, margin: u32, count: u32) -> (u32, u32) {
+    let last = count.to_f64()
+    let from = ((low - origin) / size).floor() - margin.to_f64()
+    let to = ((high - origin) / size).floor() + 1.0 + margin.to_f64()
+    let a = from.max(0.0).min(last).to_u32()
+    let b = to.max(0.0).min(last).to_u32()
+    (a, if b > a { b - a } else { 0 })
+}
+
+/// 画面の四角に掛かる範囲。`margin` 枚だけ広げる。
+pub fn Tiles.visible(t: Tiles, at: Placement, left: f64, top: f64, right: f64, bottom: f64, margin: u32) -> Region {
+    if at.tile_width <= 0.0 || at.tile_height <= 0.0 { return Region { x: 0, y: 0, width: 0, height: 0 } }
+    let (x, width) = span(at.x, at.tile_width, left, right, margin, t.columns)
+    let (y, height) = span(at.y, at.tile_height, top, bottom, margin, t.rows)
+    Region { x: x, y: y, width: width, height: height }
+}
+
+/// `before` から変わったところを、`size` 枚四方の区画で返す。大きさが違えば全体。
+pub fn Tiles.changed(t: Tiles, before: Tiles, size: u32) -> Vec<Region> {
+    if t.columns != before.columns || t.rows != before.rows { return [t.whole()] }
+    let side = std.num.max(1, size)
+    let across = t.columns / side + if t.columns % side == 0 { 0 } else { 1 }
+    let out: Vec<Region> = []
+    let found: Vec<bool> = Vec.filled(across.to_u64(), false)
+    for row in 0..t.rows {
+        if row % side == 0 { for f in mut found { f = false } }
+        let line = row.to_u64() * t.columns.to_u64()
+        let old = before.ids[line..line + t.columns.to_u64()]
+        let new = t.ids[line..line + t.columns.to_u64()]
+        // 変わらない行がほとんどなので、行ごとにまとめて比べる。
+        if old == new { continue }
+        for k in 0..across {
+            if found[k.to_u64()] { continue }
+            let x = k * side
+            let width = std.num.min(side, t.columns - x)
+            if old[x.to_u64()..(x + width).to_u64()] == new[x.to_u64()..(x + width).to_u64()] { continue }
+            found[k.to_u64()] = true
+            let y = row / side * side
+            out.push(Region { x: x, y: y, width: width, height: std.num.min(side, t.rows - y) })
+        }
+    }
+    out
+}
+
+/// 描いた絵を残しておける描画先に、変わったところだけを描き直すための控え。
+pub struct TileCache { size: u32, before: Tiles, seen: Option<Region> }
+
+pub fn TileCache.new(size: u32) -> TileCache { TileCache { size: size, before: Tiles.new(0, 0), seen: .None } }
+
+/// 次に全体を描き直させる。
+pub fn TileCache.forget(mut c: TileCache) { c.seen = .None }
+
+/// 描き直す区画を返し、いまの地図を控える。見える範囲が動いたら、見える範囲の全部。
+pub fn TileCache.update(mut c: TileCache, t: Tiles, visible: Region) -> Vec<Region> {
+    let out: Vec<Region> = []
+    if c.seen == .Some(visible) {
+        for r in t.changed(c.before, c.size) { if r.clip(visible) is .Some(r) { out.push(r) } }
+        if out.is_empty() { return out }
+    } else {
+        out.push(visible)
+    }
+    c.seen = .Some(visible)
+    c.before.columns = t.columns
+    c.before.rows = t.rows
+    c.before.ids.clear()
+    c.before.ids.append_copy(t.ids)
+    out
+}
+
+/// `part` のタイルを並べる。隣り合うタイルは同じ値の座標を使うので、間に隙間ができない。
+pub fn Canvas.tiles(mut c: Canvas, t: Tiles, set: TileSet, part: Region, at: Placement, color: Color) {
+    let .Some(r) = part.clip(t.whole()) else { return }
+    c.make_room(r.width.to_u64() * r.height.to_u64() * QUAD_WORDS)
+    let edges: Vec<f32> = []
+    edges.reserve(r.width.to_u64() + 1)
+    for k in r.x..r.x + r.width + 1 { edges.push((at.x + k.to_f64() * at.tile_width).to_f32() * c.sx - 1.0) }
+    let xs = edges[..]
+    // 同じ画像が続く間は、まとめて1つの区切りにする。
+    let image = NO_IMAGE
+    let start = c.used
+    let word = c.used
+    for y in r.y..r.y + r.height {
+        let top = 1.0 - (at.y + y.to_f64() * at.tile_height).to_f32() * c.sy
+        let bottom = 1.0 - (at.y + (y + 1).to_f64() * at.tile_height).to_f32() * c.sy
+        let line = y.to_u64() * t.columns.to_u64() + r.x.to_u64()
+        let ids = t.ids[line..line + r.width.to_u64()]
+        for i in 0..ids.len() {
+            let id = ids[i]
+            if id < 0 || id.to_u64() >= set.sources.len() { continue }
+            let .Some(s) = set.sources[id.to_u64()] else { continue }
+            if s.image != image {
+                c.commit(image, start, word)
+                image = s.image
+                start = word
+            }
+            let q: [u32] = c.words.slice_mut(word, word + QUAD_WORDS)
+            put_vertex(mut q, 0, xs[i], top, s.u0, s.v0, color)
+            put_vertex(mut q, 5, xs[i + 1], top, s.u1, s.v0, color)
+            put_vertex(mut q, 10, xs[i + 1], bottom, s.u1, s.v1, color)
+            put_vertex(mut q, 15, xs[i], bottom, s.u0, s.v1, color)
+            word += QUAD_WORDS
+        }
+    }
+    c.commit(image, start, word)
+}
+
+/// すでに書いた `from` から `to` までの四角形を、区切りに加える。
+fn Canvas.commit(mut c: Canvas, image: u32, from: u64, to: u64) {
+    if from == to { return }
+    c.extend(image, true, ((to - from) / QUAD_WORDS * 6).to_u32())
+    c.used = to
+}

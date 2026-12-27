@@ -1,0 +1,194 @@
+/// 実体と部品の置き場（`game/ecs`）。
+///
+/// kagura は部品ごとに `Array[T?]` を持ち、値を1つずつヒープに置く。ここでは「どの部品を
+/// 持つか」を実体ごとの1語にまとめ、値は部品ごとに隙間なく並べる。システムは1語を見るだけで
+/// 対象かどうかがわかり、値は続けて読める。
+///
+/// 番号の扱いは kagura と同じ。番号は増える一方で使い回さず、`compact` のあとも動かない。
+/// 3Dの材質とアニメーションの部品は移していない。
+namespace ecs
+
+@derive(Copy, Eq)
+pub struct Vec3 { x: f64 = 0.0, y: f64 = 0.0, z: f64 = 0.0 }
+
+@derive(Copy, Eq)
+pub struct Quat { x: f64 = 0.0, y: f64 = 0.0, z: f64 = 0.0, w: f64 = 1.0 }
+
+@derive(Copy, Eq)
+pub struct Transform { position: Vec3 = Vec3 {}, rotation: Quat = Quat {}, scale: Vec3 = Vec3 { x: 1.0, y: 1.0, z: 1.0 } }
+
+@derive(Copy, Eq)
+pub struct Health { current: i32 = 0, max: i32 = 0 }
+
+@derive(Copy, Eq)
+pub struct Sprite { image_id: i32 = 0, width: f64 = 0.0, height: f64 = 0.0, color: u32 = 0, alpha: f64 = 1.0 }
+
+const ALIVE: u32 = 1
+pub const TRANSFORM: u32 = 2
+pub const VELOCITY: u32 = 4
+pub const HEALTH: u32 = 8
+pub const SPRITE: u32 = 16
+pub const BODY: u32 = 32
+pub const NODE: u32 = 64
+pub const TAGS: u32 = 128
+
+/// 札。最初の5つは決まっていて、残りは `World.tag` が名前に割り当てる。
+@derive(Copy, Eq)
+pub struct Tag { bit: u64 }
+
+pub const PLAYER: Tag = Tag { bit: 1 }
+pub const ENEMY: Tag = Tag { bit: 2 }
+pub const BULLET: Tag = Tag { bit: 4 }
+pub const ITEM: Tag = Tag { bit: 8 }
+pub const OBSTACLE: Tag = Tag { bit: 16 }
+const FIRST_NAMED: u64 = 5
+
+pub struct World {
+    has: Vec<u32>
+    positions: Vec<Vec3>
+    rotations: Vec<Quat>
+    scales: Vec<Vec3>
+    velocities: Vec<Vec3>
+    health: Vec<Health>
+    sprites: Vec<Sprite>
+    /// 物理の剛体と、描画の木の節の番号。
+    bodies: Vec<i32>
+    nodes: Vec<i32>
+    tags: Vec<u64>
+    names: Vec<str>
+}
+
+pub fn World.new() -> World {
+    World {
+        has: [], positions: [], rotations: [], scales: [], velocities: [], health: [], sprites: []
+        bodies: [], nodes: [], tags: [], names: []
+    }
+}
+
+/// 列は、その部品が初めて付いたときに必要な長さまで伸ばす。
+@inline(always)
+fn put<T: std.Copy>(mut column: Vec<T>, id: u32, value: T) {
+    let at = id.to_u64()
+    if at < column.len() { column[at] = value } else { pad(mut column, at, value) }
+}
+
+@inline
+fn pad<T: std.Copy>(mut column: Vec<T>, at: u64, value: T) { while column.len() <= at { column.push(value.clone()) } }
+
+@inline
+pub fn World.spawn(mut w: World) -> u32 {
+    w.has.push(ALIVE)
+    (w.has.len() - 1).to_u32()
+}
+
+pub fn World.spawn_at(mut w: World, t: Transform) -> u32 {
+    let id = w.spawn()
+    w.set_transform(id, t)
+    id
+}
+
+pub fn World.destroy(mut w: World, id: u32) {
+    if id.to_u64() < w.has.len() { w.has[id.to_u64()] = w.has[id.to_u64()] & ~ALIVE }
+}
+
+@inline
+pub fn World.has(w: World, id: u32, parts: u32) -> bool {
+    id.to_u64() < w.has.len() && w.has[id.to_u64()] & parts == parts
+}
+
+pub fn World.is_alive(w: World, id: u32) -> bool { w.has(id, ALIVE) }
+
+pub fn World.entity_count(w: World) -> u64 {
+    let n: u64 = 0
+    for x in w.has { n += (x & ALIVE).to_u64() }
+    n
+}
+
+/// 死んだ実体の部品を外す。生きている実体の番号は変わらない。
+pub fn World.compact(mut w: World) {
+    for x in mut w.has { x = if x & ALIVE == 0 { 0 } else { x } }
+}
+
+@inline
+pub fn World.set_transform(mut w: World, id: u32, t: Transform) {
+    put(mut w.positions, id, t.position)
+    put(mut w.rotations, id, t.rotation)
+    put(mut w.scales, id, t.scale)
+    w.has[id.to_u64()] = w.has[id.to_u64()] | TRANSFORM
+}
+
+/// 位置だけを変える。まだ `Transform` を持たない実体には何もしない。
+pub fn World.set_position(mut w: World, id: u32, at: Vec3) { if w.has(id, TRANSFORM) { w.positions[id.to_u64()] = at } }
+
+pub fn World.transform(w: World, id: u32) -> Option<Transform> {
+    if !w.has(id, TRANSFORM) { return .None }
+    let at = id.to_u64();
+    .Some(Transform { position: w.positions[at], rotation: w.rotations[at], scale: w.scales[at] })
+}
+
+@inline
+pub fn World.set_velocity(mut w: World, id: u32, v: Vec3) {
+    put(mut w.velocities, id, v)
+    w.has[id.to_u64()] = w.has[id.to_u64()] | VELOCITY
+}
+
+pub fn World.velocity(w: World, id: u32) -> Option<Vec3> {
+    if w.has(id, VELOCITY) { .Some(w.velocities[id.to_u64()]) } else { .None }
+}
+
+@inline
+pub fn World.set_health(mut w: World, id: u32, h: Health) {
+    put(mut w.health, id, h)
+    w.has[id.to_u64()] = w.has[id.to_u64()] | HEALTH
+}
+
+@inline
+pub fn World.health(w: World, id: u32) -> Option<Health> {
+    if w.has(id, HEALTH) { .Some(w.health[id.to_u64()]) } else { .None }
+}
+
+pub fn World.set_sprite(mut w: World, id: u32, s: Sprite) {
+    put(mut w.sprites, id, s)
+    w.has[id.to_u64()] = w.has[id.to_u64()] | SPRITE
+}
+
+pub fn World.sprite(w: World, id: u32) -> Option<Sprite> {
+    if w.has(id, SPRITE) { .Some(w.sprites[id.to_u64()]) } else { .None }
+}
+
+pub fn World.set_body(mut w: World, id: u32, body: i32) {
+    put(mut w.bodies, id, body)
+    w.has[id.to_u64()] = w.has[id.to_u64()] | BODY
+}
+
+pub fn World.body(w: World, id: u32) -> Option<i32> {
+    if w.has(id, BODY) { .Some(w.bodies[id.to_u64()]) } else { .None }
+}
+
+pub fn World.set_node(mut w: World, id: u32, node: i32) {
+    put(mut w.nodes, id, node)
+    w.has[id.to_u64()] = w.has[id.to_u64()] | NODE
+}
+
+pub fn World.node(w: World, id: u32) -> Option<i32> {
+    if w.has(id, NODE) { .Some(w.nodes[id.to_u64()]) } else { .None }
+}
+
+/// 名前の付いた札。同じ名前には同じ札を返す。1つの世界で59種類まで。
+pub fn World.tag(mut w: World, name: str) -> Tag {
+    for i in 0..w.names.len() { if w.names[i] == name { return Tag { bit: 1u64 << (FIRST_NAMED + i) } } }
+    assert w.names.len() + FIRST_NAMED < 64
+    w.names.push(name.clone())
+    Tag { bit: 1u64 << (FIRST_NAMED + w.names.len() - 1) }
+}
+
+pub fn World.add_tag(mut w: World, id: u32, tag: Tag) {
+    let at = id.to_u64()
+    if at >= w.tags.len() { pad(mut w.tags, at, 0) }
+    w.tags[at] = w.tags[at] | tag.bit
+    w.has[at] = w.has[at] | TAGS
+}
+
+pub fn World.has_tag(w: World, id: u32, tag: Tag) -> bool {
+    w.has(id, TAGS) && w.tags[id.to_u64()] & tag.bit != 0
+}

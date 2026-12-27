@@ -504,7 +504,7 @@ priv fn locate2(b: Bands2, locks: [std.sync.Mutex<Part2>], copies: std.sync.Mute
 priv fn lock_copy2(m: std.sync.Mutex<Part2>, mut list: Vec<Seat>, soul: Soul2, h: Seat, q: u64, i: u64, bands: u64) -> u32 { m.with { mut p => add_copy2(mut p, mut list, soul, h, q, i, bands) } }
 // 渡された組を待ち行列に入れる。
 priv fn enlist2(mut p: Part2) {
-    for (a, b) in p.news { if !joined2(p.w, a, b) { let _ = open_lane(mut p.w.colors[WAITING], a, b) } }
+    for (a, b) in p.news { if !joined2(p.w, a, b) { p.w.link(a, b) } }
     p.news.truncate(0)
 }
 // 継ぎ目と残りに、する仕事があるかを書き出す。

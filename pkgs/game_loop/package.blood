@@ -1,0 +1,5 @@
+Package {
+    name: "game_loop"
+    version: "0.1.0"
+    caps: []
+}

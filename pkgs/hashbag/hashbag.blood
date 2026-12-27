@@ -100,7 +100,7 @@ priv fn HashBag.pick<T: Eq + Hash + Clone>(a: HashBag<T>, f: |T, u64| -> u64) ->
     for entry in move a.counts.entries() {
         let (x, n) = entry
         let n = f(x, n)
-        let _ = out.insert_many(move x, n)
+        if n > 0 { out.counts.insert(move x, n); out.len += n }
     }
     out
 }

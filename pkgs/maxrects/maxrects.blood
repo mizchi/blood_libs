@@ -1,0 +1,82 @@
+/// 大きな画像に小さな長方形を詰める（`core/packing2d/maxrects.mbt`）。BestShortSideFit。
+namespace maxrects
+
+@derive(Copy, Eq)
+pub struct IRect { x: i32, y: i32, width: i32, height: i32 }
+
+pub struct MaxRects {
+    priv free: Vec<IRect>
+    priv fresh: Vec<IRect>
+}
+
+pub fn MaxRects.new(width: i32, height: i32) -> MaxRects {
+    if width <= 0 || height <= 0 { return MaxRects { free: [], fresh: [] } }
+    MaxRects { free: [IRect { x: 0, y: 0, width: width, height: height }], fresh: [] }
+}
+
+/// 右と下は大小を反転し、4辺を一度に比べる。空きは初めの矩形を切り分けたものなので、
+/// 右端・下端は初めの幅・高さを超えない。
+@inline(always)
+@overflow(wrap)
+fn IRect.bounds(r: IRect) -> simd<i32, 4> {
+    std.simd.i32x4.from_array([r.x, r.y, ~(r.x + r.width), ~(r.y + r.height)])
+}
+
+/// 置いた左上を返す。入らなければ `None`。
+pub fn MaxRects.insert(mut m: MaxRects, w: i32, h: i32) -> Option<(i32, i32)> {
+    if w <= 0 || h <= 0 { return .None }
+    let best: Option<IRect> = .None
+    let best_short: i32 = 2147483647
+    let best_long: i32 = 2147483647
+    for r in m.free {
+        let dx = r.width - w
+        let dy = r.height - h
+        if dx < 0 || dy < 0 { continue }
+        let short = if dx < dy { dx } else { dy }
+        let long = if dx > dy { dx } else { dy }
+        if short < best_short || (short == best_short && long < best_long) {
+            best = .Some(r)
+            best_short = short
+            best_long = long
+        }
+    }
+    let .Some(at) = best else { return .None }
+    m.carve(IRect { x: at.x, y: at.y, width: w, height: h });
+    .Some((at.x, at.y))
+}
+
+/// `p` に重なる空きを、残った最大4つの空きに置き換える。
+///
+/// kagura は毎回すべての空きどうしを比べて、他に含まれるものを除く。もとの空きは互いに
+/// 含まれないので、新しくできた空きだけを調べれば同じ結果になる。
+fn MaxRects.carve(mut m: MaxRects, p: IRect) {
+    m.fresh.clear()
+    let right = p.x + p.width
+    let bottom = p.y + p.height
+    let opposite = std.simd.i32x4.from_array([right, bottom, ~p.x, ~p.y])
+    let kept: u64 = 0
+    for i in 0..m.free.len() {
+        let f = m.free[i]
+        if !(f.bounds() < opposite).all() {
+            m.free[kept] = f
+            kept += 1
+            continue
+        }
+        if p.x > f.x { m.fresh.push(IRect { width: p.x - f.x, ..f }) }
+        if right < f.x + f.width { m.fresh.push(IRect { x: right, width: f.x + f.width - right, ..f }) }
+        if p.y > f.y { m.fresh.push(IRect { height: p.y - f.y, ..f }) }
+        if bottom < f.y + f.height { m.fresh.push(IRect { y: bottom, height: f.y + f.height - bottom, ..f }) }
+    }
+    m.free.truncate(kept)
+    for i in 0..m.fresh.len() {
+        let r = m.fresh[i]
+        let bounds = r.bounds()
+        // まったく同じ空きが複数あれば、最後の1つを残す。
+        let inside = for j in 0..m.fresh.len() {
+            if j != i && (m.fresh[j].bounds() <= bounds).all() && (j > i || m.fresh[j] != r) { break true }
+        } else { false }
+        if inside { continue }
+        let covered = for j in 0..kept { if (m.free[j].bounds() <= bounds).all() { break true } } else { false }
+        if !covered { m.free.push(r) }
+    }
+}

@@ -1,0 +1,212 @@
+/// 3Dのカメラ（`core/geom/camera3d`）と、映る範囲の判定（`engine/scene3d` の `Frustum`）。
+namespace geom3d
+
+const PI: f64 = 3.141592653589793
+
+@derive(Copy)
+pub enum Lens {
+    Perspective { fov_y: f64, aspect: f64 }
+    Orthographic { left: f64, right: f64, bottom: f64, top: f64 }
+}
+
+@derive(Copy)
+pub struct Camera3d { at: Vec3, target: Vec3, up: Vec3, lens: Lens, near: f64, far: f64 }
+
+pub fn Camera3d.perspective(at: Vec3, target: Vec3, fov_y: f64, aspect: f64, near: f64, far: f64) -> Camera3d {
+    Camera3d { at: at, target: target, up: Vec3.unit_y(), lens: .Perspective { fov_y: fov_y, aspect: aspect }, near: near, far: far }
+}
+
+pub fn Camera3d.view(c: Camera3d) -> Mat4 { Mat4.look_at(c.at, c.target, c.up) }
+
+pub fn Camera3d.projection(c: Camera3d) -> Mat4 {
+    match c.lens {
+        .Perspective { fov_y, aspect } => Mat4.perspective(fov_y, aspect, c.near, c.far)
+        .Orthographic { left, right, bottom, top } => Mat4.orthographic(left, right, bottom, top, c.near, c.far)
+    }
+}
+
+pub fn Camera3d.view_projection(c: Camera3d) -> Mat4 { c.projection().multiply(c.view()) }
+
+// ---- 動かし方 -----------------------------------------------------------
+
+fn clamp_pitch(pitch: f64) -> f64 { pitch.min(PI / 2.0 - 0.01).max(0.01 - PI / 2.0) }
+
+fn facing(yaw: f64, pitch: f64) -> Quat {
+    Quat.from_axis_angle(Vec3.unit_y(), yaw).multiply(Quat.from_axis_angle(Vec3.unit_x(), pitch)).normalize()
+}
+
+/// 注視点のまわりを回る。
+@derive(Copy)
+pub struct Orbit {
+    target: Vec3 = Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    distance: f64 = 5.0
+    yaw: f64 = 0.0
+    pitch: f64 = 0.3
+    fov_y: f64 = 0.7853981633974483
+    aspect: f64 = 1.7777777777777777
+    near: f64 = 0.1
+    far: f64 = 100.0
+}
+
+pub fn Orbit.turn(mut o: Orbit, yaw: f64, pitch: f64) {
+    o.yaw += yaw
+    o.pitch = clamp_pitch(o.pitch + pitch)
+}
+
+pub fn Orbit.zoom(mut o: Orbit, delta: f64) { o.distance = (o.distance + delta).max(0.1) }
+
+/// 画面の右と上の向きに注視点をずらす。
+pub fn Orbit.pan(mut o: Orbit, right: f64, up: f64) {
+    let q = facing(o.yaw, -o.pitch)
+    o.target = o.target.add(q.rotate(Vec3.unit_x()).scale(right).add(q.rotate(Vec3.unit_y()).scale(up)))
+}
+
+pub fn Orbit.at(o: Orbit) -> Vec3 {
+    let (sp, cp) = o.pitch.sin_cos()
+    let (sy, cy) = o.yaw.sin_cos()
+    o.target.add(Vec3 { x: o.distance * cp * sy, y: o.distance * sp, z: o.distance * cp * cy })
+}
+
+pub fn Orbit.camera(o: Orbit) -> Camera3d { Camera3d.perspective(o.at(), o.target, o.fov_y, o.aspect, o.near, o.far) }
+
+/// 一人称。向きは -Z から始まる。
+@derive(Copy)
+pub struct Walker {
+    at: Vec3 = Vec3 { x: 0.0, y: 1.7, z: 5.0 }
+    yaw: f64 = 0.0
+    pitch: f64 = 0.0
+    fov_y: f64 = 0.7853981633974483
+    aspect: f64 = 1.7777777777777777
+    near: f64 = 0.1
+    far: f64 = 100.0
+}
+
+pub fn Walker.turn(mut w: Walker, yaw: f64, pitch: f64) {
+    w.yaw += yaw
+    w.pitch = clamp_pitch(w.pitch + pitch)
+}
+
+pub fn Walker.forward(w: Walker) -> Vec3 { facing(w.yaw, w.pitch).rotate(Vec3 { x: 0.0, y: 0.0, z: -1.0 }) }
+pub fn Walker.right(w: Walker) -> Vec3 { facing(w.yaw, w.pitch).rotate(Vec3.unit_x()) }
+
+/// 見ている向き、右、真上に進む。
+pub fn Walker.walk(mut w: Walker, forward: f64, right: f64, up: f64) {
+    w.at = w.at.add(w.forward().scale(forward)).add(w.right().scale(right)).add(Vec3.unit_y().scale(up))
+}
+
+pub fn Walker.camera(w: Walker) -> Camera3d {
+    Camera3d.perspective(w.at, w.at.add(w.forward()), w.fov_y, w.aspect, w.near, w.far)
+}
+
+/// 目標の位置と向きに、なめらかに追いつく。
+@derive(Copy)
+pub struct Follower { at: Vec3, turn: Quat, goal: Vec3, goal_turn: Quat, speed: f64 }
+
+pub fn Follower.new(at: Vec3, turn: Quat, speed: f64) -> Follower {
+    Follower { at: at, turn: turn, goal: at, goal_turn: turn, speed: speed }
+}
+
+pub fn Follower.look_at(mut f: Follower, at: Vec3, target: Vec3, up: Vec3) {
+    f.goal = at
+    f.goal_turn = Quat.looking(at, target, up)
+}
+
+pub fn Follower.update(mut f: Follower, dt: f64) {
+    let t = (f.speed * dt).min(1.0).max(0.0)
+    f.at = f.at.lerp(f.goal, t)
+    f.turn = f.turn.slerp(f.goal_turn, t)
+}
+
+pub fn Follower.snap(mut f: Follower) {
+    f.at = f.goal
+    f.turn = f.goal_turn
+}
+
+pub fn Follower.camera(f: Follower, fov_y: f64, aspect: f64, near: f64, far: f64) -> Camera3d {
+    Camera3d.perspective(f.at, f.at.add(f.turn.rotate(Vec3 { x: 0.0, y: 0.0, z: -1.0 })), fov_y, aspect, near, far)
+}
+
+/// `at` から `target` を見る向き。-Z が前。
+pub fn Quat.looking(at: Vec3, target: Vec3, up: Vec3) -> Quat {
+    let f = target.sub(at).normalize()
+    let r = f.cross(up).normalize()
+    let u = r.cross(f)
+    let b = f.negate()
+    // 回転行列（列が r、u、b）を四元数に直す。いちばん大きい成分から求めて桁落ちを避ける。
+    let trace = r.x + u.y + b.z
+    let q = if trace > 0.0 {
+        let s = (trace + 1.0).sqrt() * 2.0
+        Quat { x: (u.z - b.y) / s, y: (b.x - r.z) / s, z: (r.y - u.x) / s, w: 0.25 * s }
+    } else if r.x > u.y && r.x > b.z {
+        let s = (1.0 + r.x - u.y - b.z).sqrt() * 2.0
+        Quat { x: 0.25 * s, y: (r.y + u.x) / s, z: (b.x + r.z) / s, w: (u.z - b.y) / s }
+    } else if u.y > b.z {
+        let s = (1.0 + u.y - r.x - b.z).sqrt() * 2.0
+        Quat { x: (r.y + u.x) / s, y: 0.25 * s, z: (u.z + b.y) / s, w: (b.x - r.z) / s }
+    } else {
+        let s = (1.0 + b.z - r.x - u.y).sqrt() * 2.0
+        Quat { x: (b.x + r.z) / s, y: (u.z + b.y) / s, z: 0.25 * s, w: (r.y - u.x) / s }
+    }
+    q.normalize()
+}
+
+// ---- 映る範囲 -----------------------------------------------------------
+
+/// 視錐台の6面。面ごとではなく成分ごとに並べ、球1つを2命令ずつで調べられるようにする。
+/// 7・8番目には、必ず通る面を入れておく。
+@derive(Copy)
+pub struct Frustum { x: simd<f32, 8>, y: simd<f32, 8>, z: simd<f32, 8>, w: simd<f32, 8> }
+
+/// すべてを通す。
+pub fn Frustum.everything() -> Frustum {
+    let zero = std.simd.f32x8.splat(0.0)
+    Frustum { x: zero, y: zero, z: zero, w: std.simd.f32x8.splat(3.0e38) }
+}
+
+pub fn Frustum.new(view_projection: Mat4) -> Frustum {
+    let m = view_projection.to_array()
+    let x: [f32; 8] = [0.0; 8]
+    let y: [f32; 8] = [0.0; 8]
+    let z: [f32; 8] = [0.0; 8]
+    let w: [f32; 8] = [3.0e38; 8]
+    for i in 0..6u64 {
+        // 近い面は深度が 0 から始まる（WebGPU の決まり）ので、行をそのまま使う。
+        let sign = if i % 2 == 0 { 1.0 } else { -1.0 }
+        let base = if i == 4 { 0.0 } else { 1.0 }
+        let p: [f64; 4] = [0.0; 4]
+        for k in 0..4u64 { p[k] = m[k * 4 + 3] * base + m[k * 4 + i / 2] * sign }
+        let length = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt()
+        if length < 1.0e-12 { continue }
+        x[i] = (p[0] / length).to_f32()
+        y[i] = (p[1] / length).to_f32()
+        z[i] = (p[2] / length).to_f32()
+        w[i] = (p[3] / length).to_f32()
+    }
+    Frustum { x: std.simd.f32x8.from_array(x), y: std.simd.f32x8.from_array(y), z: std.simd.f32x8.from_array(z), w: std.simd.f32x8.from_array(w) }
+}
+
+/// 球の一部でも中にあれば true。角の外側にある球は、外でも true になることがある。
+@inline(always)
+pub fn Frustum.sees(f: Frustum, x: f32, y: f32, z: f32, radius: f32) -> bool {
+    let d = f.x * std.simd.f32x8.splat(x) + f.y * std.simd.f32x8.splat(y) + f.z * std.simd.f32x8.splat(z) + f.w
+    (d >= std.simd.f32x8.splat(-radius)).all()
+}
+
+// ---- 壁を避ける -----------------------------------------------------------
+
+/// 注視点からカメラへの線を細かく調べ、ふさがっていない割合（0 から 1）を返す。
+pub fn sweep_boom(start: Vec3, end: Vec3, step: f64, blocked: fn(Vec3) -> bool) -> f64 {
+    let delta = end.sub(start)
+    let length = delta.length()
+    if length < 0.001 { return 1.0 }
+    let steps = (length / if step > 0.0 { step } else { 0.12 }).to_i32() + 1
+    for i in 1..steps + 1 {
+        if blocked(start.add(delta.scale(i.to_f64() / steps.to_f64()))) { return (i - 1).to_f64() / steps.to_f64() }
+    }
+    1.0
+}
+
+/// 縮むときはすぐ、伸びるときは `release` の割合ずつ。
+pub fn release_boom(previous: f64, available: f64, release: f64) -> f64 {
+    if available <= previous { available } else { previous + (available - previous) * release.min(1.0).max(0.0) }
+}

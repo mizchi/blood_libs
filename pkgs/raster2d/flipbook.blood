@@ -1,0 +1,95 @@
+/// コマ送りの絵（`engine/animation2d`）。
+namespace raster2d
+
+/// 1つの動き。
+pub struct Flipbook { name: str, frames: Vec<Source>, seconds: Vec<f64>, duration: f64 }
+
+pub fn Flipbook.new(name: str, move frames: Vec<Source>, move seconds: Vec<f64>) -> Flipbook {
+    assert frames.len() == seconds.len()
+    let total = 0.0f64
+    for s in seconds { total += s }
+    Flipbook { name: name.clone(), frames: frames, seconds: seconds, duration: total }
+}
+
+/// どのコマも同じ長さ。
+pub fn Flipbook.even(name: str, move frames: Vec<Source>, each: f64) -> Flipbook {
+    let n = frames.len()
+    Flipbook { name: name.clone(), frames: frames, seconds: Vec.filled(n, each), duration: each * n.to_f64() }
+}
+
+/// 状態 `from` で合図 `on` が来たら、状態 `to` に移る。
+pub struct Turn { from: str, to: str, on: str }
+
+/// 動きを切り替えながら再生する。
+pub struct Flipper { books: Vec<Flipbook>, turns: Vec<Turn>, now: u64, line: game_loop.Timeline }
+
+/// `start` という名前の動きから始める。
+pub fn Flipper.new(move books: Vec<Flipbook>, move turns: Vec<Turn>, start: str) -> Flipper {
+    assert !books.is_empty()
+    let f = Flipper { books: books, turns: turns, now: 0, line: game_loop.Timeline {} }
+    f.now = f.find(start) ?? 0
+    f
+}
+
+fn Flipper.find(f: Flipper, name: str) -> Option<u64> {
+    for i in 0..f.books.len() { if f.books[i].name == name { return .Some(i) } }
+    .None
+}
+
+pub fn Flipper.state(f: Flipper) -> view str from { f } { f.books[f.now].name }
+
+/// 移れたら true。新しい動きは最初のコマから始まる。
+pub fn Flipper.trigger(mut f: Flipper, on: str) -> bool {
+    for i in 0..f.turns.len() {
+        if f.turns[i].on != on || f.turns[i].from != f.books[f.now].name { continue }
+        if f.find(f.turns[i].to) is .Some(next) {
+            f.now = next
+            f.line.time = 0.0
+            f.line.playing = true
+            return true
+        }
+    }
+    false
+}
+
+pub fn Flipper.update(mut f: Flipper, dt: f64) { f.line.advance(dt, f.books[f.now].duration, true) }
+
+/// いまのコマの番号。
+pub fn Flipper.frame(f: Flipper) -> u64 {
+    let seconds = f.books[f.now].seconds[..]
+    let end = 0.0f64
+    for i in 0..seconds.len() {
+        end += seconds[i]
+        if f.line.time < end { return i }
+    }
+    if seconds.len() > 0 { seconds.len() - 1 } else { 0 }
+}
+
+pub fn Flipper.source(f: Flipper) -> Source { f.books[f.now].frames[f.frame()] }
+
+/// 画像の一部を写し取る。はみ出したところは透明。
+pub fn Image.part(i: Image, x: u32, y: u32, width: u32, height: u32) -> Image {
+    let out = Image.new(width, height, CLEAR)
+    if x >= i.width { return out }
+    let n = (if width < i.width - x { width } else { i.width - x }).to_u64()
+    for row in 0..height {
+        if y + row >= i.height { break }
+        let from = ((y + row) * i.width + x).to_u64()
+        let to = (row * width).to_u64()
+        let line: [u32] = out.pixels.slice_mut(to, to + n)
+        line.copy_from(i.pixels[from..from + n])
+    }
+    out
+}
+
+/// 同じ大きさのコマが並んだ画像を切り分けて詰める。左上から右へ、下へ。1つでも入らなければ `None`。
+pub fn Atlas.add_sheet(mut a: Atlas, sheet: Image, columns: u32, rows: u32, width: u32, height: u32) -> Option<Vec<Source>> {
+    let out: Vec<Source> = []
+    for row in 0..rows {
+        for column in 0..columns {
+            let .Some(s) = a.add(sheet.part(column * width, row * height, width, height)) else { return .None }
+            out.push(s)
+        }
+    };
+    .Some(out)
+}

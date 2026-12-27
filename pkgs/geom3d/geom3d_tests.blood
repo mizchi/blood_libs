@@ -1,0 +1,15 @@
+namespace geom3d
+
+test "translation affects points and its inverse restores the origin" {
+    let at = Vec3.new(2.0, -4.0, 7.0)
+    let m = Transform3d.placed(at).to_mat4()
+    assert narrow(m.point(Vec3.zero())) == at
+    assert narrow(m.inverse().point(at)) == Vec3.zero()
+}
+
+test "a rotation preserves length and vector orientation" {
+    let v = Vec3.unit_x().cross(Vec3.unit_y())
+    assert v == Vec3.unit_z()
+    let r = Quat.from_axis_angle(Vec3.unit_y(), 0.75).to_mat4()
+    assert (narrow(r.point(v)).length() - 1.0).abs() < 1.0e-12
+}

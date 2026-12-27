@@ -1,0 +1,147 @@
+/// 音の形を変える部品（`mizchi/audio` の `envelope`、`effects`）。
+namespace game_audio
+
+/// 立ち上がり、減衰、余韻は秒。`sustain` は鳴らし続ける間の大きさ。
+@derive(Copy)
+pub struct Shape { attack: f32 = 0.01, decay: f32 = 0.1, sustain: f32 = 0.7, release: f32 = 0.2 }
+
+@derive(Copy, Eq)
+enum Phase { Attack, Decay, Sustain, Release, Done }
+
+@derive(Copy)
+struct Envelope { attack: u32, decay: u32, release: u32, sustain: f32, phase: Phase, level: f32, at: u32, from: f32 }
+
+fn Envelope.new(s: Shape, rate: u32) -> Envelope {
+    let r = rate.to_f32()
+    Envelope {
+        attack: (s.attack.max(0.0) * r).to_u32(), decay: (s.decay.max(0.0) * r).to_u32(), release: (s.release.max(0.0) * r).to_u32()
+        sustain: s.sustain, phase: .Attack, level: 0.0, at: 0, from: 0.0
+    }
+}
+
+/// 余韻に入る。
+fn Envelope.let_go(mut e: Envelope) {
+    if e.phase == .Done { return }
+    e.from = e.level
+    e.phase = .Release
+    e.at = 0
+}
+
+fn Envelope.enter(mut e: Envelope, phase: Phase, level: f32) -> f32 {
+    e.phase = phase
+    e.level = level
+    e.at = 0
+    level
+}
+
+/// 次の1フレームの大きさ。
+fn Envelope.next(mut e: Envelope) -> f32 {
+    match e.phase {
+        .Attack => {
+            e.at += 1
+            if e.at >= e.attack { return e.enter(.Decay, 1.0) }
+            e.level = (e.at - 1).to_f32() / e.attack.to_f32()
+        }
+        .Decay => {
+            e.at += 1
+            if e.at >= e.decay { return e.enter(.Sustain, e.sustain) }
+            e.level = 1.0 + (e.sustain - 1.0) * ((e.at - 1).to_f32() / e.decay.to_f32())
+        }
+        .Sustain => { e.level = e.sustain }
+        .Release => {
+            e.at += 1
+            if e.at >= e.release { return e.enter(.Done, 0.0) }
+            e.level = (e.from * (1.0 - (e.at - 1).to_f32() / e.release.to_f32())).max(0.0)
+        }
+        .Done => { e.level = 0.0 }
+    }
+    e.level
+}
+
+/// `out` を大きさで埋め、鳴り終わるまでのフレーム数を返す。
+fn Envelope.fill(mut e: Envelope, mut out: [f32]) -> u64 {
+    if e.phase == .Sustain {
+        out.fill(e.sustain)
+        e.level = e.sustain
+        return out.len()
+    }
+    for i in 0..out.len() {
+        out[i] = e.next()
+        if e.phase == .Done { return i }
+    }
+    out.len()
+}
+
+/// 左右それぞれに掛かる効果。
+///
+/// フィルターなら `echo` の長さは0。
+pub struct Effect { filter: Filter, echo: Echo }
+
+/// 2次のフィルター。
+@derive(Copy)
+struct Filter { b0: f32 = 0.0, b1: f32 = 0.0, b2: f32 = 0.0, a1: f32 = 0.0, a2: f32 = 0.0, z: [[f32; 2]; 2] = [[0.0; 2]; 2] }
+
+/// 遅れて返ってくる音。
+struct Echo { frames: u64 = 0, lines: [Vec<f32>; 2] = [[], []], at: [u64; 2] = [0; 2], feedback: f32 = 0.0, mix: f32 = 0.0 }
+
+/// `cutoff`（Hz）より高い音を削る。
+pub fn Effect.lowpass(cutoff: f32, rate: u32, q: f32) -> Effect {
+    let (sin, cos) = turn(cutoff, rate)
+    Effect { filter: Filter.new((1.0 - cos) / 2.0, 1.0 - cos, cos, sin, q), echo: Echo {} }
+}
+
+/// `cutoff`（Hz）より低い音を削る。
+pub fn Effect.highpass(cutoff: f32, rate: u32, q: f32) -> Effect {
+    let (sin, cos) = turn(cutoff, rate)
+    Effect { filter: Filter.new((1.0 + cos) / 2.0, -(1.0 + cos), cos, sin, q), echo: Echo {} }
+}
+
+/// 1フレームに回る角の正弦と余弦。f64 で計算して丸める。
+fn turn(cutoff: f32, rate: u32) -> (f32, f32) {
+    let w: f32 = 2.0f32 * std.f32.PI * cutoff / rate.to_f32()
+    let (sin, cos) = w.to_f64().sin_cos()
+    (sin.to_f32(), cos.to_f32())
+}
+
+fn Filter.new(b0: f32, b1: f32, cos: f32, sin: f32, q: f32) -> Filter {
+    let alpha = sin / (2.0 * q)
+    let a0 = 1.0 + alpha
+    Filter { b0: b0 / a0, b1: b1 / a0, b2: b0 / a0, a1: -2.0 * cos / a0, a2: (1.0 - alpha) / a0, z: [[0.0; 2]; 2] }
+}
+
+fn Filter.run(mut f: Filter, side: u64, mut xs: [f32]) {
+    let k = f
+    let (z1, z2) = (k.z[side][0], k.z[side][1])
+    for x in mut xs {
+        let input = x
+        let output = k.b0 * input + z1
+        z1 = k.b1 * input - k.a1 * output + z2
+        z2 = k.b2 * input - k.a2 * output
+        x = output
+    }
+    f.z[side] = [z1, z2]
+}
+
+/// `millis` ミリ秒遅らせ、`feedback` の割合でくり返す。`mix` は遅れた音の割合。
+pub fn Effect.echo(millis: f32, rate: u32, feedback: f32, mix: f32) -> Effect {
+    let frames = (millis / 1000.0 * rate.to_f32()).max(1.0).to_u64()
+    Effect { filter: Filter {}, echo: Echo { frames: frames, lines: [Vec.filled(frames, 0.0f32), Vec.filled(frames, 0.0f32)], feedback: feedback, mix: mix } }
+}
+
+fn Echo.run(mut e: Echo, side: u64, mut xs: [f32]) {
+    let (feedback, mix) = (e.feedback, e.mix)
+    let line: [f32] = e.lines[side].slice_mut(0, e.frames)
+    let at = e.at[side]
+    for x in mut xs {
+        let late = line[at]
+        line[at] = x + late * feedback
+        x = x * (1.0 - mix) + late * mix
+        at += 1
+        if at == line.len() { at = 0 }
+    }
+    e.at[side] = at
+}
+
+fn Effect.run(mut e: Effect, side: u64, mut xs: [f32]) {
+    if e.echo.frames > 0 { e.echo.run(side, mut xs) } else { e.filter.run(side, mut xs) }
+}

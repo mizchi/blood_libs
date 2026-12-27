@@ -1,10 +1,10 @@
 # Blood Libs
 
-My personal collection of libraries for [Blood](https://blood-lang.org/) 0.0.23. There are two kinds, chosen in different ways:
+My personal collection of libraries for [Blood](https://blood-lang.org/) 0.0.25. There are two kinds, chosen in different ways:
 
 | | [My picks](#my-picks) | [Ports of the top crates](#ports-of-the-top-crates) |
 |---|---|---|
-| What is in it | 14 packages | 182 crates from crates.io, as 157 packages |
+| What is in it | 23 packages | 182 crates from crates.io, as 157 packages |
 | How they were chosen | By hand: libraries I keep reaching for, and that seemed to suit Blood | By rank: from the most downloaded crates, those that Blood does not already cover |
 | How they were made | Ported from my MoonBit libraries, or written here | Ported mechanically, going down the ranking |
 
@@ -48,6 +48,17 @@ The libraries I reach for out of habit, as far as they seemed to suit Blood.
 | [`flatbuffers`](pkgs/flatbuffers) | Reads and writes FlatBuffers, with the schema generated from Blood structs | Written here |
 | [`snapshot`](pkgs/snapshot) | Saves the contents of `kv_store` as FlatBuffers, and looks keys up in them | Written here |
 | [`plan`](pkgs/plan) | Finish times and the critical path of tasks that depend on each other | Written here |
+| [`game_loop`](pkgs/game_loop) | Fixed time steps, button transitions, animation time and seeded random numbers | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/kagura) |
+| [`pathfinding`](pkgs/pathfinding) | A* paths, weighted reachability and line traversal on rectangular grids | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/kagura) |
+| [`maxrects`](pkgs/maxrects) | Packs rectangles into a fixed area with the MaxRects best short side fit rule | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/kagura) |
+| [`polygon`](pkgs/polygon) | 2D vectors, signed polygon area, containment, segment intersection and triangulation | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/kagura) |
+| [`ecs`](pkgs/ecs) | Entities, component storage, queries, tags and movement systems | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/kagura) |
+| [`raster2d`](pkgs/raster2d) | CPU rasterizer, sprite batches, texture atlases, tile maps and flipbooks | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/kagura) |
+| [`geom3d`](pkgs/geom3d) | 3D vectors, quaternions, matrices, transforms, cameras and frustum tests | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/kagura) |
+| [`scene3d`](pkgs/scene3d) | Procedural meshes, skeletal animation, inverse kinematics, particles and scene culling | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/kagura) |
+| [`game_audio`](pkgs/game_audio) | WAV decoding, stereo mixing, resampling, effects, crossfades and spatial audio | [Kagura](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/kagura) |
+
+The Kagura packages work without a window, GPU or audio device. They come from the [Blood port](https://github.com/mizchi/gamedesign/tree/main/experiments/blood) of [mizchi/kagura](https://github.com/mizchi/kagura). The tests include reference results from the MoonBit engine. To run the pathfinding tests alone, use `blood test pkgs/pathfinding`.
 
 ### Ported from MoonBit
 

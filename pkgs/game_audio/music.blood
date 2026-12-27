@@ -1,0 +1,186 @@
+/// 曲、効果音の一覧、音の置き場所（`engine/audio` の曲の部分と `SoundBank`、`engine/audio3d`）。
+namespace game_audio
+
+@inline(always)
+fn unit(x: f64) -> f64 { x.max(0.0).min(1.0) }
+
+/// 曲を1つ鳴らし続ける。切り替えるときは、前の曲を小さくしながら次の曲を大きくする。
+pub struct Music {
+    now: Option<Voice> = .None
+    volume: f64 = 1.0
+    target: f64 = 1.0
+    speed: f64 = 0.0
+    /// 消えていく曲。
+    before: Option<Voice> = .None
+    before_volume: f64 = 0.0
+    before_speed: f64 = 0.0
+}
+
+fn start(mut m: Mixer, sound: u32, volume: f64) -> Option<Voice> {
+    .Some(m.play(sound, Play { gain: volume.to_f32(), looping: true, keep: true }))
+}
+
+pub fn Music.play(mut k: Music, mut m: Mixer, sound: u32, volume: f64) {
+    k.stop(mut m)
+    k.volume = unit(volume)
+    k.target = k.volume
+    k.now = start(mut m, sound, k.volume)
+}
+
+pub fn Music.stop(mut k: Music, mut m: Mixer) {
+    k.drop_before(mut m)
+    if k.now is .Some(v) { m.release(v) }
+    k.now = .None
+    k.speed = 0.0
+}
+
+fn Music.drop_before(mut k: Music, mut m: Mixer) {
+    if k.before is .Some(v) { m.release(v) }
+    k.before = .None
+    k.before_speed = 0.0
+}
+
+pub fn Music.pause(k: Music, mut m: Mixer) { for v in [k.now, k.before] { if v is .Some(v) { m.pause(v) } } }
+pub fn Music.resume(k: Music, mut m: Mixer) { for v in [k.now, k.before] { if v is .Some(v) { m.resume(v) } } }
+
+pub fn Music.set_volume(mut k: Music, mut m: Mixer, volume: f64) {
+    k.volume = unit(volume)
+    k.target = k.volume
+    k.speed = 0.0
+    if k.now is .Some(v) { m.set_gain(v, k.volume.to_f32()) }
+}
+
+/// `seconds` かけて `volume` にする。
+pub fn Music.fade(mut k: Music, mut m: Mixer, volume: f64, seconds: f64) {
+    if seconds <= 0.0 {
+        k.set_volume(mut m, volume)
+        return
+    }
+    k.target = unit(volume)
+    k.speed = (k.target - k.volume).abs() / seconds
+}
+
+/// `seconds` かけて次の曲に替える。
+pub fn Music.crossfade(mut k: Music, mut m: Mixer, sound: u32, seconds: f64, volume: f64) {
+    if seconds <= 0.0 {
+        k.play(mut m, sound, volume)
+        return
+    }
+    k.drop_before(mut m)
+    if k.now.is_some() {
+        k.before = k.now
+        k.before_volume = k.volume
+        k.before_speed = k.volume / seconds
+    }
+    k.target = unit(volume)
+    k.volume = 0.0
+    k.speed = k.target / seconds
+    k.now = start(mut m, sound, 0.0)
+}
+
+/// 音量を `frames` フレーム分だけ進める。`Mixer.mix` の前に呼ぶ。
+pub fn Music.update(mut k: Music, mut m: Mixer, frames: u64) {
+    let dt = frames.to_f64() / m.rate.to_f64()
+    if k.speed > 0.0 {
+        let delta = k.speed * dt
+        k.volume = if k.volume < k.target { (k.volume + delta).min(k.target) } else { (k.volume - delta).max(k.target) }
+        if k.now is .Some(v) { m.set_gain(v, k.volume.to_f32()) }
+        if (k.volume - k.target).abs() < 0.0001 {
+            k.volume = k.target
+            k.speed = 0.0
+        }
+    }
+    let .Some(before) = k.before else { return }
+    k.before_volume -= k.before_speed * dt
+    if k.before_volume <= 0.0 { k.drop_before(mut m) } else { m.set_gain(before, k.before_volume.to_f32()) }
+}
+
+/// 効果音の一覧。同じ音は重ねず、鳴っている間に頼まれたら断る。
+pub struct Bank { voices: Vec<Voice> = [], muted: bool = false, paused: bool = false, held: Vec<Voice> = [] }
+
+@derive(Copy, Eq, Show)
+pub enum Cue { Played, Suppressed, Muted }
+
+/// 音を加えて、`play` に渡す番号を返す。
+pub fn Bank.add(mut b: Bank, mut m: Mixer, sound: u32, volume: f32) -> u32 {
+    let v = m.play(sound, Play { gain: volume, keep: true, paused: true })
+    m.stop(v)
+    b.voices.push(v)
+    (b.voices.len() - 1).to_u32()
+}
+
+/// `restart` なら、鳴っていても最初から鳴らし直す。
+pub fn Bank.play(b: Bank, mut m: Mixer, cue: u32, restart: bool) -> Cue {
+    if b.muted { return .Muted }
+    let v = b.voices[cue.to_u64()]
+    if b.paused || (!restart && m.state(v) == .Playing) { return .Suppressed }
+    m.seek(v, 0.0)
+    m.resume(v);
+    .Played
+}
+
+pub fn Bank.set_muted(mut b: Bank, mut m: Mixer, muted: bool) {
+    b.muted = muted
+    if !muted { return }
+    b.held.clear()
+    for v in b.voices { m.stop(v) }
+}
+
+pub fn Bank.set_paused(mut b: Bank, mut m: Mixer, paused: bool) {
+    if b.paused == paused { return }
+    b.paused = paused
+    if paused {
+        for v in b.voices {
+            if m.state(v) == .Playing {
+                m.pause(v)
+                b.held.push(v)
+            }
+        }
+    } else {
+        for v in b.held { m.resume(v) }
+        b.held.clear()
+    }
+}
+
+pub fn Bank.playing(b: Bank, m: Mixer) -> u64 {
+    let n: u64 = 0
+    for v in b.voices { if m.state(v) == .Playing { n += 1 } }
+    n
+}
+
+// ---- 場所 ---------------------------------------------------------------
+
+/// 聞く側。`forward` と `up` の長さは1でなくてよい。
+@derive(Copy)
+pub struct Ear { at: geom3d.Vec3, forward: geom3d.Vec3, up: geom3d.Vec3 }
+
+@derive(Copy, Eq)
+pub enum Falloff { Inverse, Linear, Exponential }
+
+/// 鳴っている場所。`near` より近ければ弱まらず、`far` より遠くは `far` と同じ。
+@derive(Copy)
+pub struct Spot { at: geom3d.Vec3, near: f64 = 1.0, far: f64 = 100.0, rolloff: f64 = 1.0, falloff: Falloff = .Inverse, volume: f64 = 1.0 }
+
+/// 距離で弱まったあとの大きさ。
+pub fn Spot.loudness(s: Spot, ear: Ear) -> f64 {
+    let d = s.at.sub(ear.at).length().min(s.far).max(s.near)
+    s.volume * match s.falloff {
+        .Inverse => 1.0 / (1.0 + (d - s.near) / s.near * s.rolloff)
+        .Linear => if s.far > s.near { (1.0 - s.rolloff * (d - s.near) / (s.far - s.near)).max(0.0) } else { 1.0 }
+        .Exponential => if s.near > 0.0 { (d / s.near).pow(-s.rolloff) } else { 1.0 }
+    }
+}
+
+/// 左右のどちらから聞こえるか。-1 が左、1 が右。
+pub fn Spot.side(s: Spot, ear: Ear) -> f64 {
+    let to = s.at.sub(ear.at)
+    if to.length() < 0.0001 { return 0.0 }
+    let right = ear.forward.normalize().cross(ear.up.normalize()).normalize()
+    to.normalize().dot(right).max(-1.0).min(1.0)
+}
+
+/// 音の大きさと左右を、場所に合わせる。
+pub fn Mixer.place(mut m: Mixer, v: Voice, s: Spot, ear: Ear) {
+    m.set_gain(v, unit(s.loudness(ear)).to_f32())
+    m.set_pan(v, s.side(ear).to_f32())
+}

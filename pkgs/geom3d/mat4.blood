@@ -1,0 +1,169 @@
+/// 4x4 の行列（`Mat4`）。列ごとに `simd<f64, 4>` で持つ。点には右から掛け、奥行きは WebGPU の 0..1。
+namespace geom3d;
+
+@derive(Copy)
+pub struct Mat4 { c0: simd<f64, 4>, c1: simd<f64, 4>, c2: simd<f64, 4>, c3: simd<f64, 4> }
+
+@inline(always)
+pub fn Mat4.identity() -> Mat4 { Mat4.scaling(1.0, 1.0, 1.0) }
+
+@inline(always)
+pub fn Mat4.scaling(x: f64, y: f64, z: f64) -> Mat4 {
+    Mat4 { c0: f4(x, 0.0, 0.0, 0.0), c1: f4(0.0, y, 0.0, 0.0), c2: f4(0.0, 0.0, z, 0.0), c3: f4(0.0, 0.0, 0.0, 1.0) }
+}
+
+@inline(always)
+pub fn Mat4.translation(x: f64, y: f64, z: f64) -> Mat4 { Mat4 { c3: f4(x, y, z, 1.0), ..Mat4.identity() } }
+
+/// 列の順に並べた16個から作る。
+pub fn Mat4.from_array(m: [f64; 16]) -> Mat4 {
+    Mat4 {
+        c0: f4(m[0], m[1], m[2], m[3]), c1: f4(m[4], m[5], m[6], m[7])
+        c2: f4(m[8], m[9], m[10], m[11]), c3: f4(m[12], m[13], m[14], m[15])
+    }
+}
+
+@inline
+pub fn Mat4.to_array(m: Mat4) -> [f64; 16] {
+    let a = std.simd.f64x4.to_array(m.c0)
+    let b = std.simd.f64x4.to_array(m.c1)
+    let c = std.simd.f64x4.to_array(m.c2)
+    let d = std.simd.f64x4.to_array(m.c3)
+    [a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3], c[0], c[1], c[2], c[3], d[0], d[1], d[2], d[3]]
+}
+
+/// 行列と縦ベクトルの積。
+@inline(always)
+pub fn Mat4.transform(m: Mat4, v: simd<f64, 4>) -> simd<f64, 4> {
+    let a = std.simd.f64x4.to_array(v)
+    m.c0 * same(a[0]) + m.c1 * same(a[1]) + m.c2 * same(a[2]) + m.c3 * same(a[3])
+}
+
+@inline(always) pub fn Mat4.point(m: Mat4, p: Vec3) -> simd<f64, 4> { m.transform(p.wide(1.0)) }
+
+/// `a.multiply(b)` は b を先に効かせる。
+@inline(always)
+pub fn Mat4.multiply(a: Mat4, b: Mat4) -> Mat4 {
+    Mat4 { c0: a.transform(b.c0), c1: a.transform(b.c1), c2: a.transform(b.c2), c3: a.transform(b.c3) }
+}
+
+pub fn Mat4.transpose(m: Mat4) -> Mat4 {
+    let a = m.to_array()
+    Mat4 {
+        c0: f4(a[0], a[4], a[8], a[12]), c1: f4(a[1], a[5], a[9], a[13])
+        c2: f4(a[2], a[6], a[10], a[14]), c3: f4(a[3], a[7], a[11], a[15])
+    }
+}
+
+/// 逆行列。つぶれた行列（行列式がほぼ 0）には単位行列を返す。
+pub fn Mat4.inverse(m: Mat4) -> Mat4 {
+    let a = m.to_array()
+    let b00 = a[0] * a[5] - a[1] * a[4]
+    let b01 = a[0] * a[6] - a[2] * a[4]
+    let b02 = a[0] * a[7] - a[3] * a[4]
+    let b03 = a[1] * a[6] - a[2] * a[5]
+    let b04 = a[1] * a[7] - a[3] * a[5]
+    let b05 = a[2] * a[7] - a[3] * a[6]
+    let b06 = a[8] * a[13] - a[9] * a[12]
+    let b07 = a[8] * a[14] - a[10] * a[12]
+    let b08 = a[8] * a[15] - a[11] * a[12]
+    let b09 = a[9] * a[14] - a[10] * a[13]
+    let b10 = a[9] * a[15] - a[11] * a[13]
+    let b11 = a[10] * a[15] - a[11] * a[14]
+    let det = b00 * b11 - b01 * b10 + b02 * b09 + b03 * b08 - b04 * b07 + b05 * b06
+    if det.abs() < 1.0e-12 { return Mat4.identity() }
+    let inv = same(1.0 / det)
+    Mat4 {
+        c0: f4(
+            a[5] * b11 - a[6] * b10 + a[7] * b09,
+            a[2] * b10 - a[1] * b11 - a[3] * b09,
+            a[13] * b05 - a[14] * b04 + a[15] * b03,
+            a[10] * b04 - a[9] * b05 - a[11] * b03,
+        ) * inv
+        c1: f4(
+            a[6] * b08 - a[4] * b11 - a[7] * b07,
+            a[0] * b11 - a[2] * b08 + a[3] * b07,
+            a[14] * b02 - a[12] * b05 - a[15] * b01,
+            a[8] * b05 - a[10] * b02 + a[11] * b01,
+        ) * inv
+        c2: f4(
+            a[4] * b10 - a[5] * b08 + a[7] * b06,
+            a[1] * b08 - a[0] * b10 - a[3] * b06,
+            a[12] * b04 - a[13] * b02 + a[15] * b00,
+            a[9] * b02 - a[8] * b04 - a[11] * b00,
+        ) * inv
+        c3: f4(
+            a[5] * b07 - a[4] * b09 - a[6] * b06,
+            a[0] * b09 - a[1] * b07 + a[2] * b06,
+            a[13] * b01 - a[12] * b03 - a[14] * b00,
+            a[8] * b03 - a[9] * b01 + a[10] * b00,
+        ) * inv
+    }
+}
+
+pub fn Mat4.rotation_x(angle: f64) -> Mat4 {
+    let (s, c) = angle.sin_cos()
+    Mat4 { c1: f4(0.0, c, s, 0.0), c2: f4(0.0, -s, c, 0.0), ..Mat4.identity() }
+}
+
+pub fn Mat4.rotation_y(angle: f64) -> Mat4 {
+    let (s, c) = angle.sin_cos()
+    Mat4 { c0: f4(c, 0.0, -s, 0.0), c2: f4(s, 0.0, c, 0.0), ..Mat4.identity() }
+}
+
+pub fn Mat4.rotation_z(angle: f64) -> Mat4 {
+    let (s, c) = angle.sin_cos()
+    Mat4 { c0: f4(c, s, 0.0, 0.0), c1: f4(-s, c, 0.0, 0.0), ..Mat4.identity() }
+}
+
+/// 透視投影。右手系で、カメラは -Z を向く。
+pub fn Mat4.perspective(fov_y: f64, aspect: f64, near: f64, far: f64) -> Mat4 {
+    let f = 1.0 / (fov_y / 2.0).tan()
+    let nf = 1.0 / (near - far)
+    Mat4 {
+        c0: f4(f / aspect, 0.0, 0.0, 0.0), c1: f4(0.0, f, 0.0, 0.0)
+        c2: f4(0.0, 0.0, far * nf, -1.0), c3: f4(0.0, 0.0, near * far * nf, 0.0)
+    }
+}
+
+pub fn Mat4.orthographic(left: f64, right: f64, bottom: f64, top: f64, near: f64, far: f64) -> Mat4 {
+    let lr = 1.0 / (left - right)
+    let bt = 1.0 / (bottom - top)
+    let nf = 1.0 / (near - far)
+    Mat4 {
+        c0: f4(-2.0 * lr, 0.0, 0.0, 0.0), c1: f4(0.0, -2.0 * bt, 0.0, 0.0), c2: f4(0.0, 0.0, nf, 0.0)
+        c3: f4((left + right) * lr, (top + bottom) * bt, near * nf, 1.0)
+    }
+}
+
+/// `eye` から `target` を見る。視点の座標では -Z の方向に `target` が来る。
+pub fn Mat4.look_at(eye: Vec3, target: Vec3, up: Vec3) -> Mat4 {
+    let f = target.sub(eye).normalize()
+    let s = f.cross(up).normalize()
+    let u = s.cross(f)
+    Mat4 {
+        c0: f4(s.x, u.x, -f.x, 0.0), c1: f4(s.y, u.y, -f.y, 0.0), c2: f4(s.z, u.z, -f.z, 0.0)
+        c3: f4(-s.dot(eye), -u.dot(eye), f.dot(eye), 1.0)
+    }
+}
+
+pub fn Quat.to_mat4(q: Quat) -> Mat4 {
+    let x2 = q.x + q.x
+    let y2 = q.y + q.y
+    let z2 = q.z + q.z
+    let xx = q.x * x2
+    let xy = q.x * y2
+    let xz = q.x * z2
+    let yy = q.y * y2
+    let yz = q.y * z2
+    let zz = q.z * z2
+    let wx = q.w * x2
+    let wy = q.w * y2
+    let wz = q.w * z2
+    Mat4 {
+        c0: f4(1.0 - yy - zz, xy + wz, xz - wy, 0.0)
+        c1: f4(xy - wz, 1.0 - xx - zz, yz + wx, 0.0)
+        c2: f4(xz + wy, yz - wx, 1.0 - xx - yy, 0.0)
+        c3: f4(0.0, 0.0, 0.0, 1.0)
+    }
+}

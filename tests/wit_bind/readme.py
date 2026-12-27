@@ -40,7 +40,7 @@ def project(name, files, *options):
         shutil.rmtree(old) if old.is_dir() else old.unlink()
     files |= {
         f'{name}/package.blood': f'Package {{ name: "{name}", version: "0.1.0", deps: [Dep {{ name: "{name}_wit" }}] }}\n',
-        'workspace.blood': f'Workspace {{ members: ["{name}", "{name}_wit", "{name}_glue"], toolchain: "0.0.23" }}\n',
+        'workspace.blood': f'Workspace {{ members: ["{name}", "{name}_wit", "{name}_glue"], toolchain: "0.0.25" }}\n',
     }
     for path, text in files.items():
         (at / path).parent.mkdir(parents=True, exist_ok=True)

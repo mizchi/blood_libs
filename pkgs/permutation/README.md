@@ -2,10 +2,10 @@
 
 The order that sorts a list, kept apart from the list. It can be applied to other lists of the same length, undone and combined.
 
-A port of the Rust crate [`permutation`](https://crates.io/crates/permutation) 0.4.1. Written for [Blood](https://blood-lang.org/) 0.0.23.
+A port of the Rust crate [`permutation`](https://crates.io/crates/permutation) 0.4.1. Written for [Blood](https://blood-lang.org/) 0.0.25.
 
 ```sh
-blood pkg add github:mizchi/blood_libs@permutation-v0.1.0 --path pkgs/permutation
+blood pkg add github:mizchi/blood_libs@permutation-v0.1.1 --path pkgs/permutation
 ```
 
 ```blood

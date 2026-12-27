@@ -1,0 +1,19 @@
+namespace game_loop
+
+@derive(Copy)
+pub struct Timeline { time: f64 = 0.0, speed: f64 = 1.0, playing: bool = true, looping: bool = true }
+
+/// くり返しなら先頭に戻り、そうでなければ端で止まる（`stop` なら再生も終える）。
+pub fn Timeline.advance(mut t: Timeline, dt: f64, duration: f64, stop: bool) {
+    if !t.playing { return }
+    t.time += dt * t.speed
+    if t.looping && duration > 0.0 {
+        t.time = t.time % duration
+        if t.time < 0.0 { t.time += duration }
+        return
+    }
+    if t.looping { t.time = 0.0 }
+    let finished = t.time >= duration || t.time < 0.0
+    t.time = t.time.max(0.0).min(duration)
+    if stop && finished { t.playing = false }
+}

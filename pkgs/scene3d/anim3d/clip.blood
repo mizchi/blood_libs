@@ -1,0 +1,175 @@
+/// 時刻から姿勢を求める（`core/anim3d/animation3d`、`playback`）。
+namespace scene3d.anim3d
+
+@derive(Copy, Eq)
+pub enum Part { Position, Rotation, Scale }
+
+/// 1本の骨の1つの成分の動き。
+pub struct Track {
+    bone: u32
+    part: Part
+    /// true なら次の時刻まで値を保つ。false なら間を混ぜる。
+    step: bool
+    /// 小さい順の時刻。
+    times: Vec<f64>
+    /// 位置と大きさは3つずつ、向きは x、y、z、w の4つずつ。
+    values: Vec<f64>
+}
+
+pub struct Clip { name: str, tracks: Vec<Track>, duration: f64 }
+
+/// 時刻を挟む2つのキーと、その間の割合。端や `step` では割合が 0。
+@inline
+fn between(t: Track, time: f64) -> (u64, f64) {
+    let n = t.times.len()
+    if time <= t.times[0] { return (0, 0.0) }
+    if time >= t.times[n - 1] { return (n - 1, 0.0) }
+    let lo: u64 = 0
+    let hi = n - 1
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2
+        if t.times[mid] <= time { lo = mid } else { hi = mid }
+    }
+    if t.step { return (lo, 0.0) }
+    let span = t.times[lo + 1] - t.times[lo]
+    (lo, if span > 1.0e-10 { (time - t.times[lo]) / span } else { 0.0 })
+}
+
+@inline(always)
+fn vec3_at(v: Vec<f64>, i: u64) -> geom3d.Vec3 { geom3d.Vec3 { x: v[i * 3], y: v[i * 3 + 1], z: v[i * 3 + 2] } }
+@inline(always)
+fn quat_at(v: Vec<f64>, i: u64) -> geom3d.Quat { geom3d.Quat { x: v[i * 4], y: v[i * 4 + 1], z: v[i * 4 + 2], w: v[i * 4 + 3] } }
+
+/// `time` での値を `p` に書く。動きのない成分には触らない。
+pub fn Clip.sample(c: Clip, time: f64, mut p: Pose) {
+    for t in c.tracks {
+        let bone = t.bone.to_u64()
+        if t.times.is_empty() || bone >= p.bones.len() { continue }
+        let (i, mix) = between(t, time)
+        match t.part {
+            .Position => {
+                p.bones[bone].at = if mix == 0.0 { vec3_at(t.values, i) } else { vec3_at(t.values, i).lerp(vec3_at(t.values, i + 1), mix) }
+                p.touched[bone] = p.touched[bone] | TOUCHED_AT
+            }
+            .Rotation => {
+                p.bones[bone].turn = if mix == 0.0 { quat_at(t.values, i) } else { quat_at(t.values, i).slerp(quat_at(t.values, i + 1), mix) }
+                p.touched[bone] = p.touched[bone] | TOUCHED_TURN
+            }
+            .Scale => {
+                p.bones[bone].scale = if mix == 0.0 { vec3_at(t.values, i) } else { vec3_at(t.values, i).lerp(vec3_at(t.values, i + 1), mix) }
+                p.touched[bone] = p.touched[bone] | TOUCHED_SCALE
+            }
+        }
+    }
+}
+
+/// `b` を `weight` の割合で混ぜる。片方のアニメーションしか書いていない成分は、書いた方を使う。
+pub fn Pose.blend(mut a: Pose, b: Pose, weight: f64) {
+    for i in 0..a.bones.len() {
+        let both = a.touched[i] & b.touched[i]
+        let only_b = b.touched[i] & ~a.touched[i]
+        let to = b.bones[i]
+        if both & TOUCHED_AT != 0 { a.bones[i].at = a.bones[i].at.lerp(to.at, weight) }
+        else if only_b & TOUCHED_AT != 0 { a.bones[i].at = to.at }
+        if both & TOUCHED_TURN != 0 { a.bones[i].turn = a.bones[i].turn.slerp(to.turn, weight) }
+        else if only_b & TOUCHED_TURN != 0 { a.bones[i].turn = to.turn }
+        if both & TOUCHED_SCALE != 0 { a.bones[i].scale = a.bones[i].scale.lerp(to.scale, weight) }
+        else if only_b & TOUCHED_SCALE != 0 { a.bones[i].scale = to.scale }
+        a.touched[i] = a.touched[i] | b.touched[i]
+    }
+}
+
+// ---- 再生 ---------------------------------------------------------------
+
+/// 状態の移り変わり。`from` が `"*"` ならどの状態からでも移る。
+pub struct Transition { from: str, to: str, on: str, seconds: f64 }
+
+/// 名前つきの動きを切り替え、切り替わる間は混ぜる（`AnimationStateMachine3D`）。
+pub struct Animator {
+    clips: Vec<Clip>
+    transitions: Vec<Transition>
+    current: u64
+    line: game_loop.Timeline
+    /// 移っている途中の、次の動き。
+    next: Option<u64>
+    next_line: game_loop.Timeline
+    progress: f64
+    seconds: f64
+    /// 次の動きの姿勢を一時的に置く場所。
+    spare: Pose
+}
+
+/// `start` という名前の動きから始める。なければ最初の動き。
+pub fn Animator.new(rig: Rig, move clips: Vec<Clip>, move transitions: Vec<Transition>, start: str) -> Animator {
+    let first: u64 = 0
+    for i in 0..clips.len() { if clips[i].name == start { first = i } }
+    Animator {
+        clips: move clips, transitions: move transitions, current: first, line: game_loop.Timeline {}, next: .None, next_line: game_loop.Timeline {}
+        progress: 0.0, seconds: 0.0, spare: rig.pose()
+    }
+}
+
+/// いまの状態。移っている途中なら、移る先。
+pub fn Animator.state(a: Animator) -> view str from { a } { a.clips[a.next ?? a.current].name }
+pub fn Animator.is_blending(a: Animator) -> bool { a.next.is_some() }
+/// 次の動きの割合。
+pub fn Animator.weight(a: Animator) -> f64 { if a.seconds > 0.0 { a.progress / a.seconds } else { 0.0 } }
+
+/// `on` で始まる移り変わりを探して始める。なければ何もせず false。
+pub fn Animator.trigger(mut a: Animator, on: str) -> bool {
+    let state = a.state().clone()
+    for i in 0..a.transitions.len() {
+        if a.transitions[i].on != on || a.transitions[i].from != "*" && a.transitions[i].from != state { continue }
+        for k in 0..a.clips.len() {
+            if a.clips[k].name != a.transitions[i].to { continue }
+            a.progress = 0.0
+            a.seconds = a.transitions[i].seconds
+            if a.seconds > 0.0 {
+                a.next = .Some(k)
+                a.next_line = game_loop.Timeline {}
+            } else {
+                a.current = k
+                a.line = game_loop.Timeline {}
+                a.next = .None
+            }
+            return true
+        }
+    }
+    false
+}
+
+pub fn Animator.update(mut a: Animator, dt: f64) {
+    a.line.advance(dt, a.clips[a.current].duration, false)
+    let .Some(k) = a.next else { return }
+    a.next_line.advance(dt, a.clips[k].duration, false)
+    a.progress += dt
+    if a.progress >= a.seconds {
+        a.current = k
+        a.line = a.next_line
+        a.next = .None
+        a.progress = 0.0
+        a.seconds = 0.0
+    }
+}
+
+/// いまの姿勢を `p` に書く。
+pub fn Animator.sample(mut a: Animator, rig: Rig, mut p: Pose) {
+    p.reset(rig)
+    a.clips[a.current].sample(a.line.time, mut p)
+    let .Some(k) = a.next else { return }
+    a.spare.reset(rig)
+    a.clips[k].sample(a.next_line.time, mut a.spare)
+    p.blend(a.spare, a.weight())
+}
+
+// ---- ばね ---------------------------------------------------------------
+
+/// 行き過ぎてから落ち着く値。1フレームに1回 `step` を呼ぶ。
+@derive(Copy)
+pub struct Spring { value: f64, velocity: f64 = 0.0 }
+
+pub fn Spring.step(mut s: Spring, target: f64, stiffness: f64, retention: f64, low: f64, high: f64) {
+    let next = (s.value + s.velocity * retention + (target - s.value) * stiffness).max(low).min(high)
+    s.velocity = next - s.value
+    s.value = next
+}

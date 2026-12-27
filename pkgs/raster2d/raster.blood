@@ -1,0 +1,460 @@
+/// CPU のラスタライザ（`engine/raster`）。GPU のない所での確認と、GPU の結果との照合に使う。
+///
+/// 塗る画素も色も kagura と1ビットも違わない。違うのは進め方で、
+///  - 行ごとに塗る範囲の両端だけを辺の式で確かめ、内側では確かめない
+///  - 画像を貼らない三角形では、画像の位置を計算しない
+///  - 重ねても変わらない色や、下を隠しきる色は、合成の計算を飛ばす
+namespace raster2d
+
+pub struct Raster {
+    screen: Image
+    /// 番号 0 は使わない（白一色）。
+    images: Vec<Image>
+    /// 0 から 255 を 255 で割った値。
+    unit: [f64; 256]
+    /// 描いた三角形の数。1画素も塗らなかったものは数えない。
+    drawn: u64
+}
+
+pub fn Raster.new(width: u32, height: u32) -> Raster {
+    let unit: [f64; 256] = [0.0; 256]
+    for i in 0..256u64 { unit[i] = i.to_f64() / 255.0 }
+    Raster { screen: Image.new(width, height, CLEAR), images: [Image.new(1, 1, WHITE)], unit: unit, drawn: 0 }
+}
+
+/// 画像を登録して番号を返す。
+pub fn Raster.add(mut r: Raster, move image: Image) -> u32 {
+    r.images.push(image)
+    (r.images.len() - 1).to_u32()
+}
+
+/// 画面を消して、命令を全部描く。
+pub fn Raster.render(mut r: Raster, c: Canvas) {
+    r.drawn = 0
+    if r.screen.width != c.width || r.screen.height != c.height { r.screen = Image.new(c.width, c.height, c.clear) }
+    else { for p in mut r.screen.pixels { p = c.clear.bits } }
+    for b in c.batches {
+        if b.target == SCREEN {
+            r.drawn += draw_batch(mut r.screen, r.images[b.image], r.unit, c, b)
+        } else {
+            // 描く先を images から外しておく。自分自身を貼る描画は、空の画像を読む。
+            let target = std.mem.replace(mut r.images[b.target], Image.new(1, 1, CLEAR))
+            r.drawn += draw_batch(mut target, r.images[b.image], r.unit, c, b)
+            r.images[b.target] = target
+        }
+    }
+}
+
+@derive(Copy)
+struct Corner { x: f64, y: f64, u: f64, v: f64 }
+
+@inline(always)
+fn corner(words: [u32], index: u64, w: f64, h: f64) -> Corner {
+    let at = index * VERTEX_WORDS
+    let p = words[at..at + 4]
+    Corner {
+        x: (f32.from_bits(p[0]).to_f64() + 1.0) * 0.5 * w
+        y: (1.0 - f32.from_bits(p[1]).to_f64()) * 0.5 * h
+        u: f32.from_bits(p[2]).to_f64(), v: f32.from_bits(p[3]).to_f64()
+    }
+}
+
+fn draw_batch(mut target: Image, image: Image, unit: [f64; 256], c: Canvas, b: Batch) -> u64 {
+    let clip = Bounds {
+        x0: b.clip.x.to_i32(), y0: b.clip.y.to_i32()
+        x1: min(b.clip.x + b.clip.width, target.width).to_i32(), y1: min(b.clip.y + b.clip.height, target.height).to_i32()
+    }
+    if clip.x0 >= clip.x1 || clip.y0 >= clip.y1 { return 0 }
+    let w = target.width.to_f64()
+    let h = target.height.to_f64()
+    let words = c.words[0..c.used]
+    let drawn = 0u64
+    if b.quads {
+        for i in 0..b.count / 6 {
+            let base = b.first.to_u64() + i.to_u64() * 4
+            let tl = corner(words, base, w, h)
+            let tr = corner(words, base + 1, w, h)
+            let br = corner(words, base + 2, w, h)
+            let bl = corner(words, base + 3, w, h)
+            let tint = Color { bits: words[base * VERTEX_WORDS + 4] }
+            let other = Color { bits: words[(base + 2) * VERTEX_WORDS + 4] }
+            let solid = b.image == NO_IMAGE
+            if tint == other && tl.y == tr.y && tr.x == br.x && br.y == bl.y && bl.x == tl.x {
+                if draw_rect(mut target, image, unit, solid, b.blend, clip, tint, tl, tr, br, bl) is .Some(n) {
+                    drawn += n
+                    continue
+                }
+            }
+            drawn += draw_triangle(mut target, image, unit, solid, b.blend, clip, tint, tl, tr, br)
+            drawn += draw_triangle(mut target, image, unit, solid, b.blend, clip, other, br, bl, tl)
+        }
+        return drawn
+    }
+    for t in 0..b.count / 3 {
+        let at = (b.first + t * 3).to_u64()
+        let i0 = c.indices[at].to_u64()
+        let i1 = c.indices[at + 1].to_u64()
+        let i2 = c.indices[at + 2].to_u64()
+        let tint = Color { bits: words[i0 * VERTEX_WORDS + 4] }
+        drawn += draw_triangle(
+            mut target, image, unit, b.image == NO_IMAGE, b.blend, clip, tint,
+            corner(words, i0, w, h), corner(words, i1, w, h), corner(words, i2, w, h),
+        )
+    }
+    drawn
+}
+
+@derive(Copy)
+struct Bounds { x0: i32, y0: i32, x1: i32, y1: i32 }
+
+@inline(always) fn min(a: u32, b: u32) -> u32 { if a < b { a } else { b } }
+@inline(always) fn min3(a: f64, b: f64, c: f64) -> f64 { a.min(b).min(c) }
+@inline(always) fn max3(a: f64, b: f64, c: f64) -> f64 { a.max(b).max(c) }
+@inline(always) fn edge(ax: f64, ay: f64, bx: f64, by: f64, px: f64, py: f64) -> f64 { (bx - ax) * (py - ay) - (by - ay) * (px - ax) }
+
+/// 境界ちょうどの画素を塗る側か。隣り合う三角形が同じ画素を二度塗らないための決まり。
+///
+/// 面積が正の三角形は画面上で時計回りなので、上辺は右へ、左辺は上へ進む。GPU と同じく上辺と
+/// 左辺を塗る。
+@inline(always)
+fn top_left(a: Corner, b: Corner) -> bool { (a.y == b.y && b.x > a.x) || b.y < a.y }
+
+const EPSILON: f64 = 1.0e-9
+
+/// 1本の辺の、ある行での式 `along - slope * (x - from)`。x について単調。
+@derive(Copy)
+struct Edge { along: f64, slope: f64, from: f64, inclusive: bool }
+
+@inline(always)
+fn Edge.row(a: Corner, b: Corner, y: f64) -> Edge {
+    Edge { along: (b.x - a.x) * (y - a.y), slope: b.y - a.y, from: a.x, inclusive: top_left(a, b) }
+}
+
+@inline(always) fn Edge.at(e: Edge, x: f64) -> f64 { e.along - e.slope * (x - e.from) }
+
+@inline(always)
+fn Edge.contains(e: Edge, px: i32) -> bool {
+    let w = e.at(px.to_f64() + 0.5)
+    if w.abs() <= EPSILON { e.inclusive } else { w > 0.0 }
+}
+
+/// この辺の内側にある画素だけに、範囲 [lo, hi] を縮める。
+@inline(always)
+fn Edge.narrow(e: Edge, mut lo: i32, mut hi: i32) {
+    if e.slope == 0.0 {
+        if !e.contains(lo) { hi = lo - 1 }
+        return
+    }
+    // 交点の近くから始めて、式で確かめながら1画素ずつ合わせる。
+    let cross = (e.from + e.along / e.slope - 0.5).max(-1.0e6).min(1.0e6).to_i32()
+    if e.slope > 0.0 {
+        let x = if cross + 1 < hi { cross + 1 } else { hi }
+        while x < hi && e.contains(x + 1) { x += 1 }
+        while x >= lo && !e.contains(x) { x -= 1 }
+        hi = x
+    } else {
+        let x = if cross - 1 > lo { cross - 1 } else { lo }
+        while x > lo && e.contains(x - 1) { x -= 1 }
+        while x <= hi && !e.contains(x) { x += 1 }
+        lo = x
+    }
+}
+
+fn draw_triangle(mut target: Image, image: Image, unit: [f64; 256], solid: bool, blend: Blend, clip: Bounds, tint: Color, a: Corner, b0: Corner, c0: Corner) -> u64 {
+    let area = edge(a.x, a.y, b0.x, b0.y, c0.x, c0.y)
+    if area == 0.0 || area != area { return 0 }
+    // どちら回りでも同じ決まりで塗れるよう、面積が正になる順にそろえる。
+    let b = if area < 0.0 { c0 } else { b0 }
+    let c = if area < 0.0 { b0 } else { c0 }
+    let area = area.abs()
+    let x0 = pixel(min3(a.x, b.x, c.x).floor(), clip.x0, clip.x1)
+    let x1 = pixel(max3(a.x, b.x, c.x).ceil(), clip.x0 - 1, clip.x1 - 1)
+    let y0 = pixel(min3(a.y, b.y, c.y).floor(), clip.y0, clip.y1)
+    let y1 = pixel(max3(a.y, b.y, c.y).ceil(), clip.y0 - 1, clip.y1 - 1)
+    let stride = target.width.to_u64()
+    let covered = 0u64
+    let row = y0
+    while row <= y1 {
+        let y = row.to_f64() + 0.5
+        let e0 = Edge.row(b, c, y)
+        let e1 = Edge.row(c, a, y)
+        let e2 = Edge.row(a, b, y)
+        let lo = x0
+        let hi = x1
+        e0.narrow(mut lo, mut hi)
+        if lo <= hi { e1.narrow(mut lo, mut hi) }
+        if lo <= hi { e2.narrow(mut lo, mut hi) }
+        if lo <= hi {
+            covered = 1
+            let start = row.to_u64() * stride + lo.to_u64()
+            let line: [u32] = target.pixels.slice_mut(start, start + (hi - lo).to_u64() + 1)
+            if solid { fill(mut line, unit, blend, tint) }
+            else {
+                let span = Span { e0: e0, e1: e1, e2: e2, a: a, b: b, c: c, area: area, x: lo }
+                if image.smooth { blended(mut line, unit, image, blend, tint, span) } else { textured(mut line, unit, image, blend, tint, span) }
+            }
+        }
+        row += 1
+    }
+    covered
+}
+
+@inline(always)
+fn pixel(v: f64, lo: i32, hi: i32) -> i32 { v.max(lo.to_f64()).min(hi.to_f64()).to_i32() }
+
+/// 画像上の両端が画素の境界にそろい、整数倍で貼れるときの開始位置と倍率。
+fn texel_range(lo: f64, hi: f64, size: u32, length: u32) -> Option<(u64, u64)> {
+    let start = lo * size.to_f64()
+    let end = hi * size.to_f64()
+    if !(start >= 0.0 && start < end && end <= size.to_f64() && start == start.floor() && end == end.floor()) { return .None }
+    let count = (end - start).to_u32()
+    if length % count != 0 { return .None }
+    .Some((start.to_u64(), (length / count).to_u64()))
+}
+
+/// 4辺が画素の境界にそろうときは、対角線で分けず行を一度だけ塗る。
+/// 座標を整数に限り、辺の式の積も f64 で正確に表せる範囲で使う。
+fn draw_rect(mut target: Image, image: Image, unit: [f64; 256], solid: bool, blend: Blend, clip: Bounds, tint: Color, a: Corner, b: Corner, c: Corner, d: Corner) -> Option<u64> {
+    if !(a.x < c.x && a.y < c.y && a.x >= -65536.0 && a.y >= -65536.0 && c.x <= 65536.0 && c.y <= 65536.0
+        && a.x == a.x.floor() && a.y == a.y.floor() && c.x == c.x.floor() && c.y == c.y.floor()) { return .None }
+    let x0 = pixel(a.x, clip.x0, clip.x1)
+    let y0 = pixel(a.y, clip.y0, clip.y1)
+    let x1 = pixel(c.x, clip.x0, clip.x1)
+    let y1 = pixel(c.y, clip.y0, clip.y1)
+    if x0 >= x1 || y0 >= y1 { return .Some(0) }
+
+    let stride = target.width.to_u64()
+    let width = (x1 - x0).to_u64()
+    if solid {
+        for row in y0..y1 {
+            let at = row.to_u64() * stride + x0.to_u64()
+            fill(mut target.pixels.slice_mut(at, at + width), unit, blend, tint)
+        }
+    } else {
+        if image.smooth || a.u != d.u || b.u != c.u || a.v != b.v || c.v != d.v { return .None }
+        let .Some((u, sx)) = texel_range(a.u, c.u, image.width, (c.x - a.x).to_u32()) else { return .None }
+        let .Some((v, sy)) = texel_range(a.v, c.v, image.height, (c.y - a.y).to_u32()) else { return .None }
+        let skip = (x0 - a.x.to_i32()).to_u64()
+        let first = u + skip / sx
+        let extent = sx - skip % sx
+        for row in y0..y1 {
+            let at = row.to_u64() * stride + x0.to_u64()
+            let src = (v + (row - a.y.to_i32()).to_u64() / sy) * image.width.to_u64()
+            let tex = src + first
+            let end = extent
+            let start = 0u64
+            while start < width {
+                if end > width { end = width }
+                let color = image.pixels[tex]
+                paint_run(mut target.pixels.slice_mut(at + start, at + end), unit, blend, tint, color)
+                start = end
+                end += sx
+                tex += 1
+            }
+        }
+    }
+    // 切り抜き後の右上と左下がそれぞれの三角形に最も深く入る。描いた枚数も元と同じにする。
+    let n = 0u64
+    if Edge.row(c, a, y0.to_f64() + 0.5).contains(x1 - 1) { n += 1 }
+    if Edge.row(a, c, y1.to_f64() - 0.5).contains(x0) { n += 1 }
+    .Some(n)
+}
+
+@inline(always)
+fn paint_run(mut line: [u32], unit: [f64; 256], blend: Blend, tint: Color, texel: u32) {
+    if tint == WHITE { fill(mut line, unit, blend, Color { bits: texel }); return }
+    if blend == ALPHA && texel >> 24 == 0 { return }
+    let s = channels(unit, texel) * channels(unit, tint.bits)
+    if blend == ALPHA {
+        let over = Over.of(s)
+        for p in mut line { p = over.on(unit, p) }
+    } else {
+        for p in mut line { p = mix(blend, s, channels(unit, p)) }
+    }
+}
+
+/// 4成分を16ビットずつに広げる。下から赤、青、緑、アルファ。
+const LANES: u64 = 0x00ff00ff00ff00ff
+
+@inline(always)
+fn widen(p: u32) -> u64 { (p.to_u64() | (p.to_u64() << 24)) & LANES }
+
+/// 各成分を 255 で割って四捨五入。分子は最大 255 * 255 なので隣の成分にはみ出さない。
+@inline(always)
+@overflow(wrap)
+fn narrow(p: u64) -> u32 {
+    let v = p + 0x0080008000800080
+    let rounded = ((v + ((v >> 8) & LANES)) >> 8) & LANES
+    ((rounded | (rounded >> 24)) & 0xffffffff).to_u32()
+}
+
+/// 一色で塗る。下の色と上の色の係数の合計は 255 なので、積和も16ビットに収まる。
+@overflow(wrap)
+fn fill(mut line: [u32], unit: [f64; 256], blend: Blend, color: Color) {
+    if blend == COPY || (blend == ALPHA && color.a() == 255) {
+        for p in mut line { p = color.bits }
+        return
+    }
+    if blend == ALPHA && color.a() == 0 { return }
+    if blend == ALPHA {
+        let alpha = color.a().to_u64()
+        let add = widen(color.bits | 0xff000000) * alpha
+        let keep = 255 - alpha
+        for p in mut line { p = narrow(add + widen(p) * keep) }
+    } else {
+        let s = channels(unit, color.bits)
+        for p in mut line { p = mix(blend, s, channels(unit, p)) }
+    }
+}
+
+/// 画像の位置を求めるための、行の中で変わらない値。
+struct Span { e0: Edge, e1: Edge, e2: Edge, a: Corner, b: Corner, c: Corner, area: f64, x: i32 }
+
+fn textured(mut line: [u32], unit: [f64; 256], image: Image, blend: Blend, tint: Color, s: Span) {
+    let stride = image.width.to_u64()
+    let texels = image.pixels[..]
+    let plain = tint == WHITE
+    let paint = channels(unit, tint.bits)
+    let count = line.len()
+    let i = 0u64
+    while i < count {
+        // 4画素分の位置をまとめて求める。端数の分は捨てる。
+        let (tx, ty) = s.texels(i, image)
+        let tx = tx.clamp(0.0, image.width.to_f64() - 1.0).to_array()
+        let ty = ty.clamp(0.0, image.height.to_f64() - 1.0).to_array()
+        let end = if count - i < 4 { count - i } else { 4 }
+        for k in 0..end {
+            let texel = texels[ty[k].to_u64() * stride + tx[k].to_u64()]
+            let a = texel >> 24
+            let at = i + k
+            if plain && (blend == COPY || (blend == ALPHA && a == 255)) { line[at] = texel }
+            else if blend != ALPHA { line[at] = mix(blend, channels(unit, texel) * paint, channels(unit, line[at])) }
+            else if a != 0 { line[at] = Over.of(channels(unit, texel) * paint).on(unit, line[at]) }
+        }
+        i += 4
+    }
+}
+
+/// `textured` の、まわりの4画素を距離に応じて混ぜる版。GPU と同じく、画素の値のまま混ぜる。
+fn blended(mut line: [u32], unit: [f64; 256], image: Image, blend: Blend, tint: Color, s: Span) {
+    let stride = image.width.to_u64()
+    let texels = image.pixels[..]
+    let paint = channels(unit, tint.bits)
+    let half = std.simd.f64x4.splat(0.5)
+    let right = image.width.to_f64() - 1.0
+    let bottom = image.height.to_f64() - 1.0
+    let count = line.len()
+    let i = 0u64
+    while i < count {
+        let (tx, ty) = s.texels(i, image)
+        let xs = (tx - half).to_array()
+        let ys = (ty - half).to_array()
+        let end = if count - i < 4 { count - i } else { 4 }
+        for k in 0..end {
+            let x = xs[k].floor()
+            let y = ys[k].floor()
+            let x0 = x.max(0.0).min(right).to_u64()
+            let x1 = (x + 1.0).max(0.0).min(right).to_u64()
+            let y0 = y.max(0.0).min(bottom).to_u64() * stride
+            let y1 = (y + 1.0).max(0.0).min(bottom).to_u64() * stride
+            let fx = xs[k] - x
+            let fy = ys[k] - y
+            let upper = levels(texels[y0 + x0]) * std.simd.f64x4.splat(1.0 - fx) + levels(texels[y0 + x1]) * std.simd.f64x4.splat(fx)
+            let lower = levels(texels[y1 + x0]) * std.simd.f64x4.splat(1.0 - fx) + levels(texels[y1 + x1]) * std.simd.f64x4.splat(fx)
+            let mixed = (upper * std.simd.f64x4.splat(1.0 - fy) + lower * std.simd.f64x4.splat(fy)) / std.simd.f64x4.splat(255.0)
+            let at = i + k
+            line[at] = if blend == ALPHA { Over.of(mixed * paint).on(unit, line[at]) } else { mix(blend, mixed * paint, channels(unit, line[at])) }
+        }
+        i += 4
+    }
+}
+
+/// 赤、緑、青、アルファを 0 から 255 の値のまま取り出す。
+@inline(always)
+fn levels(p: u32) -> simd<f64, 4> {
+    std.simd.f64x4.from_array([(p & 255).to_f64(), ((p >> 8) & 255).to_f64(), ((p >> 16) & 255).to_f64(), (p >> 24).to_f64()])
+}
+
+@inline(always)
+fn Edge.at4(e: Edge, x: simd<f64, 4>) -> simd<f64, 4> {
+    std.simd.f64x4.splat(e.along) - std.simd.f64x4.splat(e.slope) * (x - std.simd.f64x4.splat(e.from))
+}
+
+/// 行の `i` 番目から4画素の、画像の中での位置（画素の単位）。
+@inline(always)
+fn Span.texels(s: Span, i: u64, image: Image) -> (simd<f64, 4>, simd<f64, 4>) {
+    let first = (s.x + i.to_i32()).to_f64() + 0.5
+    let x = std.simd.f64x4.from_array([first, first + 1.0, first + 2.0, first + 3.0])
+    let area = std.simd.f64x4.splat(s.area)
+    let l0 = s.e0.at4(x) / area
+    let l1 = s.e1.at4(x) / area
+    let l2 = s.e2.at4(x) / area
+    let u = l0 * std.simd.f64x4.splat(s.a.u) + l1 * std.simd.f64x4.splat(s.b.u) + l2 * std.simd.f64x4.splat(s.c.u)
+    let v = l0 * std.simd.f64x4.splat(s.a.v) + l1 * std.simd.f64x4.splat(s.b.v) + l2 * std.simd.f64x4.splat(s.c.v)
+    (u * std.simd.f64x4.splat(image.width.to_f64()), v * std.simd.f64x4.splat(image.height.to_f64()))
+}
+
+/// 赤、緑、青、アルファを 0 から 1 の値にする。
+@inline(always)
+fn channels(unit: [f64; 256], p: u32) -> simd<f64, 4> {
+    std.simd.f64x4.from_array([
+        unit[(p & 255).to_u64()], unit[((p >> 8) & 255).to_u64()], unit[((p >> 16) & 255).to_u64()], unit[(p >> 24).to_u64()],
+    ])
+}
+
+@inline(always)
+fn pack(v: simd<f64, 4>) -> u32 {
+    let b = (v * std.simd.f64x4.splat(255.0) + std.simd.f64x4.splat(0.5)).clamp(0.0, 255.0).to_array()
+    b[0].to_u32() | (b[1].to_u32() << 8) | (b[2].to_u32() << 16) | (b[3].to_u32() << 24)
+}
+
+/// `ALPHA` の計算のうち、下の色によらない部分。
+@derive(Copy)
+struct Over { add: simd<f64, 4>, keep: simd<f64, 4> }
+
+@inline(always)
+fn Over.of(s: simd<f64, 4>) -> Over {
+    let a = s.to_array()[3]
+    Over { add: s * std.simd.f64x4.from_array([a, a, a, 1.0]), keep: std.simd.f64x4.splat(1.0 - a) }
+}
+
+@inline(always)
+fn Over.on(o: Over, unit: [f64; 256], under: u32) -> u32 { pack(o.add + channels(unit, under) * o.keep) }
+
+/// 決まった形のない合成。
+fn mix(blend: Blend, source: simd<f64, 4>, under: simd<f64, 4>) -> u32 {
+    let s = source.to_array()
+    let d = under.to_array()
+    let k = blend.key
+    pack(std.simd.f64x4.from_array([
+        channel(k, s[0], s[3], d[0], d[3]), channel(k, s[1], s[3], d[1], d[3]), channel(k, s[2], s[3], d[2], d[3]),
+        channel(k >> 12, s[3], s[3], d[3], d[3]),
+    ]))
+}
+
+fn channel(key: u32, s: f64, sa: f64, d: f64, da: f64) -> f64 {
+    let x = s * factor(key & 15, s, sa, d, da)
+    let y = d * factor((key >> 4) & 15, s, sa, d, da)
+    match (key >> 8) & 15 {
+        1 => x - y
+        2 => y - x
+        3 => x.min(y)
+        4 => x.max(y)
+        _ => x + y
+    }
+}
+
+fn factor(kind: u32, s: f64, sa: f64, d: f64, da: f64) -> f64 {
+    match kind {
+        0 => 0.0
+        2 => sa
+        3 => 1.0 - sa
+        4 => da
+        5 => 1.0 - da
+        6 => s
+        7 => 1.0 - s
+        8 => d
+        9 => 1.0 - d
+        _ => 1.0
+    }
+}

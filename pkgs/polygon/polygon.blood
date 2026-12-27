@@ -1,0 +1,112 @@
+/// 多角形（`core/geom/vector/polygon.mbt`）。頂点を順に並べ、最後は最初につながる。
+namespace polygon
+
+@inline(always) fn after(points: [Vec2], i: u64) -> Vec2 { points[if i + 1 == points.len() { 0 } else { i + 1 }] }
+
+/// 三角形 abc の面積の2倍。c が a から b への線のどちら側にあるかで符号が変わる。
+@inline(always)
+fn side(a: Vec2, b: Vec2, c: Vec2) -> f64 { b.sub(a).cross(c.sub(a)) }
+
+/// 囲んだ面積。+x から +y へ回るとき（y が下向きの画面では時計回り）が正。
+pub fn polygon_area(points: [Vec2]) -> f64 {
+    let twice = 0.0
+    for i in 0..points.len() { twice += points[i].cross(after(points, i)) }
+    twice / 2.0
+}
+
+/// 点が中にあるか。へこんでいてもよい。線が交わる形では、偶数回囲まれた所は外とみなす。
+pub fn polygon_contains(points: [Vec2], p: Vec2) -> bool {
+    let inside = false
+    for i in 0..points.len() {
+        let a = points[i]
+        let b = after(points, i)
+        if (a.y > p.y) != (b.y > p.y) && p.x < a.x + (p.y - a.y) / (b.y - a.y) * (b.x - a.x) { inside = !inside }
+    }
+    inside
+}
+
+/// 線分 ab と cd が交わる点。端も含む。平行なら `None`。
+pub fn segment_intersection(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> Option<Vec2> {
+    let ab = b.sub(a)
+    let cd = d.sub(c)
+    let turn = ab.cross(cd)
+    if turn == 0.0 { return .None }
+    let t = c.sub(a).cross(cd) / turn
+    let u = c.sub(a).cross(ab) / turn
+    if t >= 0.0 && t <= 1.0 && u >= 0.0 && u <= 1.0 { .Some(a.add(ab.scale(t))) } else { .None }
+}
+
+/// 三角形に切り分け、頂点の番号を3つずつ返す。へこんでいてもよく、回る向きも問わない。
+pub fn triangulate(points: [Vec2]) -> Vec<u32> {
+    let left: Vec<u32> = []
+    for i in 0..points.len().to_u32() { left.push(i) }
+    if polygon_area(points) < 0.0 { left.reverse() }
+    let out: Vec<u32> = []
+    if is_convex(points, left) {
+        for i in 2..left.len() {
+            out.push(left[0])
+            out.push(left[i - 1])
+            out.push(left[i])
+        }
+        return out
+    }
+    while left.len() > 3 {
+        // 線が交わる形では、切り落とせる角が見つからないことがある。その時はどれかを切って先へ進む。
+        let ear = ear_at(points, left) ?? 0
+        push_corner(mut out, left, ear)
+        let _ = left.remove(ear) ?? 0
+    }
+    if left.len() == 3 { push_corner(mut out, left, 1) }
+    out
+}
+
+/// `i` 番目の角と、その前後の頂点の番号。
+@inline(always)
+fn corner(left: [u32], i: u64) -> (u32, u32, u32) {
+    (left[if i == 0 { left.len() - 1 } else { i - 1 }], left[i], left[if i + 1 == left.len() { 0 } else { i + 1 }])
+}
+
+fn push_corner(mut out: Vec<u32>, left: [u32], i: u64) {
+    let (a, b, c) = corner(left, i)
+    out.push(a)
+    out.push(b)
+    out.push(c)
+}
+
+/// どの角でも同じ向きに曲がり、ちょうど1周するか。一筆書きの星も同じ向きに曲がるが、2周する。
+fn is_convex(points: [Vec2], left: [u32]) -> bool {
+    let turns = 0u32
+    let before = 0.0
+    for i in 0..left.len() {
+        let (ia, ib, ic) = corner(left, i)
+        let b = points[ib.to_u64()]
+        let c = points[ic.to_u64()]
+        if side(points[ia.to_u64()], b, c) < 0.0 { return false }
+        let dx = c.x - b.x
+        if dx != 0.0 {
+            if dx * before < 0.0 { turns += 1 }
+            before = dx
+        }
+    }
+    turns <= 2
+}
+
+/// ほかの頂点を巻き込まずに切り落とせる角。
+fn ear_at(points: [Vec2], left: [u32]) -> Option<u64> {
+    for i in 0..left.len() {
+        let (ia, ib, ic) = corner(left, i)
+        let a = points[ia.to_u64()]
+        let b = points[ib.to_u64()]
+        let c = points[ic.to_u64()]
+        if side(a, b, c) <= 0.0 { continue }
+        let blocked = for j in left {
+            if j == ia || j == ib || j == ic { continue }
+            let p = points[j.to_u64()]
+            if side(a, b, p) >= 0.0 && side(b, c, p) >= 0.0 && side(c, a, p) >= 0.0 {
+                break true
+            }
+        } else { false }
+        if !blocked { return .Some(i) }
+    }
+    .None
+}

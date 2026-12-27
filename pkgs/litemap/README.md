@@ -2,10 +2,10 @@
 
 A map kept as one sorted `Vec`. It is small, quick to read and quick to build from keys that come in order. Adding a key in the middle moves everything behind it, so use `std.BTreeMap` for large maps that change.
 
-A port of the Rust crate [`litemap`](https://crates.io/crates/litemap) 0.8.3. Written for [Blood](https://blood-lang.org/) 0.0.23.
+A port of the Rust crate [`litemap`](https://crates.io/crates/litemap) 0.8.3. Written for [Blood](https://blood-lang.org/) 0.0.25.
 
 ```sh
-blood pkg add github:mizchi/blood_libs@litemap-v0.1.0 --path pkgs/litemap
+blood pkg add github:mizchi/blood_libs@litemap-v0.1.1 --path pkgs/litemap
 ```
 
 ```blood

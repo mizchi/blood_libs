@@ -1,0 +1,218 @@
+/// 3Dの形（`core/mesh3d`）。
+///
+/// kagura は頂点を f64 の列で持ち、描く直前に f32 へ直す。ここでは作るときに f32 へ直し、
+/// GPU に送る並びのまま持つ。
+namespace scene3d.mesh;
+
+/// 位置3、法線3、UV2 の f32。GPU に送る語の並び。
+pub const VERTEX_WORDS: u64 = 8
+/// 骨つきはこのあとに、骨の番号（u8 が4つ）と重み（16ビットが4つ）が付く。
+pub const SKINNED_WORDS: u64 = 11
+
+pub struct Mesh {
+    /// 頂点。f32 はビット列のまま入れる。
+    words: Vec<u32>
+    indices: Vec<u32>
+    /// 骨つきなら 11 語、そうでなければ 8 語。
+    skinned: bool
+    lo: geom3d.Vec3
+    hi: geom3d.Vec3
+}
+
+pub fn Mesh.new() -> Mesh {
+    Mesh { words: [], indices: [], skinned: false, lo: geom3d.Vec3.zero(), hi: geom3d.Vec3.zero() }
+}
+
+pub fn Mesh.stride(m: Mesh) -> u64 { if m.skinned { SKINNED_WORDS } else { VERTEX_WORDS } }
+pub fn Mesh.vertex_count(m: Mesh) -> u64 { m.words.len() / m.stride() }
+pub fn Mesh.triangle_count(m: Mesh) -> u64 { m.indices.len() / 3 }
+
+/// 箱の中心と、中心から角までの長さ。
+pub fn Mesh.center(m: Mesh) -> geom3d.Vec3 { m.lo.add(m.hi).scale(0.5) }
+pub fn Mesh.radius(m: Mesh) -> f64 { m.hi.sub(m.lo).length() * 0.5 }
+
+/// 頂点を足して番号を返す。骨つきなら、続けて `joints` を呼ぶ。
+pub fn Mesh.vertex(mut m: Mesh, p: geom3d.Vec3, n: geom3d.Vec3, u: f64, v: f64) -> u32 {
+    if m.words.is_empty() {
+        m.lo = p
+        m.hi = p
+    } else {
+        m.lo = geom3d.Vec3 { x: m.lo.x.min(p.x), y: m.lo.y.min(p.y), z: m.lo.z.min(p.z) }
+        m.hi = geom3d.Vec3 { x: m.hi.x.max(p.x), y: m.hi.y.max(p.y), z: m.hi.z.max(p.z) }
+    }
+    let index = m.vertex_count().to_u32()
+    for x in [p.x, p.y, p.z, n.x, n.y, n.z, u, v] { m.words.push(x.to_f32().to_bits()) }
+    index
+}
+
+/// 直前の頂点が付く骨と重み。重みの和が 1 になるように直し、16ビットに丸める。
+pub fn Mesh.joints(mut m: Mesh, joints: [u32; 4], weights: [f64; 4]) {
+    let total = weights[0] + weights[1] + weights[2] + weights[3]
+    let bones = 0u32
+    let w: [u32; 4] = [0; 4]
+    let heaviest: u64 = 0
+    let left = 65535i32
+    for i in 0..4u64 {
+        // 使わない枠の番号は意味がないので 0 にそろえる。
+        if weights[i] > 0.0 {
+            assert joints[i] < 256
+            bones = bones | joints[i] << (i.to_u32() * 8)
+            w[i] = (weights[i] / total * 65535.0 + 0.5).floor().to_u32()
+            left -= w[i].to_i32()
+        }
+        if weights[i] > weights[heaviest] { heaviest = i }
+    }
+    // 丸めの余りは、いちばん重い骨に寄せる。
+    w[heaviest] = (w[heaviest].to_i32() + left).to_u32()
+    m.words.push(bones)
+    m.words.push(w[0] | w[1] << 16)
+    m.words.push(w[2] | w[3] << 16)
+}
+
+pub fn Mesh.triangle(mut m: Mesh, a: u32, b: u32, c: u32) {
+    m.indices.push(a)
+    m.indices.push(b)
+    m.indices.push(c)
+}
+
+/// 四隅を反時計回りに。
+fn Mesh.face(mut m: Mesh, p: [geom3d.Vec3; 4], n: geom3d.Vec3) {
+    let a = m.vertex(p[0], n, 0.0, 1.0)
+    let b = m.vertex(p[1], n, 1.0, 1.0)
+    let c = m.vertex(p[2], n, 1.0, 0.0)
+    let d = m.vertex(p[3], n, 0.0, 0.0)
+    m.triangle(a, b, c)
+    m.triangle(c, d, a)
+}
+
+@inline(always)
+fn at(x: f64, y: f64, z: f64) -> geom3d.Vec3 { geom3d.Vec3 { x: x, y: y, z: z } }
+
+/// `lo` から `hi` までの箱。`bottom` が false なら底は張らない。
+fn block(lo: geom3d.Vec3, hi: geom3d.Vec3, bottom: bool) -> Mesh {
+    let m = Mesh.new()
+    m.face([at(lo.x, lo.y, hi.z), at(hi.x, lo.y, hi.z), at(hi.x, hi.y, hi.z), at(lo.x, hi.y, hi.z)], at(0.0, 0.0, 1.0))
+    m.face([at(hi.x, lo.y, lo.z), at(lo.x, lo.y, lo.z), at(lo.x, hi.y, lo.z), at(hi.x, hi.y, lo.z)], at(0.0, 0.0, -1.0))
+    m.face([at(hi.x, lo.y, hi.z), at(hi.x, lo.y, lo.z), at(hi.x, hi.y, lo.z), at(hi.x, hi.y, hi.z)], at(1.0, 0.0, 0.0))
+    m.face([at(lo.x, lo.y, lo.z), at(lo.x, lo.y, hi.z), at(lo.x, hi.y, hi.z), at(lo.x, hi.y, lo.z)], at(-1.0, 0.0, 0.0))
+    m.face([at(lo.x, hi.y, hi.z), at(hi.x, hi.y, hi.z), at(hi.x, hi.y, lo.z), at(lo.x, hi.y, lo.z)], at(0.0, 1.0, 0.0))
+    if bottom { m.face([at(lo.x, lo.y, lo.z), at(hi.x, lo.y, lo.z), at(hi.x, lo.y, hi.z), at(lo.x, lo.y, hi.z)], at(0.0, -1.0, 0.0)) }
+    m
+}
+
+/// 中心が原点の立方体。
+pub fn cube(size: f64) -> Mesh {
+    let h = size / 2.0
+    block(geom3d.Vec3 { x: -h, y: -h, z: -h }, geom3d.Vec3 { x: h, y: h, z: h }, true)
+}
+
+/// 底が y = 0 の箱。底の面はない。
+pub fn crate_box(width: f64, height: f64, depth: f64) -> Mesh {
+    block(geom3d.Vec3 { x: -width / 2.0, y: 0.0, z: -depth / 2.0 }, geom3d.Vec3 { x: width / 2.0, y: height, z: depth / 2.0 }, false)
+}
+
+/// 水平な板。縦横を `n` 個ずつに分ける。
+pub fn plane(width: f64, depth: f64, n: u32) -> Mesh {
+    let m = Mesh.new()
+    for row in 0..n + 1 {
+        let v = row.to_f64() / n.to_f64()
+        for col in 0..n + 1 {
+            let u = col.to_f64() / n.to_f64()
+            let _ = m.vertex(geom3d.Vec3 { x: -(width / 2.0) + u * width, y: 0.0, z: -(depth / 2.0) + v * depth }, geom3d.Vec3.unit_y(), u, v)
+        }
+    }
+    for row in 0..n {
+        for col in 0..n {
+            let top = row * (n + 1) + col
+            let below = top + n + 1
+            m.triangle(top, below, top + 1)
+            m.triangle(top + 1, below, below + 1)
+        }
+    }
+    m
+}
+
+/// 経度を `segments`、緯度を `rings` に分けた球。
+pub fn sphere(radius: f64, segments: u32, rings: u32) -> Mesh {
+    let m = Mesh.new()
+    for ring in 0..rings + 1 {
+        let v = ring.to_f64() / rings.to_f64()
+        let (sin_phi, cos_phi) = (3.141592653589793 * ring.to_f64() / rings.to_f64()).sin_cos()
+        for seg in 0..segments + 1 {
+            let u = seg.to_f64() / segments.to_f64()
+            let (sin_theta, cos_theta) = (2.0 * 3.141592653589793 * seg.to_f64() / segments.to_f64()).sin_cos()
+            let n = geom3d.Vec3 { x: cos_theta * sin_phi, y: cos_phi, z: sin_theta * sin_phi }
+            let _ = m.vertex(n.scale(radius), n, u, v)
+        }
+    }
+    for ring in 0..rings {
+        for seg in 0..segments {
+            let at = ring * (segments + 1) + seg
+            let below = at + segments + 1
+            m.triangle(at, at + 1, below)
+            m.triangle(at + 1, below + 1, below)
+        }
+    }
+    m
+}
+
+/// 中心が原点で、Y に沿った円柱。`top_radius` を変えると上がすぼまり、0 なら円錐になる。
+pub fn cylinder(radius: f64, height: f64, segments: u32, top_radius: f64) -> Mesh {
+    let m = Mesh.new()
+    let half = height / 2.0
+    // 上下の太さが違うと、側面の法線がその分だけ傾く。
+    let slope = (radius - top_radius) / height
+    let along = 1.0 / (1.0 + slope * slope).sqrt()
+    for i in 0..segments {
+        for corner in [i, i + 1] {
+            let u = corner.to_f64() / segments.to_f64()
+            let (z, x) = (2.0 * 3.141592653589793 * u).sin_cos()
+            let n = at(x * along, slope * along, z * along)
+            let _ = m.vertex(at(x * radius, -half, z * radius), n, u, 1.0)
+            let _ = m.vertex(at(x * top_radius, half, z * top_radius), n, u, 0.0)
+        }
+        let base = i * 4
+        m.triangle(base, base + 1, base + 2)
+        m.triangle(base + 1, base + 3, base + 2)
+    }
+    for (y, reach, up) in [(-half, radius, -1.0f64), (half, top_radius, 1.0f64)] {
+        if reach <= 0.0 { continue }
+        let n = at(0.0, up, 0.0)
+        let center = m.vertex(at(0.0, y, 0.0), n, 0.5, 0.5)
+        for i in 0..segments {
+            let (z, x) = (2.0 * 3.141592653589793 * i.to_f64() / segments.to_f64()).sin_cos()
+            let _ = m.vertex(at(x * reach, y, z * reach), n, 0.5 + x * 0.5, 0.5 + z * 0.5)
+        }
+        for i in 0..segments {
+            let a = center + 1 + i
+            let b = center + 1 + (i + 1) % segments
+            if up > 0.0 { m.triangle(center, b, a) } else { m.triangle(center, a, b) }
+        }
+    }
+    m
+}
+
+fn Mesh.point(m: Mesh, at: u64) -> geom3d.Vec3 {
+    let p = m.words[at..at + 3]
+    geom3d.Vec3 { x: f32.from_bits(p[0]).to_f64(), y: f32.from_bits(p[1]).to_f64(), z: f32.from_bits(p[2]).to_f64() }
+}
+
+/// 表が、頂点の法線と逆を向いている三角形の番号。裏は描かれないので、絵に穴があく。
+/// 球の極のような、面積のない三角形は数えない。
+pub fn Mesh.flipped_triangles(m: Mesh) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let stride = m.stride()
+    for t in 0..m.triangle_count() {
+        let corners = [m.indices[t * 3].to_u64() * stride, m.indices[t * 3 + 1].to_u64() * stride, m.indices[t * 3 + 2].to_u64() * stride]
+        let a = m.point(corners[0])
+        let front = m.point(corners[1]).sub(a).cross(m.point(corners[2]).sub(a))
+        if front.length_squared() < 1.0e-12 { continue }
+        for c in corners {
+            if front.dot(m.point(c + 3)) <= 0.0 {
+                out.push(t.to_u32())
+                break
+            }
+        }
+    }
+    out
+}

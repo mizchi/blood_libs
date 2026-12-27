@@ -1,0 +1,106 @@
+/// 骨組みと姿勢（`core/anim3d/skeleton3d`）。
+///
+/// kagura は姿勢、ワールド行列、スキニング行列、GPU 用の列をそのつど新しい配列に作る。
+/// ここでは姿勢 (`Pose`) を使い回し、残りは1回の走査で GPU に送る並びまで作る。
+namespace scene3d.anim3d;
+
+pub struct Bone { name: str, parent: Option<u32>, rest: geom3d.Transform3d }
+
+/// 骨の番号は頂点の `joints` の番号と同じ。
+pub struct Rig {
+    names: Vec<str>
+    rest: Vec<geom3d.Transform3d>
+    /// 親の番号。根は `ROOT`。
+    parents: Vec<u32>
+    /// 変形前の頂点を、骨の座標に直す行列。
+    inverse_bind: Vec<geom3d.Mat4>
+    /// 親が必ず子より先に来る順番。glTF では親子の順が決まっていない。
+    order: Vec<u32>
+}
+
+pub const ROOT: u32 = 0xFFFF_FFFF
+
+/// 親をたどって輪になっている骨組みは作れない（assert で止まる）。
+pub fn Rig.new(bones: [Bone], inverse_bind: [geom3d.Mat4]) -> Rig {
+    assert bones.len() == inverse_bind.len()
+    let r = Rig { names: [], rest: [], parents: [], inverse_bind: inverse_bind.to_vec(), order: [] }
+    for b in bones {
+        r.names.push(b.name.clone())
+        r.rest.push(b.rest)
+        r.parents.push(b.parent ?? ROOT)
+    }
+    let placed: Vec<bool> = Vec.filled(bones.len(), false)
+    while r.order.len() < bones.len() {
+        let before = r.order.len()
+        for i in 0..bones.len() {
+            if placed[i] || r.parents[i] != ROOT && !placed[r.parents[i].to_u64()] { continue }
+            placed[i] = true
+            r.order.push(i.to_u32())
+        }
+        assert r.order.len() > before
+    }
+    r
+}
+
+/// 立ち姿の骨のまわりに作った形の骨組み。頂点を骨の座標に直す行列は、立ち姿から決まる。
+pub fn Rig.at_rest(bones: [Bone]) -> Rig {
+    let r = Rig.new(bones, Vec.filled(bones.len(), geom3d.Mat4.identity())[..])
+    let world: Vec<geom3d.Mat4> = []
+    r.world(r.pose(), mut world)
+    for i in 0..world.len() { r.inverse_bind[i] = world[i].inverse() }
+    r
+}
+
+pub fn Rig.bone_count(r: Rig) -> u64 { r.parents.len() }
+
+pub fn Rig.find(r: Rig, name: str) -> Option<u32> {
+    for i in 0..r.names.len() { if r.names[i] == name { return .Some(i.to_u32()) } }
+    .None
+}
+
+/// 骨ごとの、親から見た位置と向き。
+pub struct Pose {
+    bones: Vec<geom3d.Transform3d>
+    /// アニメーションが書いた成分（`TOUCHED_*` の和）。
+    touched: Vec<u8>
+}
+
+pub const TOUCHED_AT: u8 = 1
+pub const TOUCHED_TURN: u8 = 2
+pub const TOUCHED_SCALE: u8 = 4
+
+pub fn Rig.pose(r: Rig) -> Pose { Pose { bones: r.rest.clone(), touched: Vec.filled(r.rest.len(), 0u8) } }
+
+/// 元の姿勢に戻す。
+pub fn Pose.reset(mut p: Pose, r: Rig) {
+    for i in 0..r.rest.len() {
+        p.bones[i] = r.rest[i]
+        p.touched[i] = 0
+    }
+}
+
+/// 骨ごとのワールド行列を `world` に書く。
+pub fn Rig.world(r: Rig, p: Pose, mut world: Vec<geom3d.Mat4>) {
+    while world.len() < r.parents.len() { world.push(geom3d.Mat4.identity()) }
+    for i in r.order { world[i.to_u64()] = place(r, p, world[..], i.to_u64()) }
+}
+
+@inline(always)
+fn place(r: Rig, p: Pose, world: [geom3d.Mat4], i: u64) -> geom3d.Mat4 {
+    let local = p.bones[i].to_mat4()
+    let parent = r.parents[i]
+    if parent == ROOT { local } else { world[parent.to_u64()].multiply(local) }
+}
+
+/// スキニング行列を `joints` の後ろに足す。骨1本につき上の3行。
+pub fn Rig.skin(r: Rig, p: Pose, mut world: Vec<geom3d.Mat4>, mut joints: Vec<[f32; 12]>) {
+    let count = r.parents.len()
+    while world.len() < count { world.push(geom3d.Mat4.identity()) }
+    let base = joints.len()
+    for _ in 0..count { joints.push([0.0; 12]) }
+    for i in r.order {
+        let at = i.to_u64()
+        world[at] = place(r, p, world[..], at)
+        joints[base + at] = world[at].multiply(r.inverse_bind[at]).rows()
+    }
+}

@@ -1,0 +1,95 @@
+/// 照合に使う絵。`gamedesign/experiments/blood/tools/golden/engine/raster` と同じもの。
+namespace raster2d
+
+/// 8x8 の画像。4画素に1つは透明、4画素に1つは不透明。
+fn sample_image() -> Image {
+    let pixels: Vec<u32> = []
+    for i in 0..64u32 {
+        let a = match i % 4 { 0 => 0, 1 => 255, _ => i * 29 }
+        pixels.push(Color.rgba(i * 37 % 256, i * 91 % 256, i * 53 % 256, a % 256).bits)
+    }
+    Image.from_pixels(8, 8, move pixels)
+}
+
+fn sample_blend(i: u32) -> Blend {
+    match i % 8 {
+        0 => ALPHA
+        1 => COPY
+        2 => ADD
+        3 => MULTIPLY
+        4 => Blend.custom(ONE, ONE_MINUS_SRC_COLOR, OP_ADD, ONE, ONE, OP_MAX)
+        5 => Blend.custom(ONE_MINUS_DST_ALPHA, ONE_MINUS_DST_COLOR, OP_SUBTRACT, ONE, ONE, OP_MIN)
+        6 => Blend.custom(SRC_COLOR, DST_COLOR, OP_REVERSE_SUBTRACT, ZERO, ONE, OP_ADD)
+        _ => Blend.custom(DST_ALPHA, ONE_MINUS_SRC_ALPHA, OP_ADD, ONE_MINUS_SRC_COLOR, SRC_COLOR, OP_ADD)
+    }
+}
+
+fn sample_color(i: u32) -> Color {
+    if i % 3 == 0 { WHITE } else { Color.rgba(i * 71 % 256, i * 113 % 256, i * 19 % 256, i * 47 % 256) }
+}
+
+/// 128x128 に、向きのそろった四角を64枚。`image` は `sample_image` の番号。
+///
+/// 縁が画素の中心を通らず、画素の中心が画像の画素の境目に当たらない位置に置いてある。当たると
+/// 丸めで結果が変わり、CPU と GPU を比べられない。
+fn sample_quads(mut c: Canvas, image: u32) {
+    for i in 0..64u32 {
+        c.set_blend(sample_blend(i / 2))
+        c.sprite(
+            Source.whole(if i % 2 == 0 { NO_IMAGE } else { image }),
+            (i * 37 % 136).to_f32() - 7.9375 + (i % 4).to_f32() * 0.25, (i * 53 % 136).to_f32() - 7.84375 + (i % 2).to_f32() * 0.5,
+            4.0 + (i % 7).to_f32() * 3.0, 4.0 + (i % 5).to_f32() * 4.5, sample_color(i),
+        )
+    }
+}
+
+/// 128x128 に、斜めの三角形を96枚。
+fn sample_triangles(mut c: Canvas, image: u32) {
+    for i in 0..96u32 {
+        c.set_blend(sample_blend(i / 2))
+        let x = (i * 29 % 120).to_f32() + 0.0703125
+        let y = (i * 41 % 120).to_f32() + 0.16796875
+        c.triangles(if i % 2 == 0 { NO_IMAGE } else { image }, [
+            x, y, 0.0, 0.0,
+            x + (i * 7 % 33).to_f32() - 16.0, y + (i * 11 % 37).to_f32() * 0.75 - 8.0, 1.0, 0.25,
+            x + (i * 13 % 41).to_f32() * 0.5, y - (i * 5 % 23).to_f32(), 0.5, 1.0,
+        ], [0u32, 1u32, 2u32], sample_color(i))
+    }
+}
+
+/// 128x128 に、`smooth` な画像を貼った四角と三角形を48枚。大きく伸ばしたものと、縮めたものがある。
+fn sample_smooth(mut c: Canvas, image: u32) {
+    for i in 0..48u32 {
+        c.set_blend(sample_blend(i / 2))
+        let x = (i * 37 % 120).to_f32() - 7.9375
+        let y = (i * 53 % 120).to_f32() - 7.84375
+        if i % 4 == 3 {
+            c.triangles(image, [x, y, 0.0, 0.0, x + 40.0, y + 12.5, 1.0, 0.25, x + 8.5, y + 32.0, 0.5, 1.0], [0u32, 1u32, 2u32], sample_color(i))
+        } else {
+            c.sprite(Source.whole(image), x, y, 4.0 + (i % 7).to_f32() * 6.0, 4.0 + (i % 5).to_f32() * 9.5, sample_color(i))
+        }
+    }
+}
+
+/// 128x128 に、切り抜きつきの四角を32枚。
+fn sample_clips(mut c: Canvas, image: u32) {
+    for i in 0..32u32 {
+        c.set_clip(Clip { x: i * 11 % 100, y: i * 17 % 100, width: 8 + i % 40, height: 8 + i * 3 % 40 })
+        c.sprite(Source.whole(image), (i * 11 % 100).to_f32() - 6.0, (i * 17 % 100).to_f32() - 6.0, 64.0, 48.0, sample_color(i))
+    }
+}
+
+/// `media_test.mbt` の `golden_tiles` と同じ地図。
+fn sample_tiles(columns: u32, rows: u32, seed: u32) -> Tiles {
+    let t = Tiles.new(columns, rows)
+    for i in 0..columns * rows { t.ids[i.to_u64()] = ((i * 31 + i / columns * 7 + seed) % 9).to_i32() - 1 }
+    t
+}
+
+/// 8種類のタイルを詰めた1枚。
+fn sample_set() -> TileSet {
+    let atlas = Atlas.new(1, 64, 64)
+    let sources: Vec<Option<Source>> = []
+    for _ in 0..8u32 { sources.push(atlas.add(Image.new(8, 8, WHITE))) }
+    TileSet { sources: move sources }
+}

@@ -60,3 +60,18 @@ test "SmallVec behaves like Vec" (seed: u64, mut t: std.Tape) {
         assert small.view_of() == model.view_of() && small.len() == model.len()
     }
 }
+
+test "inline edits and spilling preserve owned values" {
+    let v: SmallVec<str, [str; 4]> = SmallVec.new()
+    v.push("first element, longer than an inline string")
+    v.push("second element, longer than an inline string")
+    v.insert(1, "middle")
+    v.edit() { (mut xs: [str]) -> () => xs.swap(0, 2) }
+    assert v.remove(1) == "middle"
+    v.extend(["third", "fourth", "fifth"])
+    assert v.spilled()
+    assert v.view_of()[0] == "second element, longer than an inline string"
+    assert v.view_of()[1] == "first element, longer than an inline string"
+    v.clear()
+    assert v.is_empty() && !v.spilled()
+}

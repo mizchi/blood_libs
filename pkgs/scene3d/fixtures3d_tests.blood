@@ -1,0 +1,26 @@
+/// 照合で使う入力（`gamedesign/experiments/blood/tools/golden/benchmarks/blood_golden/render3d_test.mbt` と同じ）。
+namespace scene3d
+
+/// 手足を振り、胴を上下させる動き。大きく振るときは頭の大きさも変える。
+fn sway_clip(name: str, sway: f64, duration: f64) -> scene3d.anim3d.Clip {
+    let tracks: Vec<scene3d.anim3d.Track> = []
+    let times: Vec<f64> = []
+    for i in 0..5u32 { times.push(i.to_f64() * duration / 4.0) }
+    let wave: [f64; 5] = [0.0, 1.0, 0.0, -1.0, 0.0]
+    for bone in 3..12u32 {
+        let values: Vec<f64> = []
+        for i in 0..5u64 {
+            let swing = sway * wave[i] * if bone % 4 < 2 { 1.0 } else { -1.0 }
+            let q = geom3d.Quat { x: swing, y: 0.02 * bone.to_f64(), z: 0.0, w: 1.0 }.normalize()
+            for x in [q.x, q.y, q.z, q.w] { values.push(x) }
+        }
+        tracks.push(scene3d.anim3d.Track { bone: bone, part: .Rotation, step: bone == 11, times: times.clone(), values: move values })
+    }
+    let bob: Vec<f64> = []
+    for i in 0..5u64 { for x in [0.0f64, if i % 2 == 0 { 0.54 } else { 0.58 }, 0.0] { bob.push(x) } }
+    tracks.push(scene3d.anim3d.Track { bone: 1, part: .Position, step: false, times: move times, values: move bob })
+    if sway > 0.5 {
+        tracks.push(scene3d.anim3d.Track { bone: 2, part: .Scale, step: false, times: [0.0, duration], values: [1.0, 1.0, 1.0, 1.2, 0.9, 1.1] })
+    }
+    scene3d.anim3d.Clip { name: name.clone(), tracks: move tracks, duration: duration }
+}

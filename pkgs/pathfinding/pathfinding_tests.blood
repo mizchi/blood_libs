@@ -1,0 +1,102 @@
+/// MoonBit 版 kagura と同じ入力で照合する。
+namespace pathfinding
+
+@overflow(wrap)
+fn mix(h: u64, x: u32) -> u64 { (h ^ x.to_u64()) * 0x100000001b3 }
+
+const SEED: u64 = 0xcbf29ce484222325
+
+/// 4分の1が壁の盤。始点の左上と終点の右下は空ける。
+fn board(size: u64, seed: i32) -> Vec<bool> {
+    let rng = game_loop.Rng.new(seed)
+    let walls: Vec<bool> = []
+    for _ in 0..size * size { walls.push(rng.percent(25)) }
+    walls[0] = false
+    walls[size * size - 1] = false
+    walls
+}
+
+fn price(walls: [bool], cell: u32) -> Option<u32> { if walls[cell.to_u64()] { .None } else { .Some(1 + cell % 3) } }
+
+test "find_path takes the same way as kagura" {
+    let finder = Pathfinder.new()
+    let lengths: Vec<u64> = []
+    let hashes: Vec<u64> = []
+    for seed in 1..5i32 {
+        let walls = board(64, seed)
+        let h = SEED
+        let n: u64 = 0
+        if finder.find(Grid2D.new(64, 64), 0, 4095, { c => !walls[c.to_u64()] }) is .Some(path) {
+            n = path.len()
+            for c in path { h = mix(h, c) }
+        }
+        lengths.push(n)
+        hashes.push(h)
+    }
+    assert lengths == [127, 127, 127, 129]
+    assert hashes == [0xd85b3913f3436823, 0x16d2db915bd31cf2, 0xa31412d818dac7, 0x6969c66c6f7b52ee]
+}
+
+test "find_path gives up when walled off" {
+    let finder = Pathfinder.new()
+    let g = Grid2D.new(3, 3)
+    assert finder.find(g, 0, 8, { c => c % 3 != 1 }) is .None
+    assert finder.find(g, 0, 9, { _ => true }) is .None
+    assert (finder.find(g, 4, 4, { _ => true }) ?? []) == [4]
+}
+
+test "spread reaches the same cells in the same order as kagura" {
+    let g = Grid2D.new(64, 64)
+    let walls = board(64, 1)
+    let r = g.spread(0, EIGHT, NOWHERE, { c => price(walls, c) })
+    let h = SEED
+    for x in r.cost { h = mix(h, x) }
+    for x in r.order { h = mix(h, x) }
+    for x in r.path(4095) { h = mix(h, x) }
+    assert r.order.len() == 3012
+    assert h == 0xb985e61fe2aded05
+
+    let near = g.spread(2080, FOUR, 20, { c => price(walls, c) })
+    assert near.order.len() == 37
+    assert !near.contains(2085)
+    assert near.nearest({ c => c == 2080 }) == .Some(2080)
+}
+
+test "spread preserves waiting cells and ties when the cost buckets grow after wrapping" {
+    // 費用5と9で右の1歩が4と9に増え、左の列（費用8と15）を移す。
+    let g = Grid2D.new(13, 1)
+    let prices: [u32; 13] = [4, 7, 3, 1, 1, 3, 1, 3, 1, 1, 4, 9, 1]
+    let r = g.spread(6, FOUR, 18, { c => .Some(prices[c.to_u64()]) })
+    assert r.order == [6, 5, 7, 4, 8, 3, 9, 2, 10, 1, 11]
+    assert r.path(11) == [7, 8, 9, 10, 11]
+    assert r.cost[1] == 15 && r.cost[11] == 18
+    assert !r.contains(0) && !r.contains(12)
+}
+
+test "walk_line visits the same cells as kagura" {
+    let g = Grid2D.new(64, 64)
+    let walls = board(64, 1)
+    let rng = game_loop.Rng.new(7)
+    let h = SEED
+    for _ in 0..200u32 {
+        let a = rng.below(4096)
+        let b = rng.below(4096)
+        let seen: Vec<u32> = []
+        let reached = g.walk_line(a, b, { c => seen.push(c); !walls[c.to_u64()] })
+        for c in seen { h = mix(h, c) }
+        h = mix(h, if reached { 1 } else { 0 })
+    }
+    assert h == 0x1a335b773a90e48a
+}
+
+test "empty grids and invalid endpoints do not visit any cells" {
+    let g = Grid2D.new(0, 0)
+    let r = g.spread(0, FOUR, 2, { _ => .Some(1) })
+    assert r.order.len() == 0 && !r.contains(0) && r.path(0).len() == 0
+    assert !g.walk_line(0, 0, { _ => true })
+    let row = Grid2D.new(2, 1)
+    let invalid = row.spread(2, FOUR, 2, { _ => .Some(1) })
+    assert invalid.order.len() == 0 && !invalid.contains(0)
+    let blocked = row.spread(0, FOUR, 2, { _ => .Some(0) })
+    assert blocked.order == [0] && !blocked.contains(1)
+}

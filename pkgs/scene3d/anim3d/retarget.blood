@@ -1,0 +1,166 @@
+/// 人型の骨組みの動きを、別の人型へ移す（`core/anim3d/retarget3d`）。
+///
+/// 骨は名前で対応させる。立ち姿（腕を開くか下ろすか）、骨の軸の向き、体の比率は違ってよい。
+namespace scene3d.anim3d
+
+pub struct Retarget {
+    /// 移す先の骨ごとの、元の骨の番号。対応がなければ `ROOT`。
+    matches: Vec<u32>
+    /// 元の骨の向きから、移す先の骨の向きへの回転。
+    turns: Vec<geom3d.Quat>
+    /// 移す先の腰。元にもあるときだけ。
+    hips: Option<u32>
+    /// 脚の長さの比。腰の動く幅に掛ける。
+    scale: f64
+}
+
+pub fn Retarget.new(source: Rig, target: Rig) -> Retarget {
+    let matches: Vec<u32> = []
+    for name in target.names { matches.push(source.find(name) ?? ROOT) }
+    let source_rest = world_turns(source, source.pose())
+    let target_rest = world_turns(target, target.pose())
+    let source_places = rest_places(source)
+    let target_places = rest_places(target)
+    let turns: Vec<geom3d.Quat> = Vec.filled(target.bone_count(), geom3d.Quat.identity())
+    let aligned = turns.clone()
+    for bone in target.order {
+        let i = bone.to_u64()
+        if matches[i] == ROOT || !is_limb(target.names[i]) { continue }
+        // 手足を、元の立ち姿と同じ方へ向ける。先の関節がなければ、手前の骨にならう。
+        if next_joint(target, matches, i) is .Some(next) {
+            aligned[i] = arc(
+                target_places[next].sub(target_places[i]),
+                source_places[matches[next].to_u64()].sub(source_places[matches[i].to_u64()]),
+            )
+        } else if target.parents[i] != ROOT {
+            aligned[i] = aligned[target.parents[i].to_u64()]
+        }
+    }
+    for i in 0..matches.len() {
+        if matches[i] != ROOT { turns[i] = source_rest[matches[i].to_u64()].inverse().multiply(aligned[i].multiply(target_rest[i])) }
+    }
+    let hips = target.find("Hips")
+    if hips is .Some(i) { if matches[i.to_u64()] == ROOT { hips = .None } }
+    let from = leg_length(source, source_places)
+    let to = leg_length(target, target_places)
+    Retarget { matches: move matches, turns: move turns, hips: hips, scale: if from > 0.0 && to > 0.0 { to / from } else { 1.0 } }
+}
+
+/// `clip` を移す先の動きに直す。1秒に `fps` 回の姿勢を取る。元にない骨は立ち姿のまま。
+/// `source` と `target` は `new` に渡したもの。
+pub fn Retarget.clip(r: Retarget, source: Rig, target: Rig, clip: Clip, fps: f64) -> Clip {
+    let frames = (clip.duration * fps).ceil().max(1.0).to_u64()
+    let times: Vec<f64> = []
+    for i in 0..frames + 1 { times.push(clip.duration * i.to_f64() / frames.to_f64()) }
+    let count = target.bone_count()
+    let rotations: Vec<Vec<f64>> = []
+    for _ in 0..count { rotations.push([]) }
+    let places: Vec<f64> = []
+    let turned: Vec<geom3d.Quat> = Vec.filled(count, geom3d.Quat.identity())
+    let pose = source.pose()
+    let world: Vec<geom3d.Mat4> = []
+
+    // 腰の元の高さと、腰の親から見た座標に直す行列。
+    let start = geom3d.Vec3.zero()
+    let goal = geom3d.Vec3.zero()
+    let to_local = geom3d.Mat4.identity()
+    if r.hips is .Some(i) {
+        start = rest_places(source)[r.matches[i.to_u64()].to_u64()]
+        goal = rest_places(target)[i.to_u64()]
+        let parent = target.parents[i.to_u64()]
+        if parent != ROOT {
+            target.world(target.pose(), mut world)
+            to_local = world[parent.to_u64()].inverse()
+        }
+    }
+
+    for time in times {
+        pose.reset(source)
+        clip.sample(time, mut pose)
+        let moved = world_turns(source, pose)
+        for bone in target.order {
+            let i = bone.to_u64()
+            let above = if target.parents[i] == ROOT { geom3d.Quat.identity() } else { turned[target.parents[i].to_u64()] }
+            if r.matches[i] == ROOT {
+                turned[i] = above.multiply(target.rest[i].turn)
+                continue
+            }
+            turned[i] = moved[r.matches[i].to_u64()].multiply(r.turns[i])
+            push_near(mut rotations[i], above.inverse().multiply(turned[i]).normalize())
+        }
+        if r.hips is .Some(i) {
+            source.world(pose, mut world)
+            let at = geom3d.narrow(world[r.matches[i.to_u64()].to_u64()].c3)
+            let local = geom3d.narrow(to_local.point(goal.add(at.sub(start).scale(r.scale))))
+            for x in [local.x, local.y, local.z] { places.push(x) }
+        }
+    }
+
+    let tracks: Vec<Track> = []
+    for i in 0..count {
+        if rotations[i].is_empty() { continue }
+        tracks.push(Track { bone: i.to_u32(), part: .Rotation, step: false, times: times.clone(), values: rotations[i].clone() })
+    }
+    if r.hips is .Some(i) { tracks.push(Track { bone: i, part: .Position, step: false, times: times.clone(), values: move places }) }
+    Clip { name: clip.name.clone(), tracks: move tracks, duration: clip.duration }
+}
+
+/// 前のキーに近い方の符号で足す。q と -q は同じ向きだが、間を混ぜると遠回りになる。
+fn push_near(mut to: Vec<f64>, q: geom3d.Quat) {
+    let n = to.len()
+    let far = n >= 4 && to[n - 4] * q.x + to[n - 3] * q.y + to[n - 2] * q.z + to[n - 1] * q.w < 0.0
+    let sign = if far { -1.0 } else { 1.0 }
+    for x in [q.x, q.y, q.z, q.w] { to.push(x * sign) }
+}
+
+/// 腕、脚、指。立ち姿での向きが骨組みごとに違う。背骨、肩、足先は、その人型の姿勢を保つ。
+fn is_limb(name: str) -> bool {
+    name.contains("Hand") || name.ends_with("Arm") || name.ends_with("UpLeg") || name.ends_with("Leg")
+}
+
+/// 手足の骨が指す先の関節。両方の骨組みにあるものだけ。
+fn next_joint(rig: Rig, matches: [u32], i: u64) -> Option<u64> {
+    let hand = rig.names[i].ends_with("Hand")
+    for k in 0..rig.names.len() {
+        // 手には指が5本ある。どこを向いているかは中指で決める。
+        if rig.parents[k] == i.to_u32() && matches[k] != ROOT && (!hand || rig.names[k].ends_with("Middle1")) { return .Some(k) }
+    }
+    .None
+}
+
+fn rest_places(rig: Rig) -> Vec<geom3d.Vec3> {
+    let world: Vec<geom3d.Mat4> = []
+    rig.world(rig.pose(), mut world)
+    let out: Vec<geom3d.Vec3> = []
+    for m in world { out.push(geom3d.narrow(m.c3)) }
+    out
+}
+
+/// 骨ごとの、世界から見た向き。
+fn world_turns(rig: Rig, p: Pose) -> Vec<geom3d.Quat> {
+    let out: Vec<geom3d.Quat> = []
+    for b in p.bones { out.push(b.turn) }
+    for i in rig.order {
+        let parent = rig.parents[i.to_u64()]
+        if parent != ROOT { out[i.to_u64()] = out[parent.to_u64()].multiply(out[i.to_u64()]) }
+    }
+    out
+}
+
+/// 左脚の付け根から足首まで。骨が足りなければ 0。
+fn leg_length(rig: Rig, places: [geom3d.Vec3]) -> f64 {
+    let .Some(hip) = rig.find("LeftUpLeg") else { return 0.0 }
+    let .Some(knee) = rig.find("LeftLeg") else { return 0.0 }
+    let .Some(ankle) = rig.find("LeftFoot") else { return 0.0 }
+    places[knee.to_u64()].sub(places[hip.to_u64()]).length() + places[ankle.to_u64()].sub(places[knee.to_u64()]).length()
+}
+
+/// `from` の向きを `to` の向きへ、最短で回す。
+fn arc(from: geom3d.Vec3, to: geom3d.Vec3) -> geom3d.Quat {
+    let a = from.normalize()
+    let b = to.normalize()
+    let axis = a.cross(b)
+    let w = 1.0 + a.dot(b)
+    // 真逆の向きには最短の回し方がない。立ち姿がそこまで違うことはない。
+    if w < 1.0e-6 { geom3d.Quat.identity() } else { geom3d.Quat { x: axis.x, y: axis.y, z: axis.z, w: w }.normalize() }
+}

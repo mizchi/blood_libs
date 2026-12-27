@@ -22,7 +22,7 @@ priv fn listed(xs: [u64]) -> u64 fails { linked_list.Gone } {
 
 fn structures(op: str, i: [Input], mut c: Clock, mut o: Out) -> bool {
     match op {
-        "linked_list.move" => o.num(time(mut c, i) { i => listed(i.xs.view_of())? } catch { _ => return false })
+        "linked_list.move" => o.num(time(mut c, i) { i => listed(i.xs.view_of())? } catch { linked_list.Gone { .. } => return false })
         "segment_tree.lazy" => o.num(time(mut c, i) { i =>
             let start = [segment_tree.Stats.of(x.to_i64()) for x in i.xs[..4096]]
             let tree: segment_tree.LazySegmentTree<segment_tree.Stats, segment_tree.Assign> = segment_tree.LazySegmentTree.from_vec(move start)
@@ -70,7 +70,7 @@ fn structures(op: str, i: [Input], mut c: Clock, mut o: Out) -> bool {
                 s
             })
         }
-        "succinct.elias_fano" => o.num(time(mut c, i) { i => packed(i.xs.view_of())? } catch { _ => return false })
+        "succinct.elias_fano" => o.num(time(mut c, i) { i => packed(i.xs.view_of())? } catch { succinct.NotSorted { .. } => return false })
         "succinct.wavelet" => {
             let w = succinct.WaveletMatrix.new(i[0].xs.view_of())
             o.num(time(mut c, i) { i =>

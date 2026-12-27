@@ -49,7 +49,7 @@ with concurrent.futures.ThreadPoolExecutor(4) as pool:
 made = [d for d in done if not d[3]]
 refused = [d for d in done if d[3]]
 members = [f'"{name}_{kind}"' for name, *_ in made for kind in ('wit', 'user', 'glue')]
-open(f'{work}/workspace.blood', 'w').write(f'Workspace {{ members: [{", ".join(members)}], toolchain: "0.0.23" }}\n')
+open(f'{work}/workspace.blood', 'w').write(f'Workspace {{ members: [{", ".join(members)}], toolchain: "0.0.25" }}\n')
 open(f'{work}/index.txt', 'w').write(''.join(f'{d[0]} {d[1]} {d[2]}\n' for d in done))
 for name, path, world, why in refused:
     print(f'refused: {os.path.basename(path)} {world}: {why[:300]}')

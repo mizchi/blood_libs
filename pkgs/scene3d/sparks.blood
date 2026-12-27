@@ -1,0 +1,185 @@
+/// 3Dの粒子（`core/particle3d`、`engine/particle3d`）。
+///
+/// kagura は粒子1つを1つのオブジェクトにしている。ここでは成分ごとの列に分け、年を取らせる・
+/// 動かす・GPU に送る形へ直す、をそれぞれ続けて処理する。乱数と、消えた粒子の場所に最後の粒子を
+/// 入れる順番は kagura と同じなので、結果はビット単位で一致する。
+namespace scene3d;
+
+/// 色は RGBA の順で、1 が最大。
+pub struct Emitter {
+    at: geom3d.Vec3 = geom3d.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// 1秒に出す数。
+    rate: f64 = 50.0
+    velocity_min: geom3d.Vec3 = geom3d.Vec3 { x: -0.5, y: 1.0, z: -0.5 }
+    velocity_max: geom3d.Vec3 = geom3d.Vec3 { x: 0.5, y: 3.0, z: 0.5 }
+    life_min: f64 = 0.5
+    life_max: f64 = 2.0
+    size_min: f64 = 0.05
+    size_max: f64 = 0.15
+    color_start: [f64; 4] = [1.0, 0.8, 0.2, 1.0]
+    color_end: [f64; 4] = [1.0, 0.2, 0.0, 0.0]
+    gravity: geom3d.Vec3 = geom3d.Vec3 { x: 0.0, y: -9.8, z: 0.0 }
+    most: u64 = 256
+}
+
+pub struct Sparks {
+    from: Emitter
+    count: u64
+    x: Vec<f64>
+    y: Vec<f64>
+    z: Vec<f64>
+    vx: Vec<f64>
+    vy: Vec<f64>
+    vz: Vec<f64>
+    age: Vec<f64>
+    life: Vec<f64>
+    size: Vec<f64>
+    /// 出しそびれた端数。
+    owed: f64
+    frame: u32
+}
+
+pub fn Sparks.new(move from: Emitter) -> Sparks {
+    let n = from.most
+    Sparks {
+        from: move from, count: 0, owed: 0.0, frame: 0
+        x: Vec.filled(n, 0.0), y: Vec.filled(n, 0.0), z: Vec.filled(n, 0.0)
+        vx: Vec.filled(n, 0.0), vy: Vec.filled(n, 0.0), vz: Vec.filled(n, 0.0)
+        age: Vec.filled(n, 0.0), life: Vec.filled(n, 0.0), size: Vec.filled(n, 0.0)
+    }
+}
+
+/// 番号から決まる 0 から 1 の値。
+@overflow(wrap)
+fn scatter(seed: u32) -> f64 {
+    let h = (seed ^ seed >> 16) * 0x45d9f3b
+    h = (h ^ h >> 16) * 0x45d9f3b
+    h = h ^ h >> 16
+    (h & 0x7FFF_FFFF).to_f64() / 2147483647.0
+}
+
+@inline(always)
+fn between(seed: u32, low: f64, high: f64) -> f64 { low + scatter(seed) * (high - low) }
+
+/// 全部に `dt` を足し、寿命が来た数を返す。
+fn grow_old(mut age: [f64], life: [f64], dt: f64) -> u64 {
+    let dead: u64 = 0
+    for i in 0..age.len() {
+        let a = age[i] + dt
+        age[i] = a
+        dead += if a >= life[i] { 1 } else { 0 }
+    }
+    dead
+}
+
+fn drift(mut at: [f64], mut velocity: [f64], pull: f64, dt: f64) {
+    for i in 0..at.len() {
+        let v = velocity[i] + pull
+        velocity[i] = v
+        at[i] = at[i] + v * dt
+    }
+}
+
+/// 新しく出さずに進める。
+pub fn Sparks.fade(mut s: Sparks, dt: f64) {
+    let dead = grow_old(mut s.age.slice_mut(0, s.count), s.life[0..s.count], dt)
+    if dead > 0 { s.bury() }
+    let n = s.count
+    let g = s.from.gravity.scale(dt)
+    drift(mut s.x.slice_mut(0, n), mut s.vx.slice_mut(0, n), g.x, dt)
+    drift(mut s.y.slice_mut(0, n), mut s.vy.slice_mut(0, n), g.y, dt)
+    drift(mut s.z.slice_mut(0, n), mut s.vz.slice_mut(0, n), g.z, dt)
+}
+
+/// 寿命が来た粒子の場所に、最後の粒子を移す。
+fn Sparks.bury(mut s: Sparks) {
+    let i: u64 = 0
+    while i < s.count {
+        if s.age[i] < s.life[i] {
+            i += 1
+            continue
+        }
+        s.count -= 1
+        let last = s.count
+        s.x[i] = s.x[last]
+        s.y[i] = s.y[last]
+        s.z[i] = s.z[last]
+        s.vx[i] = s.vx[last]
+        s.vy[i] = s.vy[last]
+        s.vz[i] = s.vz[last]
+        s.age[i] = s.age[last]
+        s.life[i] = s.life[last]
+        s.size[i] = s.size[last]
+    }
+}
+
+/// 進めてから、溜まった分だけ新しく出す。
+@overflow(wrap)
+pub fn Sparks.update(mut s: Sparks, dt: f64) {
+    s.frame += 1
+    s.fade(dt)
+    s.owed += s.from.rate * dt
+    let wanted = s.owed.to_u64()
+    s.owed -= wanted.to_f64()
+    let room = s.from.most - s.count
+    let first = s.frame * 1000
+    for j in 0..(if wanted < room { wanted } else { room }).to_u32() {
+        let i = s.count
+        let seed = first + j
+        s.x[i] = s.from.at.x
+        s.y[i] = s.from.at.y
+        s.z[i] = s.from.at.z
+        s.vx[i] = between(seed, s.from.velocity_min.x, s.from.velocity_max.x)
+        s.vy[i] = between(seed + 1, s.from.velocity_min.y, s.from.velocity_max.y)
+        s.vz[i] = between(seed + 2, s.from.velocity_min.z, s.from.velocity_max.z)
+        s.age[i] = 0.0
+        s.life[i] = between(seed + 3, s.from.life_min, s.from.life_max)
+        s.size[i] = between(seed + 4, s.from.size_min, s.from.size_max)
+        s.count += 1
+    }
+}
+
+/// 一度に出し切って、あとは消えていくだけの粒子（`BurstEmitter`）。
+pub fn Sparks.burst(move from: Emitter) -> Sparks {
+    let s = Sparks.new(move from)
+    s.update(1.0)
+    s
+}
+
+
+@inline(always)
+fn byte(x: f64) -> u32 { (x.max(0.0).min(1.0) * 255.0 + 0.5).to_u32() }
+
+/// 0 から 255 の値を、小数部16ビットの整数で。四捨五入のための 0.5 を足しておく。
+fn fixed(x: f64) -> i64 { (x.max(0.0).min(1.0) * 255.0 * 65536.0).to_i64() + 32768 }
+
+/// 全部の粒子を `to` の後ろに足す。色は寿命に沿って混ぜる。
+@overflow(wrap)
+fn Sparks.write(s: Sparks, mut to: Vec<[u32; 5]>) {
+    let n = s.count
+    let x = s.x[0..n]
+    let y = s.y[0..n]
+    let z = s.z[0..n]
+    let size = s.size[0..n]
+    let age = s.age[0..n]
+    let life = s.life[0..n]
+    let from: [i64; 4] = [0; 4]
+    let step: [i64; 4] = [0; 4]
+    for k in 0..4u64 {
+        from[k] = fixed(s.from.color_start[k])
+        step[k] = fixed(s.from.color_end[k]) - from[k]
+    }
+    to.reserve(n)
+    for i in 0..n {
+        // 寿命の割合。`life` は 0 にもなる。
+        let t = (if life[i] > 0.0 { age[i] / life[i] } else { 1.0 } * 65536.0).to_i64()
+        let r = (from[0] + (step[0] * t >> 16)) >> 16
+        let g = (from[1] + (step[1] * t >> 16)) >> 16
+        let b = (from[2] + (step[2] * t >> 16)) >> 16
+        let a = (from[3] + (step[3] * t >> 16)) >> 16
+        to.push([
+            x[i].to_f32().to_bits(), y[i].to_f32().to_bits(), z[i].to_f32().to_bits(), (size[i] * 0.5).to_f32().to_bits()
+            (r | g << 8 | b << 16 | a << 24).to_u32()
+        ])
+    }
+}

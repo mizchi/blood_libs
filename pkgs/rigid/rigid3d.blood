@@ -352,8 +352,8 @@ priv fn joined3(w: World3, a: u32, b: u32) -> bool {
 }
 
 // 新しい組は待ち行列に入れる。
-priv fn World3.link(mut w: World3, ia: u32, ib: u32) {
-    let _ = open_lane(mut w.colors[kind_of3(w, ia.to_u64(), ib.to_u64()) * LISTS + WAITING], ia, ib)
+fn World3.link(mut w: World3, ia: u32, ib: u32) {
+    queue_pair(mut w.colors[kind_of3(w, ia.to_u64(), ib.to_u64()) * LISTS + WAITING], ia, ib, w.awake)
 }
 
 // 近づいた組に色を割り当て、解く対象にする。

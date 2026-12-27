@@ -2,10 +2,10 @@
 
 Finds which of many intervals overlap a point or a range. It is built once and then only read.
 
-A port of the Rust crate [`sif-itree`](https://crates.io/crates/sif-itree) 0.4.1. Written for [Blood](https://blood-lang.org/) 0.0.23.
+A port of the Rust crate [`sif-itree`](https://crates.io/crates/sif-itree) 0.4.1. Written for [Blood](https://blood-lang.org/) 0.0.25.
 
 ```sh
-blood pkg add github:mizchi/blood_libs@interval_tree-v0.1.0 --path pkgs/interval_tree
+blood pkg add github:mizchi/blood_libs@interval_tree-v0.1.1 --path pkgs/interval_tree
 ```
 
 ```blood

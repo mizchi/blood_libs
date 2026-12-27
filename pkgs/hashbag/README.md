@@ -2,10 +2,10 @@
 
 A set that counts how often each element is in it.
 
-A port of the Rust crate [`hashbag`](https://crates.io/crates/hashbag) 0.1.13. Written for [Blood](https://blood-lang.org/) 0.0.23.
+A port of the Rust crate [`hashbag`](https://crates.io/crates/hashbag) 0.1.13. Written for [Blood](https://blood-lang.org/) 0.0.25.
 
 ```sh
-blood pkg add github:mizchi/blood_libs@hashbag-v0.1.0 --path pkgs/hashbag
+blood pkg add github:mizchi/blood_libs@hashbag-v0.1.1 --path pkgs/hashbag
 ```
 
 ```blood

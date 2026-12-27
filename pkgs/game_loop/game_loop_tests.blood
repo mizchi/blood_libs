@@ -1,0 +1,70 @@
+/// MoonBit 版 kagura と同じ入力で照合する。
+namespace game_loop
+
+@overflow(wrap)
+fn mix(h: u64, x: u32) -> u64 { (h ^ x.to_u64()) * 0x100000001b3 }
+
+const SEED: u64 = 0xcbf29ce484222325
+
+test "a seed always gives the same numbers" {
+    let r = Rng.new(1)
+    let got: Vec<u32> = []
+    for _ in 0..8u32 { got.push(r.below(1000)) }
+    assert got == [488, 961, 707, 671, 182, 327, 510, 239]
+}
+
+test "every way of choosing matches kagura" {
+    let r = Rng.new(42)
+    let cards: Vec<u32> = []
+    for i in 0..20u32 { cards.push(i) }
+    r.shuffle(mut cards)
+    assert r.unit() == 0.09150111675262451
+    assert r.between(-2.0, 3.0) == -1.6732068061828613
+    assert cards == [10, 16, 4, 19, 1, 8, 11, 13, 3, 5, 18, 0, 12, 15, 7, 17, 9, 2, 14, 6]
+}
+
+test "choosing from nothing uses up no number" {
+    let a = Rng.new(5)
+    let b = Rng.new(5)
+    assert a.below(0) == 0
+    assert a.range(4, 3) == 4
+    assert a.below(100) == b.below(100)
+}
+
+test "the clock ticks as kagura does" {
+    let clock = Clock {}
+    let rng = Rng.new(3)
+    let h = SEED
+    let alpha = 0.0
+    for _ in 0..500u32 {
+        let elapsed = rng.between(-1.0, 40.0)
+        let step = clock.advance(elapsed * if rng.percent(5) { 10.0 } else { 1.0 })
+        alpha = step.alpha
+        h = mix(h, step.updates)
+    }
+    assert clock.tick == 642
+    assert alpha == 0.2543821954727102
+    assert h == 0x47a4f3b01d3bc621
+}
+
+test "buttons report press, hold and release" {
+    let b = Buttons.new()
+    b.update([32, 32, 340])
+    assert b.is_pressed(32) && b.just_pressed(32) && b.duration(32) == 1
+    b.update([32, 9999])
+    assert b.is_pressed(32) && !b.just_pressed(32) && b.duration(32) == 2
+    assert b.just_released(340) && b.duration(340) == 0
+    b.update([])
+    assert b.just_released(32) && !b.just_released(340)
+    b.update([32])
+    assert b.just_pressed(32) && b.duration(32) == 1
+}
+
+test "a timeline wraps backwards and stops at a non-looping end" {
+    let t = Timeline { speed: -1.0 }
+    t.advance(0.25, 1.0, true)
+    assert t.time == 0.75 && t.playing
+    t.looping = false
+    t.advance(1.0, 1.0, true)
+    assert t.time == 0.0 && !t.playing
+}

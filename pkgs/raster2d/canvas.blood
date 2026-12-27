@@ -1,0 +1,248 @@
+/// 1フレーム分の描画命令。
+///
+/// kagura はスプライト1枚ごとに命令のオブジェクトを作り、あとで同じ状態の命令をつなぎ直して
+/// から GPU 用の並びに変換する。ここでは最初から GPU に送る並び（頂点20バイト）で書き込み、
+/// 状態が変わったところでだけ区切る。CPU のラスタライザ（`raster.blood`）も同じ列を読む。
+///
+/// 座標は描画先の左上を原点とする画素。頂点には kagura と同じ正規化座標（-1 から 1）を入れる。
+namespace raster2d
+
+/// x、y、u、v（f32 のビット列）と RGBA8。
+pub const VERTEX_WORDS: u64 = 5
+const QUAD_WORDS: u64 = 20
+
+/// 画面そのもの。
+pub const SCREEN: u32 = 0
+/// 白一色の画像。図形はこれを貼る。
+pub const NO_IMAGE: u32 = 0
+
+@derive(Copy, Eq)
+pub struct Clip { x: u32, y: u32, width: u32, height: u32 }
+
+/// 同じ状態で描ける、ひと続きの三角形。
+@derive(Copy, Eq)
+pub struct Batch {
+    target: u32
+    image: u32
+    blend: Blend
+    clip: Clip
+    /// 四角形だけのまとまり。索引は決まった形なので持たない。
+    quads: bool
+    /// 四角形なら最初の頂点、そうでなければ最初の索引。
+    first: u32
+    /// 描く索引の数。
+    count: u32
+}
+
+/// 画像の中の描く範囲。
+@derive(Copy)
+pub struct Source { image: u32, u0: f32, v0: f32, u1: f32, v1: f32 }
+
+pub fn Source.whole(image: u32) -> Source { Source { image: image, u0: 0.0, v0: 0.0, u1: 1.0, v1: 1.0 } }
+
+/// 2x3 の変換。(x, y) を (a*x + c*y + tx, b*x + d*y + ty) に移す。
+@derive(Copy)
+pub struct Affine { a: f32 = 1.0, b: f32 = 0.0, c: f32 = 0.0, d: f32 = 1.0, tx: f32 = 0.0, ty: f32 = 0.0 }
+
+/// 中心を (x, y) に置き、`angle` だけ回す。
+pub fn Affine.placed(x: f32, y: f32, angle: f32) -> Affine {
+    let (sin, cos) = angle.sin_cos()
+    Affine { a: cos, b: sin, c: -sin, d: cos, tx: x, ty: y }
+}
+
+pub struct Canvas {
+    /// 頂点。長さは余分に取ってあり、`used` 語だけが有効。
+    words: Vec<u32>
+    used: u64
+    indices: Vec<u32>
+    batches: Vec<Batch>
+    clear: Color
+    width: u32
+    height: u32
+    /// いまの状態。
+    target: u32
+    blend: Blend
+    clip: Clip
+    /// 画素から正規化座標への倍率。
+    sx: f32
+    sy: f32
+}
+
+pub fn Canvas.new() -> Canvas {
+    Canvas {
+        words: Vec.filled(4096, 0u32), used: 0, indices: [], batches: [], clear: BLACK, width: 1, height: 1
+        target: SCREEN, blend: ALPHA, clip: Clip { x: 0, y: 0, width: 1, height: 1 }, sx: 2.0, sy: 2.0
+    }
+}
+
+/// 新しいフレームを始める。確保した領域は使い回す。
+pub fn Canvas.begin(mut c: Canvas, width: u32, height: u32, clear: Color) {
+    c.used = 0
+    c.indices.clear()
+    c.batches.clear()
+    c.clear = clear
+    c.width = width
+    c.height = height
+    c.blend = ALPHA
+    c.draw_to(SCREEN, width, height)
+}
+
+/// 描画先を替える。`SCREEN` に戻すときは画面の大きさを渡す。切り抜きは描画先全体に戻る。
+pub fn Canvas.draw_to(mut c: Canvas, target: u32, width: u32, height: u32) {
+    c.target = target
+    c.sx = 2.0 / width.to_f32()
+    c.sy = 2.0 / height.to_f32()
+    c.clip = Clip { x: 0, y: 0, width: width, height: height }
+}
+
+pub fn Canvas.set_blend(mut c: Canvas, blend: Blend) { c.blend = blend }
+pub fn Canvas.set_clip(mut c: Canvas, clip: Clip) { c.clip = clip }
+pub fn Canvas.vertex_count(c: Canvas) -> u64 { c.used / VERTEX_WORDS }
+
+/// `words` 語ぶんの場所を空ける。
+@inline(always)
+fn Canvas.make_room(mut c: Canvas, words: u64) { if c.used + words > c.words.len() { c.grow(words) } }
+
+@cold
+fn Canvas.grow(mut c: Canvas, words: u64) {
+    let next: Vec<u32> = Vec.filled((c.used + words) * 2, 0u32)
+    let head: [u32] = next.slice_mut(0, c.used)
+    head.copy_from(c.words[0..c.used])
+    c.words = next
+}
+
+/// 直前のまとまりに足せれば足し、だめなら新しく始める。
+@inline(always)
+fn Canvas.extend(mut c: Canvas, image: u32, quads: bool, count: u32) {
+    let n = c.batches.len()
+    if n > 0 {
+        let b = c.batches[n - 1]
+        if b.image == image && b.quads == quads && b.target == c.target && b.blend == c.blend && b.clip == c.clip {
+            c.batches[n - 1].count = b.count + count
+            return
+        }
+    }
+    c.batches.push(Batch {
+        target: c.target, image: image, blend: c.blend, clip: c.clip, quads: quads
+        first: if quads { (c.used / VERTEX_WORDS).to_u32() } else { c.indices.len().to_u32() }, count: count
+    })
+}
+
+@inline(always)
+fn put_vertex(mut q: [u32], at: u64, x: f32, y: f32, u: f32, v: f32, color: Color) {
+    q[at] = x.to_bits()
+    q[at + 1] = y.to_bits()
+    q[at + 2] = u.to_bits()
+    q[at + 3] = v.to_bits()
+    q[at + 4] = color.bits
+}
+
+/// 回転しない画像。左上が (x, y)。
+@inline
+pub fn Canvas.sprite(mut c: Canvas, s: Source, x: f32, y: f32, width: f32, height: f32, color: Color) {
+    let left = x * c.sx - 1.0
+    let right = (x + width) * c.sx - 1.0
+    let top = 1.0 - y * c.sy
+    let bottom = 1.0 - (y + height) * c.sy
+    c.make_room(QUAD_WORDS)
+    c.extend(s.image, true, 6)
+    let q: [u32] = c.words.slice_mut(c.used, c.used + QUAD_WORDS)
+    put_vertex(mut q, 0, left, top, s.u0, s.v0, color)
+    put_vertex(mut q, 5, right, top, s.u1, s.v0, color)
+    put_vertex(mut q, 10, right, bottom, s.u1, s.v1, color)
+    put_vertex(mut q, 15, left, bottom, s.u0, s.v1, color)
+    c.used += QUAD_WORDS
+}
+
+/// 変換つきの画像。(0, 0) を中心とする `width` x `height` の四角を `m` で移す。
+@inline
+pub fn Canvas.sprite_with(mut c: Canvas, s: Source, m: Affine, width: f32, height: f32, color: Color) {
+    let hx = width * 0.5
+    let hy = height * 0.5
+    let ax = m.a * hx
+    let ay = m.b * hx
+    let bx = m.c * hy
+    let by = m.d * hy
+    c.quad(s, [m.tx - ax - bx, m.ty - ay - by, m.tx + ax - bx, m.ty + ay - by, m.tx + ax + bx, m.ty + ay + by, m.tx - ax + bx, m.ty - ay + by], color)
+}
+
+/// 四隅を左上、右上、右下、左下の順に x、y で渡す。
+@inline
+pub fn Canvas.quad(mut c: Canvas, s: Source, p: [f32; 8], color: Color) {
+    c.make_room(QUAD_WORDS)
+    c.extend(s.image, true, 6)
+    let sx = c.sx
+    let sy = c.sy
+    let q: [u32] = c.words.slice_mut(c.used, c.used + QUAD_WORDS)
+    put_vertex(mut q, 0, p[0] * sx - 1.0, 1.0 - p[1] * sy, s.u0, s.v0, color)
+    put_vertex(mut q, 5, p[2] * sx - 1.0, 1.0 - p[3] * sy, s.u1, s.v0, color)
+    put_vertex(mut q, 10, p[4] * sx - 1.0, 1.0 - p[5] * sy, s.u1, s.v1, color)
+    put_vertex(mut q, 15, p[6] * sx - 1.0, 1.0 - p[7] * sy, s.u0, s.v1, color)
+    c.used += QUAD_WORDS
+}
+
+/// 頂点は x、y、u、v の繰り返し。`indices` はこの頂点の中での番号。
+pub fn Canvas.triangles(mut c: Canvas, image: u32, vertices: [f32], indices: [u32], color: Color) {
+    let count = vertices.len() / 4
+    let whole = indices.len() / 3 * 3
+    if whole == 0 { return }
+    c.make_room(count * VERTEX_WORDS)
+    c.extend(image, false, whole.to_u32())
+    let base = (c.used / VERTEX_WORDS).to_u32()
+    for i in indices[0..whole] {
+        assert i.to_u64() < count
+        c.indices.push(base + i)
+    }
+    let q: [u32] = c.words.slice_mut(c.used, c.used + count * VERTEX_WORDS)
+    for i in 0..count {
+        let p = vertices[i * 4..i * 4 + 4]
+        put_vertex(mut q, i * VERTEX_WORDS, p[0] * c.sx - 1.0, 1.0 - p[1] * c.sy, p[2], p[3], color)
+    }
+    c.used += count * VERTEX_WORDS
+}
+
+pub fn Canvas.rect(mut c: Canvas, x: f32, y: f32, width: f32, height: f32, color: Color) {
+    c.sprite(Source.whole(NO_IMAGE), x, y, width, height, color)
+}
+
+pub fn Canvas.line(mut c: Canvas, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, color: Color) {
+    let dx = x1 - x0
+    let dy = y1 - y0
+    let length = (dx * dx + dy * dy).sqrt()
+    if length < 1.0e-6 { return }
+    let px = -dy / length * width * 0.5
+    let py = dx / length * width * 0.5
+    c.quad(Source.whole(NO_IMAGE), [x0 + px, y0 + py, x1 + px, y1 + py, x1 - px, y1 - py, x0 - px, y0 - py], color)
+}
+
+/// 枠線。線の中心が四角の縁に乗る。
+pub fn Canvas.outline(mut c: Canvas, x: f32, y: f32, width: f32, height: f32, line: f32, color: Color) {
+    let half = line * 0.5
+    c.rect(x - half, y - half, width + line, line, color)
+    c.rect(x - half, y + height - half, width + line, line, color)
+    c.rect(x - half, y + half, line, height - line, color)
+    c.rect(x + width - half, y + half, line, height - line, color)
+}
+
+pub fn Canvas.circle(mut c: Canvas, x: f32, y: f32, radius: f32, color: Color) {
+    // 半径に応じて角の数を変え、縁のずれを4分の1画素以内にする。
+    let n = ((radius.sqrt() * 5.0).to_u32() + 8).to_u64()
+    c.make_room((n + 1) * VERTEX_WORDS)
+    c.extend(NO_IMAGE, false, (n * 3).to_u32())
+    let base = (c.used / VERTEX_WORDS).to_u32()
+    let q: [u32] = c.words.slice_mut(c.used, c.used + (n + 1) * VERTEX_WORDS)
+    put_vertex(mut q, 0, x * c.sx - 1.0, 1.0 - y * c.sy, 0.5, 0.5, color)
+    let (sin, cos) = (6.2831855 / n.to_f32()).sin_cos()
+    let px = radius
+    let py = 0.0f32
+    for i in 0..n {
+        put_vertex(mut q, (i + 1) * VERTEX_WORDS, (x + px) * c.sx - 1.0, 1.0 - (y + py) * c.sy, 0.5, 0.5, color)
+        let next = px * cos - py * sin
+        py = px * sin + py * cos
+        px = next
+        c.indices.push(base)
+        c.indices.push(base + 1 + i.to_u32())
+        c.indices.push(base + 1 + ((i + 1) % n).to_u32())
+    }
+    c.used += (n + 1) * VERTEX_WORDS
+}

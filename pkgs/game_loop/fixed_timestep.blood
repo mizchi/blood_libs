@@ -1,0 +1,31 @@
+/// 描画の間隔とは別に、一定の間隔でゲームを進める（`core/fixed_timestep.mbt`）。
+namespace game_loop
+
+@derive(Copy)
+pub struct Clock {
+    /// 1秒あたりの更新回数。
+    tps: u32 = 60
+    /// 1フレームで追いつこうとする更新の上限。超えた分の遅れは捨てる。
+    max_updates: u32 = 5
+    accumulator_ms: f64 = 0.0
+    tick: u64 = 0
+}
+
+/// 1フレームで行う更新の回数と、次の更新までの進み具合（0以上1未満、補間に使う）。
+@derive(Copy)
+pub struct Step { updates: u32, alpha: f64 }
+
+pub fn Clock.advance(mut c: Clock, elapsed_ms: f64) -> Step {
+    let tick_ms = 1000.0 / (if c.tps == 0 { 60 } else { c.tps }).to_f64()
+    let max_updates = if c.max_updates == 0 { 1 } else { c.max_updates }
+    let left = c.accumulator_ms + if elapsed_ms < 0.0 { 0.0 } else { elapsed_ms }
+    let updates: u32 = 0
+    while left >= tick_ms && updates < max_updates {
+        left -= tick_ms
+        updates += 1
+    }
+    if updates == max_updates && left >= tick_ms { left = 0.0 }
+    c.accumulator_ms = left
+    c.tick += updates.to_u64()
+    Step { updates: updates, alpha: left / tick_ms }
+}

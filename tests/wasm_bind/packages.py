@@ -53,7 +53,7 @@ used = re.findall(r"from '\./glue/(\w+)/", (HERE / 'packages.test.mjs').read_tex
 shutil.rmtree(WORK / 'glue', ignore_errors=True)
 shutil.copytree(ROOT / 'pkgs', WORK / 'pkgs', dirs_exist_ok=True)
 shutil.copy(ROOT / 'package.lock', WORK)
-(WORK / 'workspace.blood').write_text('Workspace { members: ["pkgs/*", "glue/*"], toolchain: "0.0.23" }\n')
+(WORK / 'workspace.blood').write_text('Workspace { members: ["pkgs/*", "glue/*"], toolchain: "0.0.25" }\n')
 (WORK / 'package.json').write_text('{ "type": "module" }\n')
 packages = [p for p in sorted((ROOT / 'pkgs').iterdir()) if p.is_dir() and ('--used' not in sys.argv or p.name in used)]
 with concurrent.futures.ThreadPoolExecutor() as pool:

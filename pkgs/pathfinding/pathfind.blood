@@ -1,0 +1,94 @@
+/// A* による最短の道（`core/pathfind`）。縦横の4方向に動く。
+namespace pathfinding
+
+/// 作業用の配列を使い回すための置き場。盤の大きさが変わってもよい。
+pub struct Pathfinder {
+    /// 始点からの歩数。`NOWHERE` は未到達。
+    priv steps: Vec<u32>
+    priv from: Vec<u32>
+    /// 上位32ビットが見込みの歩数、下位32ビットがマス。
+    priv open: Vec<u64>
+}
+
+pub fn Pathfinder.new() -> Pathfinder { Pathfinder { steps: [], from: [], open: [] } }
+
+/// 見込みが同じものの順番は並びの形で決まる。kagura と同じ道を選ぶよう、比べるのは見込みだけにする。
+@inline(always) fn estimate(e: u64) -> u64 { e >> 32 }
+
+fn push_open(mut open: Vec<u64>, e: u64) {
+    open.push(e)
+    let i = open.len() - 1
+    while i > 0 {
+        let parent = (i - 1) / 2
+        if estimate(e) >= estimate(open[parent]) { break }
+        open[i] = open[parent]
+        i = parent
+    }
+    open[i] = e
+}
+
+fn pop_open(mut open: Vec<u64>) -> Option<u32> {
+    if open.len() == 0 { return .None }
+    let last = open.pop() ?? 0
+    if open.len() == 0 { return .Some((last & 0xffff_ffff).to_u32()) }
+    let top = open[0]
+    let n = open.len()
+    let i: u64 = 0
+    while true {
+        let left = 2 * i + 1
+        if left >= n { break }
+        // 左と比べ、右はその小さい方よりさらに小さいときだけ選ぶ。
+        let best = i
+        let least = estimate(last)
+        if estimate(open[left]) < least { best = left; least = estimate(open[left]) }
+        if left + 1 < n && estimate(open[left + 1]) < least { best = left + 1 }
+        if best == i { break }
+        open[i] = open[best]
+        i = best
+    }
+    open[i] = last;
+    .Some((top & 0xffff_ffff).to_u32())
+}
+
+/// 両端を含む道。行けなければ `None`。
+pub fn Pathfinder.find(mut p: Pathfinder, g: Grid2D, start: u32, goal: u32, walkable: u32 -> bool) -> Option<Vec<u32>> {
+    if start >= g.size() || goal >= g.size() || !walkable(start) || !walkable(goal) { return .None }
+    let size = g.size().to_u64()
+    p.open.clear()
+    if p.steps.len() == size {
+        for x in mut p.steps { x = NOWHERE }
+        for x in mut p.from { x = NOWHERE }
+    } else {
+        p.steps = Vec.filled(size, NOWHERE)
+        p.from = Vec.filled(size, NOWHERE)
+    }
+    let (gx, gy) = g.place(goal)
+    p.steps[start.to_u64()] = 0
+    push_open(mut p.open, (g.manhattan(start, goal).to_u64() << 32) | start.to_u64())
+    while pop_open(mut p.open) is .Some(cell) {
+        if cell == goal {
+            let path: Vec<u32> = []
+            let at = goal
+            while at != NOWHERE {
+                path.push(at)
+                at = p.from[at.to_u64()]
+            }
+            path.reverse()
+            return .Some(path)
+        }
+        let steps = p.steps[cell.to_u64()] + 1
+        let (x, y) = g.place(cell)
+        for step in FOUR {
+            let nx = x + step.0
+            let ny = y + step.1
+            if !g.contains(nx, ny) { continue }
+            let next = g.cell(nx, ny)
+            if steps >= p.steps[next.to_u64()] || !walkable(next) { continue }
+            p.steps[next.to_u64()] = steps
+            p.from[next.to_u64()] = cell
+            let ahead = steps + ((nx - gx).abs() + (ny - gy).abs()).to_u32()
+            push_open(mut p.open, (ahead.to_u64() << 32) | next.to_u64())
+        }
+    }
+    .None
+}

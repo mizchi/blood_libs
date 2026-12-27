@@ -1,0 +1,69 @@
+/// 走査とシステム（`game/ecs/{query,systems}.mbt`）。
+namespace ecs
+
+/// 生きていて、`parts` をすべて持つ実体を番号順に見る。
+@inline
+pub fn World.each(w: World, parts: u32, f: u32 -> ()) {
+    let need = parts | ALIVE
+    for i in 0..w.has.len() { if w.has[i] & need == need { f(i.to_u32()) } }
+}
+
+@inline
+pub fn World.each_with_transform(w: World, f: (u32, Vec3) -> ()) {
+    let need = TRANSFORM | ALIVE
+    for i in 0..w.positions.len() { if w.has[i] & need == need { f(i.to_u32(), w.positions[i]) } }
+}
+
+@inline
+pub fn World.each_with_transform_velocity(w: World, f: (u32, Vec3, Vec3) -> ()) {
+    let need = TRANSFORM | VELOCITY | ALIVE
+    let n = if w.positions.len() < w.velocities.len() { w.positions.len() } else { w.velocities.len() }
+    for i in 0..n { if w.has[i] & need == need { f(i.to_u32(), w.positions[i], w.velocities[i]) } }
+}
+
+pub fn World.entities_with_tag(w: World, tag: Tag) -> Vec<u32> {
+    let need = TAGS | ALIVE
+    let out: Vec<u32> = []
+    for i in 0..w.tags.len() { if w.has[i] & need == need && w.tags[i] & tag.bit != 0 { out.push(i.to_u32()) } }
+    out
+}
+
+/// 速度の分だけ動かす。
+pub fn World.move_all(mut w: World, dt: f64) {
+    let need = TRANSFORM | VELOCITY | ALIVE
+    let n = if w.positions.len() < w.velocities.len() { w.positions.len() } else { w.velocities.len() }
+    let has: [u32] = w.has[0..n]
+    let velocities: [Vec3] = w.velocities[0..n]
+    let positions: [Vec3] = w.positions.slice_mut(0, n)
+    for i in 0..n {
+        if has[i] & need != need { continue }
+        let p = positions[i]
+        let v = velocities[i]
+        positions[i] = Vec3 { x: p.x + v.x * dt, y: p.y + v.y * dt, z: p.z + v.z * dt }
+    }
+}
+
+/// 体力の尽きた実体を死なせる。部品は `compact` まで残る。
+pub fn World.bury(mut w: World) {
+    let n = w.health.len()
+    let health: [Health] = w.health[0..n]
+    let has: [u32] = w.has.slice_mut(0, n)
+    for i in 0..n {
+        let x = has[i]
+        has[i] = if x & HEALTH != 0 && health[i].current <= 0 { x & ~ALIVE } else { x }
+    }
+}
+
+/// 2D物理の位置と角度を写す。
+pub fn World.sync_from_physics(mut w: World, lookup: i32 -> Option<(f64, f64, f64)>) {
+    let need = TRANSFORM | BODY | ALIVE
+    let n = if w.positions.len() < w.bodies.len() { w.positions.len() } else { w.bodies.len() }
+    for i in 0..n {
+        if w.has[i] & need != need { continue }
+        let .Some((x, y, angle)) = lookup(w.bodies[i]) else { continue }
+        w.positions[i].x = x
+        w.positions[i].y = y
+        let (sin, cos) = (angle * 0.5).sin_cos()
+        w.rotations[i] = Quat { x: 0.0, y: 0.0, z: sin, w: cos }
+    }
+}

@@ -1,0 +1,88 @@
+/// `game/ecs` の `world_wbtest.mbt`、`systems_wbtest.mbt` で決められている振る舞い。
+namespace ecs
+
+fn at(x: f64) -> Transform { Transform { position: Vec3 { x: x } } }
+
+test "ids go up and stay valid after compact" {
+    let w = World.new()
+    let a = w.spawn_at(at(1.0))
+    let b = w.spawn_at(at(2.0))
+    let c = w.spawn()
+    assert a == 0 && b == 1 && c == 2
+    w.destroy(a)
+    assert !w.is_alive(a) && w.is_alive(b) && w.entity_count() == 2
+    // 片付けるまでは、死んだ実体の部品も読める。
+    assert w.transform(a) is .Some(_)
+    w.compact()
+    assert w.transform(a) is .None
+    assert (w.transform(b) ?? at(0.0)).position.x == 2.0
+    assert w.spawn() == 3
+    assert !w.is_alive(99)
+    w.destroy(99)
+}
+
+test "parts are present only after they are set" {
+    let w = World.new()
+    let a = w.spawn()
+    let b = w.spawn()
+    w.set_health(b, Health { current: 3, max: 5 })
+    assert w.health(a) is .None
+    assert w.health(b) == .Some(Health { current: 3, max: 5 })
+    assert w.velocity(b) is .None && w.sprite(b) is .None && w.body(b) is .None && w.node(b) is .None
+    w.set_position(a, Vec3 { x: 9.0 })
+    assert w.transform(a) is .None
+}
+
+test "movement touches only the living that have both parts" {
+    let w = World.new()
+    let moving = w.spawn_at(at(1.0))
+    let still = w.spawn_at(at(5.0))
+    let dead = w.spawn_at(at(7.0))
+    w.set_velocity(moving, Vec3 { x: 10.0, y: -2.0 })
+    w.set_velocity(dead, Vec3 { x: 10.0 })
+    w.destroy(dead)
+    w.move_all(0.5)
+    assert w.positions[0] == Vec3 { x: 6.0, y: -1.0 }
+    assert w.positions[still.to_u64()].x == 5.0
+    assert w.positions[dead.to_u64()].x == 7.0
+}
+
+test "death takes those without health left, and nothing else" {
+    let w = World.new()
+    for i in 0..4i32 {
+        let id = w.spawn()
+        if i != 3 { w.set_health(id, Health { current: i - 1, max: 5 }) }
+    }
+    w.bury()
+    let alive: Vec<u32> = []
+    w.each(0, { id => alive.push(id) })
+    assert alive == [2, 3]
+}
+
+test "tags" {
+    let w = World.new()
+    let a = w.spawn()
+    let b = w.spawn()
+    let boss = w.tag("boss")
+    w.add_tag(b, ENEMY)
+    w.add_tag(b, boss)
+    assert w.tag("boss") == boss && w.tag("npc") != boss
+    assert w.has_tag(b, ENEMY) && w.has_tag(b, boss) && !w.has_tag(b, PLAYER) && !w.has_tag(a, ENEMY)
+    assert w.entities_with_tag(boss) == [b]
+    w.destroy(b)
+    assert w.entities_with_tag(boss).len() == 0
+    w.compact()
+    assert !w.has_tag(b, ENEMY)
+}
+
+test "body lookup preserves depth and skips missing bodies" {
+    let w = World.new()
+    let id = w.spawn_at(Transform { position: Vec3 { z: 4.0 } })
+    let other = w.spawn_at(at(5.0))
+    w.set_body(id, 17)
+    w.set_body(other, 18)
+    w.sync_from_physics({ body => if body == 17 { .Some((3.0, 2.0, 1.0)) } else { .None } })
+    assert w.positions[0] == Vec3 { x: 3.0, y: 2.0, z: 4.0 }
+    assert w.rotations[0].z == 0.5f64.sin()
+    assert w.positions[1].x == 5.0
+}

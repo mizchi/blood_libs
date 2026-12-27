@@ -1,0 +1,37 @@
+/// MoonBit 版 kagura と同じ入力で照合する。
+namespace maxrects
+
+@overflow(wrap)
+fn mix(h: u64, x: u32) -> u64 { (h ^ x.to_u64()) * 0x100000001b3 }
+
+const SEED: u64 = 0xcbf29ce484222325
+
+test "maxrects puts every piece where kagura does" {
+    let m = MaxRects.new(512, 512)
+    let sizes = game_loop.Rng.new(11)
+    let h = SEED
+    let placed: u32 = 0
+    for _ in 0..400u32 {
+        let w = sizes.range(4, 48)
+        let tall = sizes.range(4, 48)
+        if m.insert(w, tall) is .Some(at) {
+            placed += 1
+            h = mix(mix(h, at.0.to_u32()), at.1.to_u32())
+        } else {
+            h = mix(h, std.u32.MAX)
+        }
+    }
+    assert placed == 377
+    assert h == 0xb05c27724da9ecab
+}
+
+test "invalid or oversized rectangles leave all free space intact" {
+    let m = MaxRects.new(6, 4)
+    assert m.insert(0, 2) is .None
+    assert m.insert(2, -1) is .None
+    assert m.insert(7, 1) is .None
+    assert m.insert(6, 4) == .Some((0, 0))
+    assert m.insert(1, 1) is .None
+    let empty = MaxRects.new(-1, 0)
+    assert empty.insert(1, 1) is .None
+}

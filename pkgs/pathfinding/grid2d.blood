@@ -1,0 +1,157 @@
+/// マス目の盤（`core/grid2d/{grid,reach}.mbt`）。マスは左上から1行ずつ番号を振る。
+namespace pathfinding
+
+@derive(Copy, Eq)
+pub struct Grid2D { columns: u32, rows: u32 }
+
+pub const FOUR: [(i32, i32); 4] = [(-1, 0), (1, 0), (0, -1), (0, 1)]
+/// まっすぐの4方向が先。
+pub const EIGHT: [(i32, i32); 8] = [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, -1), (-1, 1), (1, 1)]
+
+/// たどり着けない、または前のマスがない。
+pub const NOWHERE: u32 = 0xffff_ffff
+
+pub fn Grid2D.new(columns: u32, rows: u32) -> Grid2D { Grid2D { columns: columns, rows: rows } }
+pub fn Grid2D.size(g: Grid2D) -> u32 { g.columns * g.rows }
+
+@inline(always)
+pub fn Grid2D.contains(g: Grid2D, x: i32, y: i32) -> bool {
+    x >= 0 && y >= 0 && x < g.columns.to_i32() && y < g.rows.to_i32()
+}
+
+@inline(always)
+pub fn Grid2D.cell(g: Grid2D, x: i32, y: i32) -> u32 { (y * g.columns.to_i32() + x).to_u32() }
+
+@inline(always)
+pub fn Grid2D.place(g: Grid2D, cell: u32) -> (i32, i32) { ((cell % g.columns).to_i32(), (cell / g.columns).to_i32()) }
+
+/// 縦横だけで動くときの歩数。
+pub fn Grid2D.manhattan(g: Grid2D, a: u32, b: u32) -> u32 {
+    let (ax, ay) = g.place(a)
+    let (bx, by) = g.place(b);
+    ((ax - bx).abs() + (ay - by).abs()).to_u32()
+}
+
+/// 斜めも1歩と数えるときの歩数。
+pub fn Grid2D.chebyshev(g: Grid2D, a: u32, b: u32) -> u32 {
+    let (ax, ay) = g.place(a)
+    let (bx, by) = g.place(b);
+    let dx = (ax - bx).abs()
+    let dy = (ay - by).abs();
+    (if dx > dy { dx } else { dy }).to_u32()
+}
+
+/// a と b を結ぶ直線が通るマスを、両端を除いて順に見る。`go` が偽を返したら止まる。
+/// b まで届いたかどうかを返す。
+pub fn Grid2D.walk_line(g: Grid2D, a: u32, b: u32, go: u32 -> bool) -> bool {
+    if a >= g.size() || b >= g.size() { return false }
+    let (x0, y0) = g.place(a)
+    let (x1, y1) = g.place(b)
+    let dx = (x1 - x0).abs()
+    let dy = (y1 - y0).abs()
+    let sx: i32 = if x1 > x0 { 1 } else { -1 }
+    let sy: i32 = if y1 > y0 { 1 } else { -1 }
+    let error = dx - dy
+    let x = x0
+    let y = y0
+    while x != x1 || y != y1 {
+        if (x != x0 || y != y0) && !go(g.cell(x, y)) { return false }
+        let twice = error * 2
+        if twice > -dy { error -= dy; x += sx }
+        if twice < dx { error += dx; y += sy }
+    }
+    true
+}
+
+/// 1つのマスから、行けるすべてのマスへの最も安い道。
+pub struct Reach {
+    /// 着くまでの費用。行けなければ `NOWHERE`。
+    cost: Vec<u32>
+    /// 着けるマスを、安い順に。始点が先頭。
+    order: Vec<u32>
+    from: Vec<u32>
+}
+
+/// 費用ごとの待ち行列を循環して使う。現在の費用から1歩で届く分だけあればよい。
+/// 列数は最大の1歩より大きい2の累乗。広げるときは処理待ちの費用を新しい列数で引き直す。
+@cold
+fn grow_levels(mut levels: Vec<Vec<u32>>, level: u32, price: u32) {
+    let old = levels.len()
+    let size = old * 2
+    while size <= price.to_u64() { size *= 2 }
+    let next: Vec<Vec<u32>> = Vec.with_capacity(size)
+    for _ in 0..size { next.push([]) }
+    for i in 0..old {
+        let cost = level.to_u64() + i
+        next[cost & (size - 1)] = std.mem.replace(mut levels[cost & (old - 1)], [])
+    }
+    levels = next
+}
+
+/// `start` から広げる。`enter` はそのマスに入る費用（1以上の小さな整数）か、入れなければ `None`。
+///
+/// 費用が同じ道が二つあれば、先に着いたマスを通る方、その中では `steps` の早い方を採る。
+/// 費用は小さな整数なので、1段ずつ増やせば、並べ替えの要る待ち行列なしに安い順で回れる。
+pub fn Grid2D.spread(g: Grid2D, start: u32, steps: [(i32, i32)], budget: u32, enter: u32 -> Option<u32>) -> Reach {
+    let size = g.size().to_u64()
+    let r = Reach { cost: Vec.filled(size, NOWHERE), order: [], from: Vec.filled(size, NOWHERE) }
+    if start.to_u64() >= size { return r }
+    r.cost[start.to_u64()] = 0
+    let levels: Vec<Vec<u32>> = [[start], [], [], []]
+    let current: Vec<u32> = []
+    let last = 0u32
+    let level = 0u32
+    while level <= last {
+        let slot = level.to_u64() & (levels.len() - 1)
+        // 読んでいる間も、次の費用の列には書き込めるようにする。
+        current = std.mem.replace(mut levels[slot], move current)
+        for cell in current {
+            if r.cost[cell.to_u64()] != level { continue }
+            r.order.push(cell)
+            let (x, y) = g.place(cell)
+            for step in steps {
+                let nx = x + step.0
+                let ny = y + step.1
+                if !g.contains(nx, ny) { continue }
+                let next = g.cell(nx, ny)
+                let known = r.cost[next.to_u64()]
+                // 1歩は1以上かかるので、ほとんどの隣は聞くまでもない。
+                if known <= level + 1 { continue }
+                let .Some(price) = enter(next) else { continue }
+                if price == 0 || price > budget - level { continue }
+                let total = level + price
+                if total < known {
+                    r.cost[next.to_u64()] = total
+                    r.from[next.to_u64()] = cell
+                    if price.to_u64() >= levels.len() { grow_levels(mut levels, level, price) }
+                    levels[total.to_u64() & (levels.len() - 1)].push(next)
+                    if total > last { last = total }
+                }
+            }
+        }
+        current.clear()
+        level += 1
+    }
+    r
+}
+
+pub fn Reach.contains(r: Reach, cell: u32) -> bool { cell.to_u64() < r.cost.len() && r.cost[cell.to_u64()] != NOWHERE }
+
+/// `to` までに通るマス。始点は含まず、最後が `to`。始点そのものや、行けないマスなら空。
+pub fn Reach.path(r: Reach, to: u32) -> Vec<u32> {
+    let path: Vec<u32> = []
+    if !r.contains(to) { return path }
+    let at = to
+    while r.from[at.to_u64()] != NOWHERE {
+        path.push(at)
+        at = r.from[at.to_u64()]
+    }
+    path.reverse()
+    path
+}
+
+/// `wanted` が認める最も近いマス。始点も含む。
+pub fn Reach.nearest(r: Reach, wanted: u32 -> bool) -> Option<u32> {
+    for cell in r.order { if wanted(cell) { return .Some(cell) } }
+    .None
+}

@@ -15,7 +15,7 @@ pub struct IntervalTree<K, V> {
 pub fn IntervalTree.from_vec<K: Ord + Clone, V>(move items: Vec<Item<K, V>>) -> IntervalTree<K, V> {
     let n = items.len()
     let order = permutation.sort_keys(n) { i => items[i].start.clone() }
-    order.apply_in_place(mut items.view_of_mut())
+    order.apply_in_place(mut items)
     let last: Vec<K> = Vec.with_capacity(n)
     for x in items { last.push(x.end.clone()) }
     if n > 0 { raise(mut last, 0, n) }

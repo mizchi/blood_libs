@@ -113,7 +113,7 @@ pub fn LiteMap.extend<K: Ord + Clone + Storable, V: Storable>(mut m: LiteMap<K, 
     if at >= m.items.len() { return }
     let items = m.items.view_of()
     let order = permutation.sort_keys(items.len()) { i => items[i].0.clone() }
-    order.apply_in_place(mut m.items.view_of_mut())
+    order.apply_in_place(mut m.items)
     // 同じキーは元の順に並んでいる。後のものを前へ詰め、最後のものを残す。
     let kept = 0u64
     for i in 1..m.items.len() {
@@ -149,7 +149,6 @@ priv fn shift<T: Storable>(mut tail: [T], mut hold: T) { for x in mut tail { std
 @inline
 priv fn LiteMap.put<K: Storable, V: Storable>(mut m: LiteMap<K, V>, at: u64, move key: K, move value: V) {
     let hold = (key, value)
-    let items = m.items.view_of_mut()
-    shift(mut items[at..], mut hold)
+    shift(mut m.items.slice_mut(at, m.items.len()), mut hold)
     m.items.push(move hold)
 }

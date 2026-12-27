@@ -527,7 +527,7 @@ priv fn locate3(b: Bands3, locks: [std.sync.Mutex<Part3>], copies: std.sync.Mute
 priv fn lock_copy3(m: std.sync.Mutex<Part3>, mut list: Vec<Seat>, soul: Soul3, h: Seat, q: u64, i: u64, bands: u64) -> u32 { m.with { mut p => add_copy3(mut p, mut list, soul, h, q, i, bands) } }
 // 渡された組を待ち行列に入れる。
 priv fn enlist3(mut p: Part3) {
-    for (a, b) in p.news { if !joined3(p.w, a, b) { let _ = open_lane(mut p.w.colors[kind_of3(p.w, a.to_u64(), b.to_u64()) * LISTS + WAITING], a, b) } }
+    for (a, b) in p.news { if !joined3(p.w, a, b) { p.w.link(a, b) } }
     p.news.truncate(0)
 }
 // 継ぎ目と残りに、する仕事があるかを書き出す。

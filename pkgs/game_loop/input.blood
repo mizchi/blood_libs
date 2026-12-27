@@ -1,0 +1,65 @@
+/// 押されているボタンの記録（`core/inputstate/contracts.mbt`）。キーとマウスで同じ型を使う。
+///
+/// kagura はボタンの番号を配列に並べて探す。ここでは番号をそのままビットの位置にして、
+/// 押した瞬間・離した瞬間をビット演算で出す。
+namespace game_loop
+
+/// GLFW のキー番号は 348 まで。これ以上の番号は無視する。
+const BUTTON_COUNT: u32 = 512
+const WORDS: u64 = 8
+
+pub struct Buttons {
+    now: [u64; 8]
+    before: [u64; 8]
+    frame: u32
+    /// 押し始めたフレーム。
+    since: [u32; 512]
+}
+
+pub fn Buttons.new() -> Buttons { Buttons { now: [0; 8], before: [0; 8], frame: 0, since: [0; 512] } }
+
+/// 1フレームに1回、いま押されているボタンの番号を渡す。
+pub fn Buttons.update(mut b: Buttons, pressed: [u32]) {
+    b.begin()
+    for button in pressed { b.press(button) }
+    b.finish()
+}
+
+/// `press` で1つずつ伝える場合の始まり。
+pub fn Buttons.begin(mut b: Buttons) {
+    b.before = b.now
+    b.now = [0; 8]
+    b.frame += 1
+}
+
+@inline
+pub fn Buttons.press(mut b: Buttons, button: u32) {
+    if button < BUTTON_COUNT {
+        let word = (button >> 6).to_u64()
+        b.now[word] = b.now[word] | (1u64 << (button & 63))
+    }
+}
+
+pub fn Buttons.finish(mut b: Buttons) {
+    for word in 0..WORDS {
+        let fresh = b.now[word] & ~b.before[word]
+        while fresh != 0 {
+            b.since[word * 64 + fresh.trailing_zeros()] = b.frame
+            fresh = fresh & (fresh - 1)
+        }
+    }
+}
+
+@inline
+fn has(words: [u64; 8], button: u32) -> bool {
+    button < BUTTON_COUNT && (words[(button >> 6).to_u64()] >> (button & 63)) & 1 == 1
+}
+
+pub fn Buttons.is_pressed(b: Buttons, button: u32) -> bool { has(b.now, button) }
+pub fn Buttons.just_pressed(b: Buttons, button: u32) -> bool { has(b.now, button) && !has(b.before, button) }
+pub fn Buttons.just_released(b: Buttons, button: u32) -> bool { !has(b.now, button) && has(b.before, button) }
+
+/// 押し続けているフレーム数。押した最初のフレームが 1、押していなければ 0。
+pub fn Buttons.duration(b: Buttons, button: u32) -> u32 {
+    if has(b.now, button) { b.frame - b.since[button.to_u64()] + 1 } else { 0 }
+}

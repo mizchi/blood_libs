@@ -1,0 +1,323 @@
+/// 3Dの行列、カメラ、形、骨アニメーション、粒子を、kagura と同じ入力で動かした結果と照合する。
+/// 期待値は `gamedesign/experiments/blood/tools/golden.sh` が出す。三角関数の実装が MoonBit と違うので、1e-10 までの差は許す。
+namespace scene3d
+
+@derive(Copy)
+struct Digest { a: f64 = 0.0, b: f64 = 0.0, count: u64 = 0 }
+
+fn Digest.add(mut d: Digest, v: f64) {
+    d.a += v * (1 + d.count * 7 % 13).to_f64()
+    d.b += v * v * (1 + d.count * 5 % 11).to_f64()
+    d.count += 1
+}
+
+fn Digest.matrix(mut d: Digest, m: geom3d.Mat4) { for x in m.to_array() { d.add(x) } }
+
+/// 合っていれば空、違えば中身。
+fn Digest.differs(d: Digest, count: u64, a: f64, b: f64, slack: f64) -> str {
+    if d.count == count && (d.a - a).abs() <= slack && (d.b - b).abs() <= slack { "" } else { "${d.count} ${d.a} ${d.b}" }
+}
+
+fn golden_transform(i: u32) -> geom3d.Transform3d {
+    let f = i.to_f64()
+    geom3d.Transform3d {
+        at: geom3d.Vec3 { x: f * 0.7 - 3.0, y: f * 0.31, z: 2.0 - f * 0.45 }
+        turn: geom3d.Quat { x: 0.1 * f, y: 0.4 - 0.05 * f, z: 0.03 * f * f, w: 1.0 }.normalize()
+        scale: geom3d.Vec3 { x: 1.0 + 0.1 * f, y: 0.8, z: 1.3 - 0.02 * f }
+    }
+}
+
+const EYE: geom3d.Vec3 = geom3d.Vec3 { x: 4.0, y: 3.0, z: -7.0 }
+const TARGET: geom3d.Vec3 = geom3d.Vec3 { x: 0.5, y: 1.0, z: 0.25 }
+
+test "matrices match kagura" {
+    let transform = Digest {}
+    let product = Digest {}
+    let inverse = Digest {}
+    let transpose = Digest {}
+    for i in 0..8u32 {
+        let m = golden_transform(i).to_mat4()
+        transform.matrix(m)
+        inverse.matrix(m.inverse())
+        transpose.matrix(m.transpose())
+        if i < 7 { product.matrix(m.multiply(golden_transform(i + 1).to_mat4())) }
+    }
+    // ここまでは四則と平方根だけなので、1ビットも違わない。
+    assert transform.differs(128, 283.09888426914637, 537.5014139574341, 0.0) == ""
+    assert product.differs(112, 310.3086953671118, 979.0479249701584, 0.0) == ""
+    assert inverse.differs(128, 218.2144893158881, 557.6787658566312, 0.0) == ""
+    assert transpose.differs(128, 286.85528176569755, 512.7629389294937, 0.0) == ""
+}
+
+test "cameras match kagura" {
+    let fixed = Digest {}
+    let c = geom3d.Camera3d.perspective(EYE, TARGET, 0.9, 1.6, 0.1, 80.0)
+    fixed.matrix(c.view_projection())
+    let flat = geom3d.Camera3d { lens: .Orthographic { left: -4.0, right: 5.0, bottom: -3.0, top: 2.0 }, near: 0.5, far: 60.0, ..c }
+    fixed.matrix(flat.view_projection())
+    assert fixed.differs(32, 123.73803274359841, 1165.277524581621, 1.0e-10) == ""
+
+    let orbit = geom3d.Orbit {}
+    orbit.turn(0.6, 0.25)
+    orbit.zoom(1.5)
+    orbit.pan(0.3, -0.2)
+    let walker = geom3d.Walker {}
+    walker.turn(0.5, -0.2)
+    walker.walk(2.0, 0.7, 0.1)
+    let follower = geom3d.Follower.new(EYE, geom3d.Quat.identity(), 3.0)
+    follower.look_at(geom3d.Vec3 { x: -3.0, y: 5.0, z: 2.0 }, TARGET, geom3d.Vec3.unit_y())
+    for _ in 0..5u32 { follower.update(1.0 / 60.0) }
+    let moving = Digest {}
+    moving.matrix(orbit.camera().view_projection())
+    moving.matrix(walker.camera().view_projection())
+    moving.matrix(follower.camera(0.9, 1.6, 0.1, 80.0).view_projection())
+    assert moving.differs(48, -56.05996626528071, 1775.4905494168886, 1.0e-10) == ""
+
+    let shade = Shade { center: TARGET, half_extent: 12.0, distance: 20.0, near: 0.1, far: 40.0, bias: 0.0 }
+    let light = Digest {}
+    light.matrix(shade.matrix(geom3d.Vec3 { x: -0.4, y: -1.0, z: -0.3 }.normalize()))
+    light.matrix(shade.matrix(geom3d.Vec3 { x: 0.0, y: -1.0, z: 0.0 }))
+    assert light.differs(32, 17.279072453169444, 15.809255502854226, 0.0) == ""
+}
+
+@overflow(wrap)
+fn mix(h: u64, x: u64) -> u64 { (h ^ x) * 0x100000001b3 }
+
+fn hash(xs: [u32]) -> u64 {
+    let h: u64 = 0xcbf29ce484222325
+    for x in xs { h = mix(h, x.to_u64()) }
+    h
+}
+
+fn shape(m: scene3d.mesh.Mesh) -> Digest {
+    let d = Digest {}
+    for i in 0..m.words.len() { if i % m.stride() < 8 { d.add(f32.from_bits(m.words[i]).to_f64()) } }
+    d
+}
+
+test "shapes match kagura" {
+    let cube = scene3d.mesh.cube(1.5)
+    assert shape(cube).differs(192, 93.25, 534.4375, 0.0) == ""
+    assert hash(cube.indices) == 0x8500ce95e646182d
+    let plane = scene3d.mesh.plane(8.0, 6.0, 5)
+    assert shape(plane).differs(288, 573.4000054448843, 2781.360028918983, 0.0) == ""
+    assert hash(plane.indices) == 0xc8f780a43f12c306
+    let sphere = scene3d.mesh.sphere(0.7, 24, 16)
+    assert shape(sphere).differs(3400, 3073.8954333812, 5540.311372669778, 1.0e-6) == ""
+    assert hash(sphere.indices) == 0x1df918207bfe1d25
+    let box = scene3d.mesh.crate_box(1.0, 2.0, 3.0)
+    assert shape(box).differs(160, 228.0, 860.5, 0.0) == ""
+    assert hash(box.indices) == 0x8e02a337fb23a945
+    let cylinder = scene3d.mesh.cylinder(0.5, 2.0, 12, 0.5)
+    assert shape(cylinder).differs(592, 518.5000010058284, 1341.7411259271526, 1.0e-6) == ""
+    assert hash(cylinder.indices) == 0xbae9f78a2a797c89
+    let cone = scene3d.mesh.cylinder(0.5, 2.0, 12, 0.0)
+    assert shape(cone).differs(488, 334.543702930212, 1066.119371517278, 1.0e-6) == ""
+    assert hash(cone.indices) == 0xbd2d17c84633a36d
+}
+
+test "every shape faces outward, and a triangle put in backwards is found" {
+    let body = scene3d.mesh.Biped {}.body()
+    for m in [
+        scene3d.mesh.cube(1.5), scene3d.mesh.plane(8.0, 6.0, 5), scene3d.mesh.sphere(0.7, 24, 16), scene3d.mesh.crate_box(1.0, 2.0, 3.0)
+        scene3d.mesh.cylinder(0.5, 2.0, 12, 0.5), scene3d.mesh.cylinder(0.5, 2.0, 12, 0.0), body
+    ] { assert m.flipped_triangles().is_empty() }
+    let plane = scene3d.mesh.plane(1.0, 1.0, 1)
+    let swap = plane.indices[3]
+    plane.indices[3] = plane.indices[5]
+    plane.indices[5] = swap
+    assert plane.flipped_triangles() == [1]
+}
+
+test "the procedural body matches kagura" {
+    let body = scene3d.mesh.Biped {}.body()
+    assert shape(body).differs(8064, 4253.115335968323, 8826.728832730236, 1.0e-6) == ""
+    assert hash(body.indices) == 0x5e2b558aabc1e535
+    let joints: Vec<u32> = []
+    for i in 0..body.vertex_count() {
+        joints.push(body.words[i * 11 + 8] & 255)
+        assert body.words[i * 11 + 9] == 65535
+    }
+    assert hash(joints) == 0xdd1b772f408a1365
+}
+
+test "blended walking matches kagura" {
+    let rig = scene3d.mesh.Biped {}.rig()
+    let a = scene3d.anim3d.Animator.new(rig, [sway_clip("walk", 0.3, 1.0), sway_clip("run", 0.8, 0.6)], [
+        scene3d.anim3d.Transition { from: "walk", to: "run", on: "hurry", seconds: 0.25 }
+    ], "walk")
+    let pose = rig.pose()
+    let world: Vec<geom3d.Mat4> = []
+    let d = Digest {}
+    for frame in 0..90u32 {
+        if frame == 40 {
+            assert a.trigger("hurry")
+            assert a.state() == "run"
+            assert !a.trigger("hurry")
+        }
+        a.update(1.0 / 60.0)
+        if frame % 10 != 7 { continue }
+        a.sample(rig, mut pose)
+        rig.world(pose, mut world)
+        for i in 0..rig.bone_count() { d.matrix(world[i].multiply(rig.inverse_bind[i])) }
+    }
+    assert !a.is_blending()
+    assert d.differs(1728, 2888.9196438715703, 2639.1781199656293, 1.0e-10) == ""
+}
+
+test "limbs and chains reach like kagura" {
+    let bones: Vec<scene3d.anim3d.Bone> = []
+    let bind: Vec<geom3d.Mat4> = []
+    for i in 0..5u32 {
+        let at = if i == 0 { geom3d.Vec3 { x: 0.1, y: 0.0, z: 0.0 } } else { geom3d.Vec3 { x: 0.05, y: 0.5, z: 0.02 } }
+        bones.push(scene3d.anim3d.Bone { name: "c$i", parent: if i == 0 { .None } else { .Some(i - 1) }, rest: geom3d.Transform3d.placed(at) })
+        bind.push(geom3d.Mat4.identity())
+    }
+    let rig = scene3d.anim3d.Rig.new(bones[..], bind[..])
+    let world: Vec<geom3d.Mat4> = []
+
+    let p = rig.pose()
+    let goal = geom3d.Vec3 { x: 0.4, y: 1.0, z: 0.3 }
+    assert scene3d.anim3d.Limb { upper: 1, lower: 2, end: 3, pole: .Some(geom3d.Vec3 { x: 0.0, y: 1.0, z: 2.0 }) }.reach(rig, mut p, goal, mut world)
+    rig.world(p, mut world)
+    assert geom3d.narrow(world[3].c3).sub(goal).length() < 1.0e-9
+    let limb = Digest {}
+    for m in world { limb.matrix(m) }
+    assert limb.differs(80, 168.80835228422754, 131.50784026761085, 1.0e-10) == ""
+
+    let q = rig.pose()
+    assert scene3d.anim3d.reach_chain(rig, mut q, [0u32, 1u32, 2u32, 3u32, 4u32], geom3d.Vec3 { x: 0.9, y: 0.8, z: 0.5 }, 0.001, 20, mut world)
+    rig.world(q, mut world)
+    let chain = Digest {}
+    for m in world { chain.matrix(m) }
+    assert chain.differs(80, 102.22129216121212, 148.55296561556162, 1.0e-10) == ""
+}
+
+fn joint(name: str, parent: Option<u32>, x: f64, y: f64, turn: geom3d.Quat) -> scene3d.anim3d.Bone {
+    scene3d.anim3d.Bone { name: name.clone(), parent: parent, rest: geom3d.Transform3d { turn: turn, ..geom3d.Transform3d.placed(geom3d.Vec3 { x: x, y: y, z: 0.1 * x }) } }
+}
+
+/// 腕を横に開いた人型。
+fn arms_out() -> scene3d.anim3d.Rig {
+    let id = geom3d.Quat.identity()
+    scene3d.anim3d.Rig.at_rest([
+        joint("Hips", .None, 0.0, 1.0, id), joint("LeftArm", .Some(0), 0.2, 0.5, id), joint("LeftForeArm", .Some(1), 0.3, 0.0, id)
+        joint("LeftHand", .Some(2), 0.3, 0.0, id), joint("LeftUpLeg", .Some(0), 0.1, 0.0, id), joint("LeftLeg", .Some(4), 0.0, -0.5, id)
+        joint("LeftFoot", .Some(5), 0.0, -0.5, id), joint("LeftHandMiddle1", .Some(3), 0.1, 0.02, id)
+    ])
+}
+
+/// 腕を下ろして立つ、倍の大きさの人型。親子の順はばらばらで、相手にない骨もある。
+fn arms_down() -> scene3d.anim3d.Rig {
+    let id = geom3d.Quat.identity()
+    let half = 0.5f64.sqrt()
+    scene3d.anim3d.Rig.at_rest([
+        joint("LeftHand", .Some(1), -0.6, 0.0, id), joint("LeftForeArm", .Some(2), -0.6, 0.0, id)
+        joint("LeftArm", .Some(3), 0.2, 0.0, geom3d.Quat { x: 0.0, y: 0.0, z: half, w: half }), joint("Extra", .Some(5), 0.2, 1.0, id)
+        joint("Root", .None, 0.3, 0.2, geom3d.Quat { x: 0.0, y: 0.6, z: 0.0, w: 0.8 }), joint("Hips", .Some(4), 0.0, 2.0, id)
+        joint("LeftUpLeg", .Some(5), 0.2, 0.0, id), joint("LeftLeg", .Some(6), 0.0, -1.0, id), joint("LeftFoot", .Some(7), 0.0, -1.0, id)
+        joint("LeftHandIndex1", .Some(0), -0.1, 0.1, id), joint("LeftHandMiddle1", .Some(0), -0.2, 0.0, id)
+    ])
+}
+
+/// 肘を曲げ、脚を振り、腰を動かす。
+fn bend() -> scene3d.anim3d.Clip {
+    let half = 0.5f64.sqrt()
+    scene3d.anim3d.Clip { name: "bend", duration: 1.0, tracks: [
+        scene3d.anim3d.Track { bone: 2, part: .Rotation, step: false, times: [0.0, 1.0], values: [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, half, half] }
+        scene3d.anim3d.Track {
+            bone: 4, part: .Rotation, step: false, times: [0.0, 0.5, 1.0]
+            values: [0.0, 0.0, 0.0, 1.0, 0.6, 0.0, 0.0, 0.8, 0.0, 0.0, 0.0, 1.0]
+        }
+        scene3d.anim3d.Track { bone: 0, part: .Position, step: false, times: [0.0, 1.0], values: [0.0, 1.0, 0.0, 0.1, 0.8, 0.3] }
+    ] }
+}
+
+test "a motion carried over to another body matches kagura" {
+    let source = arms_out()
+    let target = arms_down()
+    let rest = Digest {}
+    for m in target.inverse_bind { rest.matrix(m) }
+    assert rest.differs(176, 72.28360000000002, 581.5645651199999, 1.0e-10) == ""
+    let clip = scene3d.anim3d.Retarget.new(source, target).clip(source, target, bend(), 12.0)
+    let d = Digest {}
+    for t in clip.tracks {
+        d.add(t.bone.to_f64())
+        for v in t.values { d.add(v) }
+    }
+    assert d.differs(464, 1247.1519000410349, 2932.436389484709, 1.0e-10) == ""
+}
+
+test "a motion without common bones moves nothing" {
+    let source = arms_out()
+    let tail = scene3d.anim3d.Rig.at_rest([joint("Tail", .None, 0.0, 1.0, geom3d.Quat.identity())])
+    let clip = scene3d.anim3d.Retarget.new(source, tail).clip(source, tail, bend(), 30.0)
+    assert clip.tracks.is_empty()
+}
+
+test "bones may be listed before their parents" {
+    let at = geom3d.Transform3d.placed(geom3d.Vec3 { x: 1.0, y: 0.0, z: 0.0 })
+    let id = geom3d.Mat4.identity()
+    let rig = scene3d.anim3d.Rig.new([
+        scene3d.anim3d.Bone { name: "tip", parent: .Some(1), rest: at }, scene3d.anim3d.Bone { name: "middle", parent: .Some(2), rest: at }
+        scene3d.anim3d.Bone { name: "root", parent: .None, rest: at }
+    ], [id, id, id])
+    let world: Vec<geom3d.Mat4> = []
+    rig.world(rig.pose(), mut world)
+    assert geom3d.narrow(world[0].c3).x == 3.0
+    assert geom3d.narrow(world[2].c3).x == 1.0
+    assert rig.find("middle") == .Some(1)
+}
+
+test "sparks match kagura bit for bit" {
+    let s = Sparks.new(Emitter { rate: 180.0, most: 200 })
+    for _ in 0..150u32 { s.update(1.0 / 60.0) }
+    let h: u64 = 0xcbf29ce484222325
+    for i in 0..s.count { for x in [s.x[i], s.y[i], s.z[i], s.vy[i], s.age[i], s.life[i], s.size[i]] { h = mix(h, x.to_bits()) } }
+    assert s.count == 197
+    assert h == 0x1e394a3d4181faa1
+}
+
+// ---- 場面 ---------------------------------------------------------------
+
+test "things outside the view are not drawn, but may still cast a shadow" {
+    let s = Stage.new()
+    let cube = s.add(scene3d.mesh.cube(1.0))
+    s.shade = .Some(Shade { center: geom3d.Vec3.zero(), half_extent: 12.0, distance: 20.0, near: 0.1, far: 40.0, bias: 0.0 })
+    s.begin(geom3d.Camera3d.perspective(geom3d.Vec3 { x: 0.0, y: 0.0, z: 5.0 }, geom3d.Vec3.zero(), 0.8, 1.0, 0.1, 30.0))
+    let put: [[f64; 3]; 6] = [[0.0, 0.0, 0.0], [0.0, 0.0, 8.0], [0.0, 0.0, -24.0], [0.0, 0.0, 60.0], [2.4, 0.0, 0.0], [-9.0, 0.0, 0.0]]
+    for p in put { s.put(cube, geom3d.Mat4.translation(p[0], p[1], p[2]), raster2d.WHITE, MATTE) }
+    // 中央と右端は両方、カメラの後ろと左の外は影だけ、奥は画面だけ、ずっと後ろはどちらにも出ない。
+    assert s.buckets[0].both.len() == 2
+    assert s.buckets[0].cast.len() == 2
+    assert s.buckets[0].seen.len() == 1
+    assert s.counts() == (3, 4)
+}
+
+test "the view test never drops a visible point" {
+    let c = geom3d.Camera3d.perspective(EYE, TARGET, 0.9, 1.6, 0.5, 20.0)
+    let vp = c.view_projection()
+    let f = geom3d.Frustum.new(vp)
+    let r = game_loop.Rng.new(3)
+    let inside: u64 = 0
+    for _ in 0..4000u32 {
+        let p = geom3d.Vec3 { x: r.between(-12.0, 12.0), y: r.between(-12.0, 12.0), z: r.between(-12.0, 12.0) }
+        let h = std.simd.f64x4.to_array(vp.point(p))
+        let visible = h[3] > 0.0 && h[0].abs() <= h[3] && h[1].abs() <= h[3] && h[2] >= 0.0 && h[2] <= h[3]
+        if visible { inside += 1 }
+        assert !visible || f.sees(p.x.to_f32(), p.y.to_f32(), p.z.to_f32(), 0.001)
+        assert visible || !f.sees(p.x.to_f32(), p.y.to_f32(), p.z.to_f32(), -0.001)
+    }
+    assert inside > 200
+}
+
+test "weights are rounded so that they add up to one" {
+    let m = scene3d.mesh.Mesh.skinned()
+    let _ = m.vertex(geom3d.Vec3.zero(), geom3d.Vec3.unit_y(), 0.0, 0.0)
+    m.joints([3, 5, 7, 9], [0.1, 0.2, 0.3, 0.0])
+    assert m.words[8] == 3 | 5 << 8 | 7 << 16
+    let w = [m.words[9] & 0xffff, m.words[9] >> 16, m.words[10] & 0xffff, m.words[10] >> 16]
+    assert w[0] + w[1] + w[2] + w[3] == 65535
+    assert w[3] == 0
+    assert w[2] == 32768 || w[2] == 32767
+}

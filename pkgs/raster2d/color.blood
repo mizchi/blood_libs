@@ -1,0 +1,58 @@
+/// 色と合成方法（mizchi/gfx の `blend.mbt`）。
+namespace raster2d
+
+/// RGBA8。最下位バイトが赤。GPU に送る頂点の色と、画像の画素の並びも同じ。
+@derive(Copy, Eq)
+pub struct Color { bits: u32 }
+
+pub const WHITE: Color = Color { bits: 0xffffffff }
+pub const BLACK: Color = Color { bits: 0xff000000 }
+pub const CLEAR: Color = Color { bits: 0 }
+
+@inline
+pub fn Color.rgba(r: u32, g: u32, b: u32, a: u32) -> Color {
+    Color { bits: (r & 255) | ((g & 255) << 8) | ((b & 255) << 16) | ((a & 255) << 24) }
+}
+
+/// `0xRRGGBB`。
+pub fn Color.hex(rgb: u32) -> Color { Color.rgba(rgb >> 16, rgb >> 8, rgb, 255) }
+pub fn Color.fade(c: Color, a: u32) -> Color { Color { bits: (c.bits & 0xffffff) | ((a & 255) << 24) } }
+
+@inline(always) pub fn Color.r(c: Color) -> u32 { c.bits & 255 }
+@inline(always) pub fn Color.g(c: Color) -> u32 { (c.bits >> 8) & 255 }
+@inline(always) pub fn Color.b(c: Color) -> u32 { (c.bits >> 16) & 255 }
+@inline(always) pub fn Color.a(c: Color) -> u32 { c.bits >> 24 }
+
+/// 係数と演算。番号は kagura の `BlendFactor.to_int`、`BlendOperation.to_int` と同じ。
+pub const ZERO: u32 = 0
+pub const ONE: u32 = 1
+pub const SRC_ALPHA: u32 = 2
+pub const ONE_MINUS_SRC_ALPHA: u32 = 3
+pub const DST_ALPHA: u32 = 4
+pub const ONE_MINUS_DST_ALPHA: u32 = 5
+pub const SRC_COLOR: u32 = 6
+pub const ONE_MINUS_SRC_COLOR: u32 = 7
+pub const DST_COLOR: u32 = 8
+pub const ONE_MINUS_DST_COLOR: u32 = 9
+pub const OP_ADD: u32 = 0
+pub const OP_SUBTRACT: u32 = 1
+pub const OP_REVERSE_SUBTRACT: u32 = 2
+pub const OP_MIN: u32 = 3
+pub const OP_MAX: u32 = 4
+
+/// 合成方法を1語にまとめたもの。下から4ビットずつ、色の元・先・演算、アルファの元・先・演算。
+@derive(Copy, Eq)
+pub struct Blend { key: u32 }
+
+pub fn Blend.custom(src: u32, dst: u32, op: u32, src_a: u32, dst_a: u32, op_a: u32) -> Blend {
+    Blend { key: src | (dst << 4) | (op << 8) | (src_a << 12) | (dst_a << 16) | (op_a << 20) }
+}
+
+/// 上書き。
+pub const COPY: Blend = Blend { key: 0x001001 }
+/// 透明度で重ねる。
+pub const ALPHA: Blend = Blend { key: 0x031032 }
+/// 明るさを足す。
+pub const ADD: Blend = Blend { key: 0x011012 }
+/// 掛け合わせる。
+pub const MULTIPLY: Blend = Blend { key: 0x004008 }

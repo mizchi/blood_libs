@@ -1,0 +1,202 @@
+/// 部品をつないで作る、面ごとに平らな骨つきの形（`core/procedural3d`）。
+///
+/// 頂点はどれも1本の骨にだけ付く。人型の比率は長さの単位が m、上が Y、前が +Z。
+namespace scene3d.mesh
+
+/// 骨つきの空の形。
+pub fn Mesh.skinned() -> Mesh { Mesh { skinned: true, ..Mesh.new() } }
+
+@inline(always)
+fn Mesh.rigid(mut m: Mesh, p: geom3d.Vec3, n: geom3d.Vec3, u: f64, v: f64, bone: u32) -> u32 {
+    let index = m.vertex(p, n, u, v)
+    if m.skinned { m.joints([bone, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]) }
+    index
+}
+
+/// 法線は3点から決まる。反時計回りが表。
+pub fn Mesh.flat(mut m: Mesh, a: geom3d.Vec3, b: geom3d.Vec3, c: geom3d.Vec3, bone: u32) {
+    let n = b.sub(a).cross(c.sub(a)).normalize()
+    let i = m.rigid(a, n, 0.0, 0.0, bone)
+    let j = m.rigid(b, n, 0.0, 0.0, bone)
+    let k = m.rigid(c, n, 0.0, 0.0, bone)
+    m.triangle(i, j, k)
+}
+
+pub fn Mesh.flat_quad(mut m: Mesh, a: geom3d.Vec3, b: geom3d.Vec3, c: geom3d.Vec3, d: geom3d.Vec3, bone: u32) {
+    m.flat(a, b, c, bone)
+    m.flat(a, c, d, bone)
+}
+
+/// 中心と各辺の長さで置く箱。
+pub fn Mesh.brick(mut m: Mesh, at: geom3d.Vec3, size: geom3d.Vec3, bone: u32) {
+    let lo = at.sub(size.scale(0.5))
+    let hi = at.add(size.scale(0.5))
+    let c: [geom3d.Vec3; 8] = [geom3d.Vec3.zero(); 8]
+    for i in 0..8u64 {
+        // 0 1 2 3 が手前（+Z）、4 5 6 7 が奥。それぞれ左下から反時計回り。
+        c[i] = geom3d.Vec3 {
+            x: if i % 4 == 0 || i % 4 == 3 { lo.x } else { hi.x }, y: if i % 4 < 2 { lo.y } else { hi.y }, z: if i < 4 { hi.z } else { lo.z }
+        }
+    }
+    let corners: [[u64; 4]; 6] = [[0, 1, 2, 3], [5, 4, 7, 6], [1, 5, 6, 2], [4, 0, 3, 7], [3, 2, 6, 7], [4, 5, 1, 0]]
+    let normals: [[f64; 3]; 6] = [[0.0, 0.0, 1.0], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, -1.0, 0.0]]
+    for f in 0..6u64 {
+        let n = geom3d.Vec3 { x: normals[f][0], y: normals[f][1], z: normals[f][2] }
+        let base = m.vertex_count().to_u32()
+        for k in 0..4u64 {
+            let _ = m.rigid(c[corners[f][k]], n, if k == 0 || k == 3 { 0.0 } else { 1.0 }, if k < 2 { 0.0 } else { 1.0 }, bone)
+        }
+        m.triangle(base, base + 1, base + 2)
+        m.triangle(base, base + 2, base + 3)
+    }
+}
+
+/// 輪切りの1枚。高さと、横・奥行きの半径。
+@derive(Copy)
+pub struct Ring { y: f64, x: f64, z: f64 }
+
+fn ring_point(r: Ring, side: u32, sides: u32) -> geom3d.Vec3 {
+    let (s, c) = (side.to_f64() * 3.141592653589793 * 2.0 / sides.to_f64()).sin_cos()
+    geom3d.Vec3 { x: s * r.x, y: r.y, z: c * r.z }
+}
+
+/// 下から順の輪を側面でつなぎ、上下にふたをする。
+pub fn Mesh.loft(mut m: Mesh, rings: [Ring], sides: u32, bone: u32) {
+    if rings.len() < 2 || sides < 3 { return }
+    for i in 1..rings.len() {
+        for s in 0..sides {
+            m.flat_quad(
+                ring_point(rings[i - 1], s, sides), ring_point(rings[i - 1], s + 1, sides)
+                ring_point(rings[i], s + 1, sides), ring_point(rings[i], s, sides), bone
+            )
+        }
+    }
+    let low = rings[0]
+    let high = rings[rings.len() - 1]
+    for s in 0..sides {
+        m.flat(geom3d.Vec3 { x: 0.0, y: low.y, z: 0.0 }, ring_point(low, s + 1, sides), ring_point(low, s, sides), bone)
+        m.flat(geom3d.Vec3 { x: 0.0, y: high.y, z: 0.0 }, ring_point(high, s, sides), ring_point(high, s + 1, sides), bone)
+    }
+}
+
+/// 2点をつなぐ、先細りの棒。両端にふたが付く。
+pub fn Mesh.segment(mut m: Mesh, a: geom3d.Vec3, b: geom3d.Vec3, radius_a: f64, radius_b: f64, sides: u32, bone: u32) {
+    let delta = b.sub(a)
+    if delta.length() < 0.000001 || sides < 3 { return }
+    let axis = delta.normalize()
+    let right = axis.cross(if axis.z.abs() > 0.9 { geom3d.Vec3.unit_x() } else { geom3d.Vec3.unit_z() }).normalize()
+    let front = axis.cross(right).normalize()
+    for i in 0..sides {
+        let (s0, c0) = (i.to_f64() * 3.141592653589793 * 2.0 / sides.to_f64()).sin_cos()
+        let (s1, c1) = ((i + 1).to_f64() * 3.141592653589793 * 2.0 / sides.to_f64()).sin_cos()
+        let a0 = a.add(right.scale(c0 * radius_a)).add(front.scale(s0 * radius_a))
+        let a1 = a.add(right.scale(c1 * radius_a)).add(front.scale(s1 * radius_a))
+        let b0 = b.add(right.scale(c0 * radius_b)).add(front.scale(s0 * radius_b))
+        let b1 = b.add(right.scale(c1 * radius_b)).add(front.scale(s1 * radius_b))
+        m.flat_quad(a0, a1, b1, b0, bone)
+        m.flat(a, a1, a0, bone)
+        m.flat(b, b0, b1, bone)
+    }
+}
+
+// ---- 人型 ---------------------------------------------------------------
+
+/// 頭の横・奥行きは半径、高さは全長。
+@derive(Copy)
+pub struct Biped {
+    hip: f64 = 0.42
+    knee: f64 = 0.22
+    shoulder: f64 = 0.68
+    shoulder_width: f64 = 0.23
+    head_height: f64 = 0.46
+    head_width: f64 = 0.23
+    head_depth: f64 = 0.20
+    torso_width: f64 = 0.18
+    limb: f64 = 0.065
+}
+
+pub const TORSO: u32 = 1
+pub const HEAD: u32 = 2
+pub const LEFT_ARM: u32 = 3
+pub const RIGHT_ARM: u32 = 5
+pub const LEFT_LEG: u32 = 7
+pub const RIGHT_LEG: u32 = 9
+pub const TAIL: u32 = 11
+
+fn Biped.elbow(p: Biped) -> f64 { (p.shoulder + p.hip) / 2.0 - 0.04 }
+
+/// 根、胴、頭、左の上腕と前腕、右の上腕と前腕、左の腿と脛、右の腿と脛、尾の順。
+pub fn Biped.rig(p: Biped) -> scene3d.anim3d.Rig {
+    let names: [str; 12] = [
+        "root", "torso", "head", "left_upper_arm", "left_forearm", "right_upper_arm", "right_forearm"
+        "left_thigh", "left_shin", "right_thigh", "right_shin", "tail"
+    ]
+    let parents: [Option<u32>; 12] = [.None, .Some(0), .Some(1), .Some(1), .Some(3), .Some(1), .Some(5), .Some(0), .Some(7), .Some(0), .Some(9), .Some(0)]
+    let at: [[f64; 3]; 12] = [
+        [0.0, 0.0, 0.0], [0.0, p.hip + 0.12, 0.0], [0.0, p.shoulder + 0.04, 0.0]
+        [-p.shoulder_width, p.shoulder, 0.0], [-p.shoulder_width - 0.025, p.elbow(), 0.025]
+        [p.shoulder_width, p.shoulder, 0.0], [p.shoulder_width + 0.025, p.elbow(), 0.025]
+        [-0.105, p.hip, 0.0], [-0.105, p.knee, 0.0], [0.105, p.hip, 0.0], [0.105, p.knee, 0.0], [0.0, p.hip, -0.10]
+    ]
+    let bones: Vec<scene3d.anim3d.Bone> = []
+    let inverse_bind: Vec<geom3d.Mat4> = []
+    for i in 0..12u64 {
+        let here = geom3d.Vec3 { x: at[i][0], y: at[i][1], z: at[i][2] }
+        let from = if parents[i] is .Some(k) { geom3d.Vec3 { x: at[k.to_u64()][0], y: at[k.to_u64()][1], z: at[k.to_u64()][2] } } else { geom3d.Vec3.zero() }
+        bones.push(scene3d.anim3d.Bone { name: names[i].clone(), parent: parents[i], rest: geom3d.Transform3d.placed(here.sub(from)) })
+        inverse_bind.push(geom3d.Mat4.translation(-here.x, -here.y, -here.z))
+    }
+    scene3d.anim3d.Rig.new(bones[..], inverse_bind[..])
+}
+
+pub fn Biped.head(p: Biped, mut m: Mesh) {
+    let y = p.shoulder + 0.04
+    m.loft([
+        Ring { y: y, x: p.head_width * 0.65, z: p.head_depth * 0.68 }
+        Ring { y: y + p.head_height * 0.22, x: p.head_width, z: p.head_depth }
+        Ring { y: y + p.head_height * 0.78, x: p.head_width * 0.96, z: p.head_depth * 0.96 }
+        Ring { y: y + p.head_height, x: p.head_width * 0.58, z: p.head_depth * 0.60 }
+    ], 8, HEAD)
+}
+
+pub fn Biped.torso(p: Biped, mut m: Mesh) {
+    m.loft([
+        Ring { y: p.hip - 0.06, x: p.torso_width * 0.70, z: 0.11 }
+        Ring { y: p.hip + 0.08, x: p.torso_width, z: 0.14 }
+        Ring { y: p.shoulder - 0.04, x: p.torso_width * 1.04, z: 0.12 }
+        Ring { y: p.shoulder + 0.04, x: p.torso_width * 0.55, z: 0.09 }
+    ], 6, TORSO)
+}
+
+pub fn Biped.arms(p: Biped, mut m: Mesh) {
+    for side in [-1.0f64, 1.0f64] {
+        let upper = if side < 0.0 { LEFT_ARM } else { RIGHT_ARM }
+        let shoulder = geom3d.Vec3 { x: side * p.shoulder_width, y: p.shoulder, z: 0.0 }
+        let elbow = geom3d.Vec3 { x: side * (p.shoulder_width + 0.025), y: p.elbow(), z: 0.025 }
+        let wrist = geom3d.Vec3 { x: side * (p.shoulder_width + 0.045), y: p.hip - 0.07, z: 0.06 }
+        m.segment(shoulder, elbow, p.limb * 1.10, p.limb * 0.85, 6, upper)
+        m.segment(elbow, wrist, p.limb, p.limb * 0.80, 6, upper + 1)
+        m.brick(geom3d.Vec3 { x: wrist.x, y: p.hip - 0.08, z: 0.075 }, geom3d.Vec3 { x: p.limb * 1.9, y: p.limb * 1.7, z: p.limb * 2.1 }, upper + 1)
+    }
+}
+
+pub fn Biped.legs(p: Biped, mut m: Mesh) {
+    for side in [-1.0f64, 1.0f64] {
+        let thigh = if side < 0.0 { LEFT_LEG } else { RIGHT_LEG }
+        let hip = geom3d.Vec3 { x: side * 0.105, y: p.hip, z: 0.0 }
+        let knee = geom3d.Vec3 { x: side * 0.105, y: p.knee, z: 0.0 }
+        m.segment(hip, knee, p.limb * 1.2, p.limb, 6, thigh)
+        m.segment(knee, geom3d.Vec3 { x: side * 0.105, y: 0.055, z: 0.0 }, p.limb, p.limb * 0.75, 6, thigh + 1)
+        m.brick(geom3d.Vec3 { x: side * 0.105, y: 0.045, z: 0.04 }, geom3d.Vec3 { x: p.limb * 2.3, y: 0.09, z: 0.22 }, thigh + 1)
+    }
+}
+
+/// 頭、胴、腕、脚を1つにした形。
+pub fn Biped.body(p: Biped) -> Mesh {
+    let m = Mesh.skinned()
+    p.head(mut m)
+    p.torso(mut m)
+    p.arms(mut m)
+    p.legs(mut m)
+    m
+}

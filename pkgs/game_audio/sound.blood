@@ -1,0 +1,85 @@
+/// 読み込んだ音（`mizchi/audio` の `AudioBuffer`、`decode_wav`）。
+namespace game_audio
+
+@derive(Show)
+pub struct BadSound { what: str }
+
+/// 前に1つ、後ろに2つ、端と同じ値を足してある。間を補うときに、端かどうかを調べなくてよい。
+const LEAD: u64 = 1
+const TAIL: u64 = 2
+
+/// 左右を別々に持つ。片方だけの音は `right` が空。
+pub struct Sound { rate: u32, frames: u64, left: Vec<f32>, right: Vec<f32> }
+
+/// `samples` は1フレームに `channels` 個ずつ並んだ -1 から 1 の値。3つ目より後のチャンネルは使わない。
+pub fn Sound.new(channels: u32, rate: u32, samples: [f32]) -> Sound {
+    assert channels > 0 && rate > 0
+    let n = channels.to_u64()
+    let frames = samples.len() / n
+    Sound {
+        rate: rate, frames: frames, left: channel(samples, n, 0, frames)
+        right: if channels > 1 { channel(samples, n, 1, frames) } else { [] }
+    }
+}
+
+fn channel(samples: [f32], channels: u64, which: u64, frames: u64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.filled(frames + LEAD + TAIL, 0.0f32)
+    if frames == 0 { return out }
+    for f in 0..frames { out[f + LEAD] = samples[f * channels + which] }
+    out[0] = out[LEAD]
+    for i in 0..TAIL { out[frames + LEAD + i] = out[frames] }
+    out
+}
+
+pub fn Sound.seconds(s: Sound) -> f64 { s.frames.to_f64() / s.rate.to_f64() }
+
+@inline(always)
+fn least(a: u64, b: u64) -> u64 { if a < b { a } else { b } }
+
+fn word(raw: [u8], at: u64, bytes: u64) -> u32 {
+    let out: u32 = 0
+    for i in 0..bytes { out |= raw[at + i].to_u32() << (i * 8).to_u32() }
+    out
+}
+
+/// 4文字の名札の区画を探し、中身の始まりと長さを返す。
+fn find_chunk(raw: [u8], tag: str) -> Option<(u64, u64)> {
+    let name = word(tag, 0, 4)
+    let at: u64 = 12
+    while at + 8 <= raw.len() {
+        let size = word(raw, at + 4, 4).to_u64()
+        if word(raw, at, 4) == name {
+            // 長さが実際より大きく書いてあっても、ある分だけ読む。
+            return .Some((at + 8, least(size, raw.len() - at - 8)))
+        }
+        // 区画は偶数の位置から始まる。
+        at += 8 + size + size % 2
+    }
+    .None
+}
+
+/// 圧縮していない WAV（8ビットか16ビット）を読む。
+pub fn Sound.from_wav(raw: [u8]) -> Sound fails { BadSound } {
+    if raw.len() < 44 || word(raw, 0, 4) != word("RIFF", 0, 4) || word(raw, 8, 4) != word("WAVE", 0, 4) {
+        fail BadSound { what: "not a WAV file" }
+    }
+    let .Some((head, head_size)) = find_chunk(raw, "fmt ") else { fail BadSound { what: "no fmt chunk" } }
+    if head_size < 16 || word(raw, head, 2) != 1 { fail BadSound { what: "not PCM" } }
+    let channels = word(raw, head + 2, 2)
+    let rate = word(raw, head + 4, 4)
+    let bits = word(raw, head + 14, 2)
+    if channels == 0 || rate == 0 { fail BadSound { what: "no channels" } }
+    if bits != 8 && bits != 16 { fail BadSound { what: "${bits} bits per sample" } }
+    let .Some((at, size)) = find_chunk(raw, "data") else { fail BadSound { what: "no data chunk" } }
+    let samples: Vec<f32> = []
+    samples.reserve(size)
+    if bits == 16 {
+        for i in 0..size / 2 {
+            let v = word(raw, at + i * 2, 2).to_i32()
+            samples.push((if v >= 32768 { v - 65536 } else { v }).to_f32() / 32768.0)
+        }
+    } else {
+        for i in 0..size { samples.push((raw[at + i].to_f32() - 128.0) / 128.0) }
+    }
+    Sound.new(channels, rate, samples[..])
+}

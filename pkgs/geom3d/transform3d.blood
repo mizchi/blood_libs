@@ -1,0 +1,44 @@
+/// 位置・向き・大きさ（`core/anim3d/transform3d`）。
+namespace geom3d
+
+@derive(Copy, Eq, Show)
+pub struct Transform3d { at: Vec3, turn: Quat, scale: Vec3 }
+
+@inline(always)
+pub fn Transform3d.new(at: Vec3, turn: Quat, scale: Vec3) -> Transform3d { Transform3d { at: at, turn: turn, scale: scale } }
+@inline(always)
+pub fn Transform3d.placed(at: Vec3) -> Transform3d { Transform3d { at: at, turn: Quat.identity(), scale: Vec3.one() } }
+
+/// 大きさ、向き、位置の順に掛けた行列。
+@inline(always)
+pub fn Transform3d.to_mat4(t: Transform3d) -> Mat4 {
+    let r = t.turn.to_mat4()
+    Mat4 { c0: r.c0 * same(t.scale.x), c1: r.c1 * same(t.scale.y), c2: r.c2 * same(t.scale.z), c3: t.at.wide(1.0) }
+}
+
+@inline
+pub fn Transform3d.lerp(a: Transform3d, b: Transform3d, t: f64) -> Transform3d {
+    Transform3d { at: a.at.lerp(b.at, t), turn: a.turn.slerp(b.turn, t), scale: a.scale.lerp(b.scale, t) }
+}
+
+/// GPU に渡す形。上の3行を、行ごとに4つずつ並べる。最後の行 (0, 0, 0, 1) は省く。
+@inline(always)
+pub fn Mat4.rows(m: Mat4) -> [f32; 12] {
+    let a = std.simd.f64x4.to_array(m.c0)
+    let b = std.simd.f64x4.to_array(m.c1)
+    let c = std.simd.f64x4.to_array(m.c2)
+    let d = std.simd.f64x4.to_array(m.c3);
+    [
+        a[0].to_f32(), b[0].to_f32(), c[0].to_f32(), d[0].to_f32()
+        a[1].to_f32(), b[1].to_f32(), c[1].to_f32(), d[1].to_f32()
+        a[2].to_f32(), b[2].to_f32(), c[2].to_f32(), d[2].to_f32()
+    ]
+}
+
+/// シェーダーの mat4x4 に渡す形。列ごとに並べる。
+pub fn Mat4.columns(m: Mat4) -> [f32; 16] {
+    let a = m.to_array()
+    let out: [f32; 16] = [0.0; 16]
+    for i in 0..16u64 { out[i] = a[i].to_f32() }
+    out
+}

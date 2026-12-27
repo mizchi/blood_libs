@@ -1,0 +1,249 @@
+/// 期待値は `gamedesign/experiments/blood/tools/golden.sh` が kagura から取る。混ぜた結果は、1ビットも違わない。
+namespace game_audio
+
+@overflow(wrap)
+fn hash(xs: [f32]) -> u64 {
+    let h: u64 = 0xcbf29ce484222325
+    for x in xs { h = (h ^ x.to_bits().to_u64()) * 0x100000001b3 }
+    h
+}
+
+/// 向かい合わせに足した値。hash が合わないときに、どのくらい違うかを見る。
+fn weigh(xs: [f32]) -> f64 {
+    let a = 0.0f64
+    for i in 0..xs.len() { a += xs[i].to_f64() * (1 + i * 7 % 13).to_f64() }
+    a
+}
+
+/// 1回分（1/60秒）を混ぜて、`out` に足す。
+fn step(mut m: Mixer, mut out: Vec<f32>) {
+    let block: [f32; 1470] = [0.0; 1470]
+    m.mix(mut block)
+    for x in block { out.push(x) }
+}
+
+fn mixed(quality: Quality) -> Vec<f32> {
+    let m = Mixer.new(44100)
+    m.quality = quality
+    m.gain = 0.75
+    let a = m.add(sample_sound(1, 22050, 1000, 3))
+    let b = m.add(sample_sound(2, 44100, 2500, 11))
+    let c = m.add(sample_sound(1, 44100, 900, 29))
+    let d = m.add(sample_sound(1, 88200, 1300, 47))
+    let e = m.add(sample_sound(1, 22050, 1500, 61))
+    let _ = m.play(a, Play { gain: 0.5, pan: -0.4, looping: true })
+    let once = m.play(b, Play { gain: 0.8, pan: 0.25 })
+    let _ = m.play(c, Play { gain: 0.25, pan: 0.25, looping: true, loop_start: 100, loop_end: 400 })
+    let shaped = m.play(d, Play { gain: 0.7, pan: 1.0, looping: true, shape: .Some(Shape { attack: 0.01, decay: 0.02, sustain: 0.6, release: 0.03 }) })
+    let filtered = m.play(e, Play { gain: 0.9, pan: -1.0, looping: true })
+    m.add_effect(filtered, Effect.lowpass(900.0, 44100, 0.707))
+    m.add_effect(filtered, Effect.highpass(120.0, 44100, 0.707))
+    m.add_effect(filtered, Effect.echo(12.0, 44100, 0.3, 0.5))
+    let out: Vec<f32> = []
+    for tick in 0..10u32 {
+        if tick == 5 { m.let_go(shaped) }
+        step(mut m, mut out)
+    }
+    assert m.voice_count() == 3
+    assert m.state(once) == .Stopped
+    out
+}
+
+test "mixing matches kagura bit for bit" {
+    let nearest = mixed(.Nearest)
+    assert (weigh(nearest) - 19.5403760249028).abs() < 0.001
+    assert hash(nearest) == 12360695364085890578
+    let linear = mixed(.Linear)
+    assert (weigh(linear) - 7.3665927512338385).abs() < 0.001
+    assert hash(linear) == 8756833668607365895
+    let cubic = mixed(.Cubic)
+    assert (weigh(cubic) - 8.825346943805926).abs() < 0.001
+    assert hash(cubic) == 7687176047814672328
+}
+
+/// kagura の `AudioClip` は16ビットで持つので、同じだけ丸める。
+fn clip(channels: u32, frames: u32, seed: u32) -> Sound {
+    let xs = sample_values(channels, frames, seed)
+    for x in mut xs { x = (x * 32767.0).to_i32().to_f32() / 32767.0 }
+    Sound.new(channels, 44100, xs[..])
+}
+
+/// 中央の左右の大きさは、MoonBit の f32 の三角関数だと最後の1ビットがずれる。残りを1ビットまで
+/// 比べられるよう、照合のときだけ同じ値にする。
+fn as_moonbit(mut m: Mixer) {
+    for i in 0..m.tracks.len() {
+        assert m.tracks[i].sides == [f32.from_bits(1060439283), f32.from_bits(1060439283)] || m.tracks[i].sides == CENTER
+        m.tracks[i].sides = CENTER
+    }
+}
+
+const CENTER: [f32; 2] = [0.70710671, 0.70710683]
+
+test "music fades and changes as in kagura" {
+    let m = Mixer.new(44100)
+    let a = m.add(clip(1, 1700, 5))
+    let b = m.add(clip(2, 2100, 17))
+    let k = Music {}
+    let out: Vec<f32> = []
+    k.play(mut m, a, 0.8)
+    as_moonbit(mut m)
+    for tick in 0..60u32 {
+        if tick == 5 { k.fade(mut m, 0.3, 0.2) }
+        if tick == 20 {
+            k.crossfade(mut m, b, 0.25, 0.9)
+            as_moonbit(mut m)
+        }
+        if tick == 45 { k.set_volume(mut m, 0.5) }
+        if tick == 50 { k.fade(mut m, 1.0, 0.1) }
+        k.update(mut m, 735)
+        step(mut m, mut out)
+    }
+    assert m.voice_count() == 1
+    assert (weigh(out) + 62.459750844340306).abs() < 0.001
+    assert hash(out) == 14708424597807471555
+}
+
+test "loudness and side follow the place as in kagura" {
+    let ear = Ear { at: geom3d.Vec3 { x: 1.0, y: 2.0, z: -3.0 }, forward: geom3d.Vec3 { x: 0.3, y: -0.1, z: 1.0 }, up: geom3d.Vec3.unit_y() }
+    let a = 0.0f64
+    let b = 0.0f64
+    for i in 0..24u64 {
+        let f = i.to_f64()
+        let s = Spot {
+            at: geom3d.Vec3 { x: f * 1.7 - 12.0, y: f * 0.3, z: 9.0 - f * 0.9 }, near: 1.5, far: 12.0, rolloff: 0.5 + f * 0.07
+            falloff: if i % 3 == 0 { .Inverse } else if i % 3 == 1 { .Linear } else { .Exponential }
+        }
+        let pair = [s.loudness(ear), s.side(ear)]
+        for j in 0..2u64 {
+            let k = i * 2 + j
+            a += pair[j] * (1 + k * 7 % 13).to_f64()
+            b += pair[j] * pair[j] * (1 + k * 5 % 11).to_f64()
+        }
+    }
+    // kagura は累乗を平方根のくり返しで近似しているので、少しだけ違う。
+    assert (a + 6.468581268685128).abs() < 1.0e-3
+    assert (b - 103.820233865493).abs() < 1.0e-3
+}
+
+fn wav(bits: u32) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let size = 400 * bits / 8
+    put_text(mut out, "RIFF")
+    put(mut out, size + 49, 4)
+    put_text(mut out, "WAVEfmt ")
+    for (value, bytes) in [(16u32, 4u32), (1, 2), (2, 2), (22050, 4), (22050 * 2 * bits / 8, 4), (2 * bits / 8, 2), (bits, 2)] { put(mut out, value, bytes) }
+    // 長さが奇数の区画の後ろには、1バイトの詰め物が入る。
+    put_text(mut out, "LIST")
+    put(mut out, 3, 4)
+    put_text(mut out, "abc")
+    put(mut out, 0, 1)
+    put_text(mut out, "data")
+    put(mut out, size, 4)
+    for i in 0..400u32 { put(mut out, i * 7919 % 65536, bits / 8) }
+    out
+}
+
+fn put(mut to: Vec<u8>, value: u32, bytes: u32) { for i in 0..bytes { to.push(((value >> (i * 8)) & 255).to_u8()) } }
+fn put_text(mut to: Vec<u8>, text: str) {
+    let raw: [u8] = text
+    for b in raw { to.push(b) }
+}
+
+test "WAV files read as in kagura" {
+    for (bits, want) in [(8u32, 5732317802107454053u64), (16, 15188651982385960037)] {
+        let s = Sound.from_wav(wav(bits)[..])?
+        assert s.rate == 22050
+        assert s.frames == 200
+        let samples: Vec<f32> = []
+        for f in 0..200u64 {
+            samples.push(s.left[f + LEAD])
+            samples.push(s.right[f + LEAD])
+        }
+        assert hash(samples) == want
+    }
+}
+
+test "broken WAV files are refused, not read past the end" {
+    let whole = wav(16)
+    for cut in [0u64, 20, 43, 52] { assert (try { let _ = Sound.from_wav(whole[0..cut])?; false } catch { BadSound { .. } => true }) }
+    // 途中で切れていたら、ある分だけ鳴る。
+    let s = Sound.from_wav(whole[0..whole.len() - 100])?
+    assert s.frames == 175
+}
+
+test "long songs keep their pitch" {
+    let m = Mixer.new(48000)
+    let song = m.add(Sound.new(1, 44100, Vec.filled(44100 * 302, 0.0f32)[..]))
+    let v = m.play(song, Play {})
+    let out: Vec<f32> = Vec.filled(96000, 0.0f32)
+    for start in [0.0f64, 10.0, 30.0, 60.0, 120.0, 300.0] {
+        m.seek(v, start)
+        m.mix(mut out.slice_mut(0, 96000))
+        assert (m.position(v) - start - 1.0).abs() < 1.0e-4
+    }
+}
+
+test "effects on both sides of a stereo sound match kagura bit for bit" {
+    let m = Mixer.new(44100)
+    let v = m.play(m.add(sample_sound(2, 44100, 2500, 11)), Play { gain: 0.8, pan: 0.25, looping: true })
+    m.add_effect(v, Effect.lowpass(900.0, 44100, 0.707))
+    m.add_effect(v, Effect.echo(12.0, 44100, 0.3, 0.5))
+    let out: Vec<f32> = []
+    for _ in 0..10u32 { step(mut m, mut out) }
+    assert (weigh(out) + 5.8780965078995).abs() < 0.001
+    assert hash(out) == 738687119798099693
+}
+
+test "a stopped song starts over" {
+    let m = Mixer.new(44100)
+    let v = m.play(m.add(sample_sound(1, 44100, 44100, 5)), Play { keep: true })
+    let out: Vec<f32> = []
+    for _ in 0..30u32 { step(mut m, mut out) }
+    assert m.position(v) == 0.5
+    m.stop(v)
+    assert m.position(v) == 0.0
+    let again: Vec<f32> = []
+    m.resume(v)
+    for _ in 0..30u32 { step(mut m, mut again) }
+    assert again == out
+}
+
+test "a finished voice does not answer for the next one" {
+    let m = Mixer.new(44100)
+    let blip = m.add(sample_sound(1, 44100, 10, 1))
+    let first = m.play(blip, Play {})
+    let out: Vec<f32> = []
+    step(mut m, mut out)
+    assert m.voice_count() == 0
+    let second = m.play(blip, Play { looping: true })
+    assert second.slot == first.slot
+    m.stop(first)
+    assert m.state(first) == .Stopped
+    assert m.state(second) == .Playing
+}
+
+test "cues do not pile up, and come back after a pause" {
+    let m = Mixer.new(44100)
+    let hit = m.add(sample_sound(1, 44100, 2000, 1))
+    let b = Bank {}
+    let cue = b.add(mut m, hit, 0.5)
+    let out: Vec<f32> = []
+    assert b.play(mut m, cue, false) == .Played
+    step(mut m, mut out)
+    assert b.play(mut m, cue, false) == .Suppressed
+    b.set_paused(mut m, true)
+    assert b.playing(m) == 0
+    assert b.play(mut m, cue, true) == .Suppressed
+    let at = m.position(b.voices[0])
+    step(mut m, mut out)
+    b.set_paused(mut m, false)
+    assert b.playing(m) == 1
+    assert m.position(b.voices[0]) == at
+    for _ in 0..3u32 { step(mut m, mut out) }
+    // 鳴り終わっても消えず、もう一度鳴らせる。
+    assert b.playing(m) == 0
+    assert b.play(mut m, cue, false) == .Played
+    b.set_muted(mut m, true)
+    assert b.play(mut m, cue, false) == .Muted
+    assert b.playing(m) == 0
+}
