@@ -160,6 +160,9 @@ WGPUBindGroup kw_texture_group(WGPUDevice device, WGPUBindGroupLayout layout,
     });
 }
 
+/// Blood 側の `POST_NEAREST` と同じ数字。
+enum { POST_NEAREST = 2 };
+
 // 画面全体の処理。各パスは同じ設定とサンプラーを使い、2枚目はブルームかカメラの深度。
 WGPUBindGroupLayout kw_post_layout(WGPUDevice device, uint32_t depth_samples) {
     WGPUBindGroupLayoutEntry entries[4] = {
@@ -172,7 +175,10 @@ WGPUBindGroupLayout kw_post_layout(WGPUDevice device, uint32_t depth_samples) {
     };
     entries[3] = entries[2];
     entries[3].binding = 3;
-    if (depth_samples) {
+    if (depth_samples == POST_NEAREST) {
+        // R32Float は補間できない。
+        entries[3].texture.sampleType = WGPUTextureSampleType_UnfilterableFloat;
+    } else if (depth_samples) {
         entries[3].texture.sampleType = WGPUTextureSampleType_Depth;
         entries[3].texture.multisampled = depth_samples > 1;
     }

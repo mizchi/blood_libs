@@ -45,7 +45,7 @@ r.post_fx = .None
 
 `render_scene` processes the 3D scene before drawing the canvas, keeping the HUD sharp. `render` processes the canvas itself and skips depth effects. Both produce opaque output when enabled. Draws into `Canvas.draw_to` textures are unchanged.
 
-1. The scene renders to a full-resolution RGBA16Float texture. With `ssao` or `fog`, one pass uses the camera depth already drawn by the scene. Four-sample MSAA uses the nearest depth per pixel. SSAO samples eight neighbors within a radius in pixels. Fog uses projected depth from 0 (near) to 1 (far), with `start < end`.
+1. The scene renders to a full-resolution RGBA16Float texture. With `ssao` or `fog`, one pass uses the camera depth already drawn by the scene. Four-sample MSAA uses the nearest depth per pixel. With SSAO, another pass first gathers it into an R32Float texture, because each pixel reads 32 depths. SSAO samples eight neighbors within a radius in pixels. Fog uses projected depth from 0 (near) to 1 (far), with `start < end`.
 2. Positive `bloom_intensity` enables brightness extraction and two nine-tap Gaussian passes at half width and height. Set it to zero to skip all three.
 3. One pass adds the bloom, applies exposure and tone mapping (`.ACES`, `.Reinhard` or `.Linear`), then applies the optional vignette, red hit flash and sRGB conversion. Use `output_srgb` for linear colors going to a non-sRGB display attachment. Set `hit_flash` between 0 and 1.
 4. Optional FXAA smooths edges at full resolution. It defaults to off.

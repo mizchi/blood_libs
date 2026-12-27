@@ -115,6 +115,14 @@ fn z(at: vec2i) -> f32 {
 }
 """
 
+/// `nearest` が先に選んでおいた、一番近い面の深度。
+const NEAREST_DEPTH: str = """
+@group(0) @binding(3) var camera: texture_2d<f32>;
+fn z(at: vec2i) -> f32 {
+  return textureLoad(camera, at, 0).r;
+}
+"""
+
 const DEPTH_SHADER: str = """
 struct DepthParams {
   fog: vec3f, start: f32, end: f32, radius: f32, bias: f32, intensity: f32,
@@ -130,6 +138,17 @@ fn sample_z(pos: vec2f) -> f32 {
   return mix(mix(z(lo), z(vec2i(hi.x, lo.y)), d.x),
              mix(z(vec2i(lo.x, hi.y)), z(hi), d.x), d.y);
 }
+@fragment fn nearest(in: Out) -> @location(0) vec4f {
+  return vec4f(z(vec2i(in.position.xy)), 0.0, 0.0, 1.0);
+}
+fn occluded(uv: vec2f, at: vec2f, depth: f32, i: f32) -> f32 {
+  let h = dot(uv * 1000.0 + i, vec2f(127.1, 311.7));
+  let angle = i * 2.39996 + fract(sin(h) * 43758.5453);
+  let offset = vec2f(cos(angle), sin(angle)) * (p.radius * (i + 1.0) / 8.0);
+  let nearby = sample_z(at + offset);
+  let weight = smoothstep(0.0, 1.0, p.radius / (abs(depth - nearby) + 0.001));
+  return select(0.0, weight, nearby < depth - p.bias);
+}
 @fragment fn atmosphere(in: Out) -> @location(0) vec4f {
   let xy = vec2i(in.position.xy);
   let depth = z(xy);
@@ -139,16 +158,12 @@ fn sample_z(pos: vec2f) -> f32 {
   }
   var c = rgb(in.uv);
   if p.intensity > 0.0 && p.radius > 0.0 {
-    var occlusion = 0.0;
-    for (var i = 0; i < 8; i++) {
-      let fi = f32(i);
-      let h = dot(in.uv * 1000.0 + fi, vec2f(127.1, 311.7));
-      let angle = fi * 2.39996 + fract(sin(h) * 43758.5453);
-      let offset = vec2f(cos(angle), sin(angle)) * (p.radius * (fi + 1.0) / 8.0);
-      let nearby = sample_z(vec2f(xy) + offset);
-      let weight = smoothstep(0.0, 1.0, p.radius / (abs(depth - nearby) + 0.001));
-      occlusion += select(0.0, weight, nearby < depth - p.bias);
-    }
+    // ループにまとめると、Metal での SSAO の時間が 3 割ほど増える。
+    let at = vec2f(xy);
+    let occlusion = occluded(in.uv, at, depth, 0.0) + occluded(in.uv, at, depth, 1.0)
+      + occluded(in.uv, at, depth, 2.0) + occluded(in.uv, at, depth, 3.0)
+      + occluded(in.uv, at, depth, 4.0) + occluded(in.uv, at, depth, 5.0)
+      + occluded(in.uv, at, depth, 6.0) + occluded(in.uv, at, depth, 7.0);
     c *= 1.0 - (occlusion / 8.0) * p.intensity;
   }
   if p.end > p.start {
