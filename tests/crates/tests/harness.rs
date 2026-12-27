@@ -13,12 +13,14 @@ use std::rc::Rc;
 fn the_last_pass_is_returned() {
     for (passes, expected) in [(0, 2), (1, 3), (2, 4), (3, 5), (4, 6), (5, 7)] {
         let calls = Cell::new(0);
-        let mut clock = Clock { passes, ns: 0 };
+        let mut clock = Clock { passes, ns: u64::MAX };
         let last = clock.time(&(), |_| {
+            std::thread::sleep(std::time::Duration::from_micros(10));
             calls.set(calls.get() + 1);
             calls.get()
         });
         assert_eq!(last, expected, "{passes} passes");
+        assert_eq!(clock.ns == 0, passes == 0, "{passes} passes took {} ns", clock.ns);
     }
 }
 
