@@ -95,11 +95,13 @@ fn solid(t: Thing, p: vec3f, n: vec3f, uv: vec2f) -> Solid {
 fn sunlit(world: vec3f) -> f32 {
   let p = f.light_projection * vec4f(world, 1.0);
   let uv = vec2f(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
-  var lit = 0.0;
-  let at = array<vec2f, 4>(vec2f(-0.94, -0.34), vec2f(0.94, 0.34), vec2f(-0.34, 0.94), vec2f(0.34, -0.94));
-  for (var i = 0u; i < 4u; i++) {
-    lit += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + at[i] * f.shadow.y, p.z - f.shadow.x);
-  }
+  // ループと配列にまとめると、Metal での描画時間が 3 割ほど増える。
+  let r = f.shadow.y;
+  let z = p.z - f.shadow.x;
+  let lit = textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2f(-0.94, -0.34) * r, z)
+    + textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2f(0.94, 0.34) * r, z)
+    + textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2f(-0.34, 0.94) * r, z)
+    + textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2f(0.34, -0.94) * r, z);
   let outside = f.shadow.z == 0.0 || any(uv < vec2f(0.0)) || any(uv > vec2f(1.0)) || p.z > 1.0;
   return select(lit * 0.25, 1.0, outside);
 }
