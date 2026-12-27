@@ -14,7 +14,7 @@ assert polygon.triangulate(points).len() == 3
 ## Using the package
 
 ```sh
-blood pkg add github:mizchi/blood_libs@polygon-v0.1.1 --path pkgs/polygon
+blood pkg add github:mizchi/blood_libs@polygon-v0.1.2 --path pkgs/polygon
 ```
 
 In this workspace add `Dep { name: "polygon" }` to your package's `deps`. Run `blood test pkgs/polygon` from the repository root with Blood 0.0.25.

@@ -20,7 +20,7 @@ assert rng.below(1000) == 488
 ## Using the package
 
 ```sh
-blood pkg add github:mizchi/blood_libs@game_loop-v0.1.1 --path pkgs/game_loop
+blood pkg add github:mizchi/blood_libs@game_loop-v0.1.2 --path pkgs/game_loop
 ```
 
 In this workspace add `Dep { name: "game_loop" }` to your package's `deps`. Run `blood test pkgs/game_loop` from the repository root with Blood 0.0.25.

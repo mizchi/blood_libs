@@ -1,1 +1,6 @@
-Package { name: "blas", version: "0.1.0", caps: [], test_caps: [.Scheduler] }
+Package {
+    name: "blas"
+    version: "0.1.2"
+    caps: []
+    test_caps: [.Scheduler]
+}

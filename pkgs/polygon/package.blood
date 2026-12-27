@@ -1,6 +1,6 @@
 Package {
     name: "polygon"
-    version: "0.1.1"
+    version: "0.1.2"
     caps: []
     test_deps: [
         Dep { name: "game_loop" }

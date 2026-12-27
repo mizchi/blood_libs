@@ -1,6 +1,6 @@
 Package {
     name: "gltf_render"
-    version: "0.1.0"
+    version: "0.1.2"
     caps: [.Scheduler]
     ffi: Ffi {}
     deps: [

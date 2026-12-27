@@ -5,7 +5,7 @@ Compute, copies, textures and rendering with Apple's Metal on macOS.
 Covers the parts of the Rust crates [`metal`](https://crates.io/crates/metal) 0.33.0 and [`objc2-metal`](https://crates.io/crates/objc2-metal) 0.3.2 listed below, with an API designed for Blood instead of a copy of the Objective-C one. Written for [Blood](https://blood-lang.org/) 0.0.25. For ready-made kernels see [`metal_mps`](../metal_mps), and for a window [`metal_window`](../metal_window).
 
 ```sh
-blood pkg add github:mizchi/blood_libs@metal-v0.1.0 --path pkgs/metal
+blood pkg add github:mizchi/blood_libs@metal-v0.1.2 --path pkgs/metal
 ```
 
 Add it with `Dep { name: "metal", allow_ffi: true }`. It builds a small Objective-C file, so it needs the Xcode command line tools.
