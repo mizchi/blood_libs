@@ -2,10 +2,10 @@
 
 Multi-dimensional arrays. Slicing and transposing do not copy.
 
-A port of the Rust crate [`ndarray`](https://crates.io/crates/ndarray) 0.17.2. Written for [Blood](https://blood-lang.org/) 0.0.23.
+A port of the Rust crate [`ndarray`](https://crates.io/crates/ndarray) 0.17.2. Written for [Blood](https://blood-lang.org/) 0.0.26.
 
 ```sh
-blood pkg add github:mizchi/blood_libs@ndarray-v0.1.1 --path pkgs/ndarray
+blood pkg add github:mizchi/blood_libs@ndarray-v0.2.0 --path pkgs/ndarray
 ```
 
 ```blood
@@ -27,7 +27,7 @@ How fast the port is when the crate is 1: above 1 it is faster, below 1 slower. 
 
 ## Differences from the crate
 
-At most 6 axes. The matrix product is for `f64` only. In Blood 0.0.23 a function cannot return a view that it made itself.
+At most 6 axes. The matrix product is for `f64` only. Each view borrows its data from the original array. The output elements of `View.map` and `View.fold_axis` must satisfy `std.Storable`.
 
 ## Licence
 

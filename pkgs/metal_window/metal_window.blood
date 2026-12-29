@@ -103,10 +103,14 @@ pub fn Window.poll_events(mut w: Window) -> bool needs { metal.Gpu, Cocoa } {
     let s = State {}
     Cocoa.state(w.raw, mut s)
     if s.width != w.width || s.height != w.height {
-        w.width = s.width
-        w.height = s.height
-        // 大きさが 0 のときは `next` が何も返さない。
-        let _ = try { w.layer.resize(s.width, s.height)? } catch { _ => {} }
+        if (try w.layer.resize(s.width, s.height)).is_ok() {
+            w.width = s.width
+            w.height = s.height
+        } else {
+            // 以前の大きさの画像を返さず、次の poll_events でやり直す。
+            w.width = 0
+            w.height = 0
+        }
     }
     w.minimized = s.minimized != 0
     w.hidden = w.minimized || s.occluded != 0

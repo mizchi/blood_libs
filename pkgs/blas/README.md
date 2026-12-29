@@ -1,6 +1,6 @@
 # blas
 
-Dense, real BLAS operations in Blood 0.0.25. The serial and parallel kernels have no native library dependencies. The [playground DGEMM experiment](https://github.com/mizchi/playground/tree/main/2026-12-20-linalg-lib-design/dgemm) informed the packing and layout design.
+Dense, real BLAS operations in Blood 0.0.26. The serial and parallel kernels have no native library dependencies. The [playground DGEMM experiment](https://github.com/mizchi/playground/tree/main/2026-12-20-linalg-lib-design/dgemm) informed the packing and layout design.
 
 When adding this package with `blood pkg add`, pass `--caps Scheduler` so Blood can check the parallel kernels. Use the same version and capability for `lapack`, `blas_avx512` and `blas_wgpu`. Only calls to parallel routines need a running task pool.
 

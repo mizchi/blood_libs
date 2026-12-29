@@ -1,6 +1,6 @@
 Package {
     name: "autograd_accelerate"
-    version: "0.1.0"
+    version: "0.1.4"
     caps: [.Scheduler]
     deps: [Dep { name: "autograd", caps: [.Scheduler] }]
     ffi: Ffi {

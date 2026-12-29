@@ -1,6 +1,6 @@
 Package {
     name: "wgpu_render"
-    version: "0.1.3"
+    version: "0.1.4"
     caps: []
     ffi: Ffi {}
     deps: [

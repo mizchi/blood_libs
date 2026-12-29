@@ -17,10 +17,10 @@ assert raster.screen.pixels[9] == raster2d.WHITE.bits
 ## Using the package
 
 ```sh
-blood pkg add github:mizchi/blood_libs@raster2d-v0.1.3 --path pkgs/raster2d
+blood pkg add github:mizchi/blood_libs@raster2d-v0.1.4 --path pkgs/raster2d
 ```
 
-In this workspace add `Dep { name: "raster2d" }` to your package's `deps`. Run `blood test pkgs/raster2d` from the repository root with Blood 0.0.25.
+In this workspace add `Dep { name: "raster2d" }` to your package's `deps`. Run `blood test pkgs/raster2d` from the repository root with Blood 0.0.26.
 
 Adapted from the [Blood experiment](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/kagura) for [Kagura](https://github.com/mizchi/kagura).
 

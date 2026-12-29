@@ -2,7 +2,7 @@
 
 Lists, maps and sets that keep their old versions, and share with them every part that has not changed.
 
-A port of the Rust crate [`imbl`](https://crates.io/crates/imbl) 7.1.0. Written for [Blood](https://blood-lang.org/) 0.0.23.
+A port of the Rust crate [`imbl`](https://crates.io/crates/imbl) 7.1.0. Written for [Blood](https://blood-lang.org/) 0.0.26.
 
 ```sh
 blood pkg add github:mizchi/blood_libs@persistent-v0.1.0 --path pkgs/persistent

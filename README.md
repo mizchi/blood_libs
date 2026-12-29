@@ -1,6 +1,6 @@
 # Blood Libs
 
-My personal collection of libraries for [Blood](https://blood-lang.org/) 0.0.25. There are two kinds, chosen in different ways:
+My personal collection of libraries for [Blood](https://blood-lang.org/) 0.0.26. There are two kinds, chosen in different ways:
 
 | | [My picks](#my-picks) | [Ports of the top crates](#ports-of-the-top-crates) |
 |---|---|---|

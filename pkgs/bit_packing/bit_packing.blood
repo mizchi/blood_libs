@@ -294,7 +294,7 @@ priv fn step<V: Row + Copy>(xs: [u32], i: u32, least: V) -> V {
 }
 
 @inline(always)
-priv fn pack_width<V: Row + Copy>(xs: [u32], bits: u32, sorted: Option<(u32, u32)>, mut out: [u8]) {
+priv fn pack_width<V: Row + Copy + std.Storable>(xs: [u32], bits: u32, sorted: Option<(u32, u32)>, mut out: [u8]) {
     let (mask, word) = (Row.splat<V>(0xffff_ffff >> 32 - bits), Row.splat<V>(0))
     if sorted is .Some((before, least)) {
         let least = Row.splat<V>(least)
@@ -335,7 +335,7 @@ priv fn pack_width<V: Row + Copy>(xs: [u32], bits: u32, sorted: Option<(u32, u32
     }
 }
 
-priv fn pack_rows<V: Row + Copy>(xs: [u32], bits: u32, sorted: Option<(u32, u32)>, mut out: [u8]) {
+priv fn pack_rows<V: Row + Copy + std.Storable>(xs: [u32], bits: u32, sorted: Option<(u32, u32)>, mut out: [u8]) {
     match bits {
         1 => pack_width<V>(xs, 1, sorted, mut out)
         2 => pack_width<V>(xs, 2, sorted, mut out)

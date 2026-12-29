@@ -2,10 +2,10 @@
 
 Reads the metrics, names, character map and glyph outlines of TrueType and OpenType fonts.
 
-A port of the Rust crate [`ttf-parser`](https://crates.io/crates/ttf-parser) 0.25.1. Written for [Blood](https://blood-lang.org/) 0.0.23.
+A port of the Rust crate [`ttf-parser`](https://crates.io/crates/ttf-parser) 0.25.1. Written for [Blood](https://blood-lang.org/) 0.0.26.
 
 ```sh
-blood pkg add github:mizchi/blood_libs@ttf-v0.1.3 --path pkgs/ttf
+blood pkg add github:mizchi/blood_libs@ttf-v0.1.4 --path pkgs/ttf
 ```
 
 ```blood

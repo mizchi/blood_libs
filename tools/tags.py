@@ -15,7 +15,7 @@ import re
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = re.compile(r'(?m)^(    version: ")(\d+)\.(\d+)\.(\d+)(")')
+VERSION = re.compile(r'(\bversion: ")(\d+)\.(\d+)\.(\d+)(")')
 
 
 def git(*args):

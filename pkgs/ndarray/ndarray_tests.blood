@@ -10,6 +10,14 @@ test "views slice and turn without copying" {
     assert a.view().slice(1, 0, 3, 2).to_array().elements() == [0, 2, 10, 12]
 }
 
+test "mapping a reversed view and folding its columns keep owned strings" {
+    let a = Array.from_fn([5, 8]) { at => at[0] * 10 + at[1] }
+    let labels = a.view().flip(0).map { x => "cell $x" }
+    let columns = labels.view().fold_axis(0, "", { (s: str, x: str) -> str => "$s/$x" })
+    assert columns.elements()[0] == "/cell 40/cell 30/cell 20/cell 10/cell 0"
+    assert columns.elements()[7] == "/cell 47/cell 37/cell 27/cell 17/cell 7"
+}
+
 test "shapes broadcast" {
     let a = Array.new<u64>([2, 1], [1, 2])?
     let b = Array.new<u64>([3], [10, 20, 30])?

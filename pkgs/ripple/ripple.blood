@@ -71,7 +71,7 @@ pub fn Database.calls<K: Hash + Eq, V>(db: Database<K, V>, key: K) -> u64 {
 
 // 検証中は親に辺を足さない。子の再計算で値が変わらなければ親を再利用する。
 @inline(always)
-priv fn dirty<K: Hash + Eq + Copy + Query<V>, V: Eq + Clone>(mut db: Database<K, V>, i: u64) -> bool fails { Error } {
+priv fn dirty<K: Hash + Eq + Copy + Query<V>, V: Eq + Clone + Storable>(mut db: Database<K, V>, i: u64) -> bool fails { Error } {
     let since = db.memos[i].verified
     if since == 0 { return true }
     for j in 0..db.memos[i].deps.len() {
@@ -91,7 +91,7 @@ priv fn dirty<K: Hash + Eq + Copy + Query<V>, V: Eq + Clone>(mut db: Database<K,
     false
 }
 
-priv fn refresh<K: Hash + Eq + Copy + Query<V>, V: Eq + Clone>(mut db: Database<K, V>, i: u64) fails { Error } {
+priv fn refresh<K: Hash + Eq + Copy + Query<V>, V: Eq + Clone + Storable>(mut db: Database<K, V>, i: u64) fails { Error } {
     if db.memos[i].verified == db.revision { return }
     if db.memos[i].busy { fail .Cycle }
     db.memos[i].busy = true
@@ -118,7 +118,7 @@ priv fn refresh<K: Hash + Eq + Copy + Query<V>, V: Eq + Clone>(mut db: Database<
     db.memos[i].verified = db.revision
 }
 
-pub fn Database.fetch<K: Hash + Eq + Copy + Query<V>, V: Eq + Clone>(mut db: Database<K, V>, key: K) -> V fails { Error } {
+pub fn Database.fetch<K: Hash + Eq + Copy + Query<V>, V: Eq + Clone + Storable>(mut db: Database<K, V>, key: K) -> V fails { Error } {
     let i = if db.ids.lookup(key) is .Some(id) { id } else {
         let id = db.memos.len()
         db.memos.push(Memo { key })

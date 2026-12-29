@@ -32,7 +32,7 @@ def build():
     WORK.mkdir(parents=True)
     shutil.copy(HERE / 'demo.blood', WORK)
     (WORK / 'package.blood').write_text('Package { name: "demo", version: "0.1.0" }\n')
-    (WORK / 'workspace.blood').write_text('Workspace { members: [".", "glue"], toolchain: "0.0.25" }\n')
+    (WORK / 'workspace.blood').write_text('Workspace { members: [".", "glue"], toolchain: "0.0.26" }\n')
     run(tool, 'demo.blood', '--out', 'glue', '--build', *[a for a in sys.argv[1:] if a != '--keep'], cwd=WORK, env=linker())
     run('blood', 'check', cwd=WORK)
     print(f'glue/demo.wasm: {(WORK / "glue/demo.wasm").stat().st_size:,} バイト、glue/demo.js: {(WORK / "glue/demo.js").stat().st_size:,} バイト')
@@ -43,6 +43,7 @@ if '--keep' not in sys.argv:
 (WORK / 'package.json').write_text('{ "type": "module" }\n')
 for name in ('demo.test.mjs', 'types.ts'):
     shutil.copy(HERE / name, WORK)
-print(run('node', '--expose-gc', '--test', 'demo.test.mjs', cwd=WORK).split('# tests')[-1].splitlines()[0].strip(), '件の node のテストが通った')
+# 子プロセスに --expose-gc が引き継がれない Node でも、回収を伴うテストを直接実行する。
+print(run('node', '--expose-gc', '--test-reporter=tap', 'demo.test.mjs', cwd=WORK).split('# tests')[-1].splitlines()[0].strip(), '件の node のテストが通った')
 run('tsc', '--noEmit', '--strict', '--target', 'esnext', '--module', 'nodenext', '--lib', 'esnext,dom', 'types.ts', cwd=WORK)
 print('types.ts の型が合った')

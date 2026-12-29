@@ -59,7 +59,7 @@ def build_blood(world, name, source):
     (folder / name).mkdir(parents=True, exist_ok=True)
     (folder / name / f'{name}.blood').write_text(source)
     (folder / name / 'package.blood').write_text(f'Package {{ name: "{name}", version: "0.1.0", deps: [Dep {{ name: "{name}_wit" }}] }}\n')
-    (folder / 'workspace.blood').write_text(f'Workspace {{ members: ["{name}", "{name}_wit", "{name}_glue"], toolchain: "0.0.25" }}\n')
+    (folder / 'workspace.blood').write_text(f'Workspace {{ members: ["{name}", "{name}_wit", "{name}_glue"], toolchain: "0.0.26" }}\n')
     run(TOOL, HERE / 'calls.wit', '--world', world, '--package', name, '--name', name, '--out', '.', '--build', '--opt', level, cwd=folder, env=env)
     return folder / f'{name}.wasm'
 

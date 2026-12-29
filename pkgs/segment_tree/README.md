@@ -2,10 +2,10 @@
 
 Lists that answer questions about any part of them quickly while the values change: sums, the smallest or largest value, or anything else that can be joined.
 
-A port of the Rust crate [`ac-library-rs`](https://crates.io/crates/ac-library-rs) 0.2.0. Written for [Blood](https://blood-lang.org/) 0.0.23.
+A port of the Rust crate [`ac-library-rs`](https://crates.io/crates/ac-library-rs) 0.2.0. Written for [Blood](https://blood-lang.org/) 0.0.26.
 
 ```sh
-blood pkg add github:mizchi/blood_libs@segment_tree-v0.1.0 --path pkgs/segment_tree
+blood pkg add github:mizchi/blood_libs@segment_tree-v0.2.0 --path pkgs/segment_tree
 ```
 
 ```blood
@@ -25,6 +25,8 @@ t.apply_range(3, 6, segment_tree.Add { value: 100 })
 t.join(0, 10).sum // => 345
 t.join(4, 8).min // => 6
 ```
+
+For a custom `LazySegmentTree<T, F>`, both the values `T` and the pending changes `F` must satisfy `std.Storable` to update or query a range.
 
 <!-- speed -->
 ## Speed

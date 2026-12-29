@@ -22,6 +22,6 @@ assert world.entities_with_tag(ecs.PLAYER) == [id]
 blood pkg add github:mizchi/blood_libs@ecs-v0.1.0 --path pkgs/ecs
 ```
 
-In this workspace add `Dep { name: "ecs" }` to your package's `deps`. Run `blood test pkgs/ecs` from the repository root with Blood 0.0.25.
+In this workspace add `Dep { name: "ecs" }` to your package's `deps`. Run `blood test pkgs/ecs` from the repository root with Blood 0.0.26.
 
 Adapted from the [Blood experiment](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/kagura) for [Kagura](https://github.com/mizchi/kagura).

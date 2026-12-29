@@ -1,6 +1,6 @@
 Package {
     name: "autograd"
-    version: "0.1.0"
+    version: "0.1.4"
     caps: [.Scheduler]
     test_caps: [.Fs]
     deps: [Dep { name: "blas", caps: [.Scheduler] }]

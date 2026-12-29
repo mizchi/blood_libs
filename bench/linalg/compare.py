@@ -35,7 +35,7 @@ def libraries(threads):
 def build(root):
     pkgs = root / 'pkgs'
     pkgs.mkdir()
-    (root / 'workspace.blood').write_text('Workspace { members: ["pkgs/*"], toolchain: "0.0.25" }\n')
+    (root / 'workspace.blood').write_text('Workspace { members: ["pkgs/*"], toolchain: "0.0.26" }\n')
     for name in ('blas', 'lapack', 'blas_avx512'):
         shutil.copytree(ROOT / 'pkgs' / name, pkgs / name)
     shutil.copytree(HERE, pkgs / 'compare_linalg', ignore=shutil.ignore_patterns('*.py', '__pycache__'))

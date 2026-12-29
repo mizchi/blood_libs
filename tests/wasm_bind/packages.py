@@ -28,8 +28,11 @@ def bind(package):
     files = [f for f in sorted(package.glob('*.blood')) if f.name != 'package.blood' and not f.name.endswith('_tests.blood')]
     if not files:
         return None
-    caps = re.search(r'^    caps: \[(.*?)\]', (package / 'package.blood').read_text(), re.M)
+    manifest = (package / 'package.blood').read_text()
+    caps = re.search(r'^    caps: \[(.*?)\]', manifest, re.M)
     extra = [y for c in (caps[1].split(',') if caps else []) if c.strip() for y in ('--caps', c.strip().lstrip('.'))]
+    if re.search(r'^    ffi: Ffi\b', manifest, re.M):
+        extra.append('--allow-ffi')
     out = WORK / 'glue' / package.name
     done = run(TOOL, *files, '--package', package.name, '--skip', '--out', out, *extra, cwd=WORK)
     script, = out.glob('*.js')
@@ -53,7 +56,7 @@ used = re.findall(r"from '\./glue/(\w+)/", (HERE / 'packages.test.mjs').read_tex
 shutil.rmtree(WORK / 'glue', ignore_errors=True)
 shutil.copytree(ROOT / 'pkgs', WORK / 'pkgs', dirs_exist_ok=True)
 shutil.copy(ROOT / 'package.lock', WORK)
-(WORK / 'workspace.blood').write_text('Workspace { members: ["pkgs/*", "glue/*"], toolchain: "0.0.25" }\n')
+(WORK / 'workspace.blood').write_text('Workspace { members: ["pkgs/*", "glue/*"], toolchain: "0.0.26" }\n')
 (WORK / 'package.json').write_text('{ "type": "module" }\n')
 packages = [p for p in sorted((ROOT / 'pkgs').iterdir()) if p.is_dir() and ('--used' not in sys.argv or p.name in used)]
 with concurrent.futures.ThreadPoolExecutor() as pool:
@@ -67,4 +70,4 @@ if '--used' not in sys.argv:
 for name in used:
     build(name)
 shutil.copy(HERE / 'packages.test.mjs', WORK)
-print(run('node', '--test', 'packages.test.mjs', cwd=WORK).stdout.split('# tests')[-1].splitlines()[0].strip(), f'件の node のテストが通った ({", ".join(used)})')
+print(run('node', '--test-reporter=tap', 'packages.test.mjs', cwd=WORK).stdout.split('# tests')[-1].splitlines()[0].strip(), f'件の node のテストが通った ({", ".join(used)})')

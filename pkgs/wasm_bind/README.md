@@ -2,7 +2,7 @@
 
 Calls between Blood and JavaScript, without writing the code in between. It reads the public functions, types and services of Blood files, and writes a JavaScript module and its TypeScript types to go with the WebAssembly module.
 
-It does for Blood what [`wasm-bindgen`](https://crates.io/crates/wasm-bindgen) does for Rust. It is not a port: nothing is taken from that crate, and [the two are compared](#compared-with-wasm-bindgen) below. Written for [Blood](https://blood-lang.org/) 0.0.23.
+It does for Blood what [`wasm-bindgen`](https://crates.io/crates/wasm-bindgen) does for Rust. It is not a port: nothing is taken from that crate, and [the two are compared](#compared-with-wasm-bindgen) below. Written for [Blood](https://blood-lang.org/) 0.0.26.
 
 ```blood
 /// Shapes for a page.
@@ -46,7 +46,7 @@ try { line.add({ x: 1 }) } catch (e) {
 The command needs a program of its own. In a checkout of [the repository](https://github.com/mizchi/blood_libs) that is `just wasm-bind`. In another project, add the package and write this:
 
 ```sh
-blood pkg add github:mizchi/blood_libs@wasm_bind-v0.1.0 --path pkgs/wasm_bind --caps Fs,Process,Stdio
+blood pkg add github:mizchi/blood_libs@wasm_bind-v0.2.0 --path pkgs/wasm_bind --caps Fs,Process,Stdio
 ```
 
 ```blood
@@ -74,6 +74,8 @@ blood run my_tools.bind.main -- shapes.blood --out web --build
 `init()` fetches `shapes.wasm` from beside `shapes.js`. `init({ source })` takes a URL, a `Response`, the bytes or a `WebAssembly.Module` instead, and `initSync({ source })` does without waiting.
 
 A program can also use the package as a library: `wasm_bind.bind(sources, options)` gives the same files as texts.
+
+If the source package declares an FFI, pass `--allow-ffi` or set `Options.allow_ffi` to `true` to grant it on the generated dependency. This permission is off by default. Native libraries still need a WebAssembly implementation to run in the browser.
 
 ## What crosses
 
@@ -106,7 +108,9 @@ These lines in a `///` comment change how something crosses:
 | `@object` | The type is a class though nothing requires it |
 | `@value` | The type is always given as a value. A function that changes one is then refused |
 
-What can't cross is an error that says where and why. With `--skip` it is left out, and the reason is printed. Run on the 152 packages of this repository like that, it writes 1,162 functions, among them all of [`rope`](../rope), [`interner`](../interner) and [`handlebars`](../handlebars). Three reasons account for most of the rest: the function is generic, it changes a list that isn't of plain numbers, or its type keeps a view of the input.
+The generator reads declarations marked `pub`. It skips declarations without an explicit visibility marker and services marked `extern` or `shareable`.
+
+If a function cannot cross, the error gives its location and the reason. With `--skip`, the generator reports the reason and continues. On Blood 0.0.26, `just wasm-bind-test` generated 1,841 exports across 215 packages. Common reasons to skip a function include generic parameters, types defined in other packages and linear types.
 
 ### Objects
 

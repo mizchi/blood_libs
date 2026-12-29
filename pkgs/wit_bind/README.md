@@ -2,7 +2,7 @@
 
 WebAssembly components from Blood. It reads interfaces written in [WIT](https://component-model.bytecodealliance.org/design/wit.html), and writes the Blood types and services for them and the code in between. The finished component runs in Wasmtime, in JavaScript through `jco`, and together with components from other languages.
 
-It does for Blood what [`wit-bindgen`](https://crates.io/crates/wit-bindgen) does for Rust. It is not a port: nothing is taken from that crate, and [the two are compared](#compared-with-wit-bindgen) below. Written for [Blood](https://blood-lang.org/) 0.0.23.
+It does for Blood what [`wit-bindgen`](https://crates.io/crates/wit-bindgen) does for Rust. It is not a port: nothing is taken from that crate, and [the two are compared](#compared-with-wit-bindgen) below. Written for [Blood](https://blood-lang.org/) 0.0.26.
 
 An interface, `wit/notes.wit`:
 

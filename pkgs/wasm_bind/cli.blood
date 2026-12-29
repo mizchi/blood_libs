@@ -1,7 +1,7 @@
 /// The command that writes what lets JavaScript call Blood files, and builds it.
 namespace wasm_bind.cli
 
-priv const USAGE: str = "usage: wasm-bind FILE.blood... --out DIR [--build] [--package NAME] [--caps NAME] [--skip] [--opt 3|z|s] [--wasm-opt]
+priv const USAGE: str = "usage: wasm-bind FILE.blood... --out DIR [--build] [--package NAME] [--caps NAME] [--allow-ffi] [--skip] [--opt 3|z|s] [--wasm-opt]
        wasm-bind --finish FILE.wasm [--opt 3|z|s] [--wasm-opt]
        wasm-bind --list FILE.blood...
 
@@ -11,6 +11,7 @@ Writes into DIR a package that lets JavaScript call the public functions of the 
   --wasm-opt puts the module through `wasm-opt` of Binaryen as well, which makes it smaller and has to be installed
   --package  the package that holds the files, when their namespace doesn't begin with its name
   --caps     something that the package may do, such as Scheduler; once for each
+  --allow-ffi allow the source package to use its declared FFI
   --skip     leaves out the functions that can't cross, and says why
   --finish   completes a module that was built by hand, so that exceptions may pass through it
   --list     only names what the files declare
@@ -42,6 +43,7 @@ priv fn read_args(args: [str]) -> Wanted {
             "--finish" => w.finish = true,
             "--list" => w.list = true,
             "--skip" => w.options.skip = true,
+            "--allow-ffi" => w.options.allow_ffi = true,
             "--out" => w.out = value,
             "--package" => w.options.package = value,
             "--opt" => w.level = value,

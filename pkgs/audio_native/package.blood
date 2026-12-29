@@ -1,7 +1,7 @@
 /// miniaudio（音の出力）のバインディング。装置を開いて音を流す所だけを使う。
 Package {
     name: "audio_native"
-    version: "0.1.3"
+    version: "0.1.4"
     deps: [Dep { name: "game_audio" }]
     caps: []
     ffi: Ffi {

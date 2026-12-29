@@ -4,7 +4,7 @@ Blood services for [wgpu-native v29.0.1.1](https://github.com/gfx-rs/wgpu-native
 
 ## Setup
 
-From this repository, use Blood 0.0.25, Clang, curl, unzip, a Vulkan loader and a driver. On Debian or Ubuntu, the Vulkan packages are `libvulkan1` and `mesa-vulkan-drivers`.
+From this repository, use Blood 0.0.26, Clang, curl, unzip, a Vulkan loader and a driver. On Debian or Ubuntu, the Vulkan packages are `libvulkan1` and `mesa-vulkan-drivers`.
 
 ```sh
 just wgpu-setup

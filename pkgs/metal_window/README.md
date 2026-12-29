@@ -2,10 +2,10 @@
 
 A macOS window to draw in with [`metal`](../metal), with keyboard, mouse and wheel input. It calls AppKit directly, so there is no GLFW to install.
 
-Covers what the Rust crate [`raw-window-metal`](https://crates.io/crates/raw-window-metal) does, and the small part of a window library that a game or a viewer needs. Written for [Blood](https://blood-lang.org/) 0.0.25.
+Covers what the Rust crate [`raw-window-metal`](https://crates.io/crates/raw-window-metal) does, and the small part of a window library that a game or a viewer needs. Written for [Blood](https://blood-lang.org/) 0.0.26.
 
 ```sh
-blood pkg add github:mizchi/blood_libs@metal_window-v0.1.3 --path pkgs/metal_window
+blood pkg add github:mizchi/blood_libs@metal_window-v0.1.4 --path pkgs/metal_window
 ```
 
 Add both `metal` and `metal_window` with `allow_ffi: true`, and [`game_loop`](../game_loop) for the button states.
@@ -26,7 +26,7 @@ fn run(d: metal.Device, q: metal.Queue) needs { metal.Gpu, metal_window.Cocoa } 
 
 - Open windows on the main thread. Elsewhere `open` returns `Error.MainThread`.
 - `open` and `set_size` take points. `width`, `height`, `mouse_x` and `mouse_y` are pixels, twice as many on a Retina display. The drawables follow the size of the window.
-- `next` waits for the display when `vsync` is on. It returns `.None` while the window is minimized. Wait a little before asking again.
+- `next` waits for the display when `vsync` is on. It returns `.None` while the window is minimized or the layer cannot be resized. After a failed resize, `width` and `height` stay at zero until a later poll succeeds.
 - `hidden` is true when nothing of the window can be seen, which includes a locked screen. Frames are then dropped by the system.
 - For fixed updates call `poll_events` once per frame and `capture` once per tick. A key pressed and released between two ticks still counts as one press. Key numbers are those of GLFW, as in [`wgpu_glfw`](../wgpu_glfw).
 - The close button and Command+Q make `poll` return false. The window stays until `close`.

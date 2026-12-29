@@ -1,6 +1,6 @@
 Package {
     name: "character3d"
-    version: "0.1.3"
+    version: "0.1.4"
     caps: []
     deps: [Dep { name: "geom3d" }, Dep { name: "collision3d" }]
 }

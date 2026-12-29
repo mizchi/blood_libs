@@ -52,7 +52,7 @@ def build_blood(source, folder, name='side'):
     folder.mkdir(parents=True, exist_ok=True)
     (folder / f'{name}.blood').write_text(source)
     (folder / 'package.blood').write_text(f'Package {{ name: "{name}", version: "0.1.0" }}\n')
-    (folder / 'workspace.blood').write_text('Workspace { members: [".", "blood"], toolchain: "0.0.25" }\n')
+    (folder / 'workspace.blood').write_text('Workspace { members: [".", "blood"], toolchain: "0.0.26" }\n')
     run(TOOL, f'{name}.blood', '--out', 'blood', '--build', '--opt', level, cwd=folder, env=env)
     return folder / f'blood/{name}.wasm'
 

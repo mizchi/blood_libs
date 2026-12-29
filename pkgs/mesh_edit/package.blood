@@ -1,6 +1,6 @@
 Package {
     name: "mesh_edit"
-    version: "0.1.0"
+    version: "0.1.4"
     caps: []
     deps: [Dep { name: "geom3d" }]
 }

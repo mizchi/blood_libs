@@ -2,10 +2,10 @@
 
 An array that does not touch the heap while it is small (`SmallVec`), and an array with a fixed capacity (`ArrayVec`).
 
-A port of the Rust crates [`smallvec`](https://crates.io/crates/smallvec) 1.16.7, [`tinyvec`](https://crates.io/crates/tinyvec) 1.13.3 and [`arrayvec`](https://crates.io/crates/arrayvec) 0.7.9. Written for [Blood](https://blood-lang.org/) 0.0.25.
+A port of the Rust crates [`smallvec`](https://crates.io/crates/smallvec) 1.16.7, [`tinyvec`](https://crates.io/crates/tinyvec) 1.13.3 and [`arrayvec`](https://crates.io/crates/arrayvec) 0.7.9. Written for [Blood](https://blood-lang.org/) 0.0.26.
 
 ```sh
-blood pkg add github:mizchi/blood_libs@smallvec-v0.2.0 --path pkgs/smallvec
+blood pkg add github:mizchi/blood_libs@smallvec-v0.3.0 --path pkgs/smallvec
 ```
 
 ```blood
@@ -17,7 +17,7 @@ v.spilled() // => true
 v.view_of()[4] // => 4
 ```
 
-For custom backing arrays, implement `Slots.swap_at` to exchange one slot with the supplied value. The built-in arrays support capacities 2, 4, 8, 16 and 32.
+For custom backing arrays, implement `Slots.swap_at` to exchange one slot with the supplied value. `SmallVec.from_slice` requires the backing array to satisfy `std.Storable`. The built-in arrays support capacities 2, 4, 8, 16 and 32.
 
 <!-- speed -->
 ## Speed

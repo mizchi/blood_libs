@@ -226,7 +226,7 @@ priv fn View.order<T>(v: View<T>) -> Vec<u64> {
     out
 }
 
-pub fn View.map<T, U>(v: View<T>, f: T -> U from {}) -> Array<U> {
+pub fn View.map<T, U: std.Storable>(v: View<T>, f: T -> U from {}) -> Array<U> {
     let data: Vec<U> = []
     v.each { x => data.push(f(x)) }
     Array { data: move data, sizes: v.sizes, axes: v.axes }
@@ -261,7 +261,7 @@ pub fn common(a: [u64], b: [u64]) -> Vec<u64> fails { Mismatch } {
 }
 
 /// Folds one axis away, as in a sum over rows.
-pub fn View.fold_axis<T, U: std.Clone>(v: View<T>, axis: u64, start: U, f: (U, T) -> U from {}) -> Array<U> requires axis < v.axes {
+pub fn View.fold_axis<T, U: std.Clone + std.Storable>(v: View<T>, axis: u64, start: U, f: (U, T) -> U from {}) -> Array<U> requires axis < v.axes {
     let rest = v.without(axis)
     let (n, step) = (rest.sizes[rest.inner()], rest.steps[rest.inner()])
     if step != 1 || n < 8 {

@@ -25,7 +25,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-$tmp}
 mkdir "$tmp/pkgs"
-echo 'Workspace { members: ["pkgs/*"], toolchain: "0.0.25" }' > "$tmp/workspace.blood"
+echo 'Workspace { members: ["pkgs/*"], toolchain: "0.0.26" }' > "$tmp/workspace.blood"
 for pkg in "${packages[@]}"; do
     cp -R "pkgs/$pkg" "$tmp/pkgs/"
 done

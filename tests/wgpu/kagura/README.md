@@ -9,7 +9,7 @@ just wgpu-compare ../kagura --rounds 1
 
 The runner uses the Kagura checkout's committed HEAD and the current Blood packages. It builds in a temporary directory, leaving the Kagura checkout unchanged. The MoonBit fixture uses the native renderer's internal API, so changes to that API can require updating the fixture. The first build may download MoonBit packages. Update the local registry with `moon update` if the pinned dependencies are missing.
 
-Use Linux x86_64 with Python 3, Git, tar, MoonBit, Node, Clang, Blood 0.0.25, the [wgpu SDK](../../../pkgs/wgpu) and [GLFW with X11](../../../pkgs/wgpu_glfw). Kagura also links against ALSA and the X11 extensions Xrandr, Xi, Xcursor, Xinerama and Xxf86vm. Unset `DISPLAY` to use Xvfb with xauth. Kagura needs a hidden window for device initialization. To repeat the software Vulkan run, set `VK_ICD_FILENAMES` to your Mesa lavapipe ICD JSON file.
+Use Linux x86_64 with Python 3, Git, tar, MoonBit, Node, Clang, Blood 0.0.26, the [wgpu SDK](../../../pkgs/wgpu) and [GLFW with X11](../../../pkgs/wgpu_glfw). Kagura also links against ALSA and the X11 extensions Xrandr, Xi, Xcursor, Xinerama and Xxf86vm. Unset `DISPLAY` to use Xvfb with xauth. Kagura needs a hidden window for device initialization. To repeat the software Vulkan run, set `VK_ICD_FILENAMES` to your Mesa lavapipe ICD JSON file.
 
 ## Workloads
 

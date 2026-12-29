@@ -14,9 +14,9 @@ assert geom3d.narrow(model.inverse().point(at)) == geom3d.Vec3.zero()
 ## Using the package
 
 ```sh
-blood pkg add github:mizchi/blood_libs@geom3d-v0.1.3 --path pkgs/geom3d
+blood pkg add github:mizchi/blood_libs@geom3d-v0.1.4 --path pkgs/geom3d
 ```
 
-In this workspace add `Dep { name: "geom3d" }` to your package's `deps`. Run `blood test pkgs/geom3d` from the repository root with Blood 0.0.25.
+In this workspace add `Dep { name: "geom3d" }` to your package's `deps`. Run `blood test pkgs/geom3d` from the repository root with Blood 0.0.26.
 
 Adapted from the [Blood experiment](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/kagura) for [Kagura](https://github.com/mizchi/kagura).

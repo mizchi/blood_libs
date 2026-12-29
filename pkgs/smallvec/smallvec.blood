@@ -19,7 +19,7 @@ pub trait Slots<T> {
     fn swap_at(mut s: Self, at: u64, mut x: T)
 }
 
-// 0.0.25 は trait の引数をコールバックに直接貸すと、借用が残るとして拒否する。
+// 0.0.26 は trait の引数をコールバックに直接貸すと、借用が残るとして拒否する。
 // edit の間だけ配列を手元に移す。要素の出し入れは swap_at で直接行う。
 impl<T: std.Default + std.Storable> Slots<T> for [T; 2] {
     fn empty() -> Self { [zero<T>(), zero<T>()] }
@@ -168,7 +168,7 @@ pub struct SmallVec<T, A> { priv inline: ArrayVec<T, A>, priv heap: Vec<T> }
 
 pub fn SmallVec.new<T: std.Default + std.Storable, A: Slots<T>>() -> SmallVec<T, A> { SmallVec { inline: ArrayVec.new(), heap: [] } }
 
-pub fn SmallVec.from_slice<T: std.Default + std.Storable + Clone, A: Slots<T>>(xs: [T]) -> SmallVec<T, A> {
+pub fn SmallVec.from_slice<T: std.Default + std.Storable + Clone, A: Slots<T> + std.Storable>(xs: [T]) -> SmallVec<T, A> {
     let v: SmallVec<T, A> = SmallVec.new()
     v.extend(xs)
     v

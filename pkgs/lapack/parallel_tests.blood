@@ -95,7 +95,7 @@ test "parallel refinement retries FP64 after range or pivot loss and propagates 
             assert x.path == .Fallback && x.residual < 16.0
         }
         a[s.index(40, 40)] = 0.0
-        let rejected = try { let _ = solve_parallel(s.bind(a[..]), r.bind(b[..]), .Mixed(6), 4)?; false } catch { blas.Error.Singular(40) => true, _ => false }
+        let rejected = try { let _ = solve_parallel(s.bind(a[..]), r.bind(b[..]), .Mixed(6), 4)?; false } catch { blas.Error.Singular(40) => true, _ => ? }
         assert rejected
     }
 }

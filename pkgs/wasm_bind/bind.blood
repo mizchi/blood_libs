@@ -25,6 +25,8 @@ pub struct Options {
     skip: bool = false
     /// What the package may do besides computing, such as `Scheduler`, when it asks for that.
     caps: Vec<str> = []
+    /// Allow the source package to use its declared FFI.
+    allow_ffi: bool = false
 }
 
 /// The place `at` in `sources[source]`, with `reason`.
@@ -92,11 +94,12 @@ pub fn bind(sources: [Source], options: Options = Options {}) -> Output fails { 
     let package = "${name}_wasm"
     let from = std.text.join([last_part(s.path) for s in sources], ", ")
     let caps = std.text.join([".$c" for c in options.caps], ", ")
+    let ffi = if options.allow_ffi { ", allow_ffi: true" } else { "" }
     let g = Glue { module: move m }
     let glue = write_glue(mut g, package, from)
     Output {
         package: package.clone()
-        manifest: "// Written by wasm_bind from $from.\nPackage {\n    name: \"$package\"\n    version: \"0.1.0\"\n    caps: [$caps]\n    deps: [Dep { name: \"$home\", caps: [$caps] }]\n    ffi: Ffi { symbols: [\"bg_*\", \"js_*\"], common: Link { ld_flags: [\"--allow-undefined\"] } }\n}\n"
+        manifest: "// Written by wasm_bind from $from.\nPackage {\n    name: \"$package\"\n    version: \"0.1.0\"\n    caps: [$caps]\n    deps: [Dep { name: \"$home\", caps: [$caps]$ffi }]\n    ffi: Ffi { symbols: [\"bg_*\", \"js_*\"], common: Link { ld_flags: [\"--allow-undefined\"] } }\n}\n"
         glue
         script: write_script(g, name, from)
         types: write_types(g, from)

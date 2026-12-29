@@ -37,7 +37,7 @@ def one(line):
     os.makedirs(here)
     for kind in ('wit', 'user', 'glue'):
         shutil.copytree(f'{work}/{name}_{kind}', f'{here}/{name}_{kind}')
-    open(f'{here}/workspace.blood', 'w').write(f'Workspace {{ members: ["{name}_wit", "{name}_user", "{name}_glue"], toolchain: "0.0.25" }}\n')
+    open(f'{here}/workspace.blood', 'w').write(f'Workspace {{ members: ["{name}_wit", "{name}_user", "{name}_glue"], toolchain: "0.0.26" }}\n')
     pick = ['--world', *world] if world else []
     steps = [
         [tool, path, '--name', name, '--package', f'{name}_user', '--all-features', *pick, '--out', here, '--build', '--opt', 'z'],

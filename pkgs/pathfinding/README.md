@@ -18,9 +18,9 @@ assert reach.contains(4) && !reach.contains(5)
 ## Using the package
 
 ```sh
-blood pkg add github:mizchi/blood_libs@pathfinding-v0.1.3 --path pkgs/pathfinding
+blood pkg add github:mizchi/blood_libs@pathfinding-v0.1.4 --path pkgs/pathfinding
 ```
 
-In this workspace add `Dep { name: "pathfinding" }` to your package's `deps`. Run `blood test pkgs/pathfinding` from the repository root with Blood 0.0.25.
+In this workspace add `Dep { name: "pathfinding" }` to your package's `deps`. Run `blood test pkgs/pathfinding` from the repository root with Blood 0.0.26.
 
 Adapted from the [Blood experiment](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/kagura) for [Kagura](https://github.com/mizchi/kagura).

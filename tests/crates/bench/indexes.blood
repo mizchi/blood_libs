@@ -476,7 +476,7 @@ fn indexes(op: str, i: [Input], mut c: Clock, mut o: Out) -> bool {
         "louds.build" => time(mut c, i) { i => louds_trie(i.ss) }.for_each("") { key, x => o.bytes(key); o.num(x + 0) }
         "louds.get" => o.num(time(mut c, [(louds_trie(i[0].ss), i[0].ss.clone())]) { p =>
             let sum = 0u64
-            for s in p.1 { sum = mix(sum, match p.0.get_view(s) { .Some(x) => x.to_owned(), .None => 7 }) }
+            for s in p.1 { sum = mix(sum, p.0.get_view(s) ?? 7) }
             sum
         })
         "louds.prefixes" => o.num(time(mut c, [(louds_trie(i[0].ss), i[0].s.clone())]) { p =>

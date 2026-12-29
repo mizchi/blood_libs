@@ -2,10 +2,10 @@
 
 Keeps derived values up to date, and recomputes only what a change can affect. A port of the MoonBit library [mizchi/ripple](https://github.com/mizchi/ripple) 0.1.4.
 
-Written for [Blood](https://blood-lang.org/) 0.0.23. The `just` commands here run in a checkout of [the repository](https://github.com/mizchi/blood_libs).
+Written for [Blood](https://blood-lang.org/) 0.0.26. The `just` commands here run in a checkout of [the repository](https://github.com/mizchi/blood_libs).
 
 ```sh
-blood pkg add github:mizchi/blood_libs@ripple-v0.1.0 --path pkgs/ripple
+blood pkg add github:mizchi/blood_libs@ripple-v0.2.0 --path pkgs/ripple
 ```
 
 ```blood
@@ -29,6 +29,8 @@ let _ = db.set(.Count, 3)?
 db.fetch(.Total)? // => 360
 db.calls(.Total) // => 1
 ```
+
+`Database.fetch` caches the result of each query. Its value type must satisfy `Eq`, `Clone` and `std.Storable`.
 
 ## Seeing how much ripple recomputes
 

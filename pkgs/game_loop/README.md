@@ -20,10 +20,10 @@ assert rng.below(1000) == 488
 ## Using the package
 
 ```sh
-blood pkg add github:mizchi/blood_libs@game_loop-v0.1.3 --path pkgs/game_loop
+blood pkg add github:mizchi/blood_libs@game_loop-v0.1.4 --path pkgs/game_loop
 ```
 
-In this workspace add `Dep { name: "game_loop" }` to your package's `deps`. Run `blood test pkgs/game_loop` from the repository root with Blood 0.0.25.
+In this workspace add `Dep { name: "game_loop" }` to your package's `deps`. Run `blood test pkgs/game_loop` from the repository root with Blood 0.0.26.
 
 Adapted from the [Blood experiment](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/kagura) for [Kagura](https://github.com/mizchi/kagura).
 

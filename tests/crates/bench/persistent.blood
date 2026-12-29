@@ -19,7 +19,7 @@ fn persistent(op: str, i: [Input], mut c: Clock, mut o: Out) -> bool {
         })
         "persistent.list_get" => o.num(time(mut c, [(numbered(100000), i[0].xs.clone())]) { p =>
             let sum = 0u64
-            for x in p.1 { sum = mix(sum, match p.0.get_view(x) { .Some(y) => y.to_owned(), .None => 0 }) }
+            for x in p.1 { sum = mix(sum, p.0.get_view(x) ?? 0) }
             sum
         })
         "persistent.list_edit" => o.nums(time(mut c, [(numbered(20000), i[0].xs.clone())]) { p =>
@@ -53,7 +53,7 @@ fn persistent(op: str, i: [Input], mut c: Clock, mut o: Out) -> bool {
         }, mut o)
         "persistent.sorted_get" => o.num(time(mut c, [(sorted_of(i[0].xs), i[0].xs.clone())]) { p =>
             let sum = 0u64
-            for x in p.1 { sum = mix(sum, match p.0.get_view(x ^ (x & 1)) { .Some(v) => v.to_owned(), .None => 7 }) }
+            for x in p.1 { sum = mix(sum, p.0.get_view(x ^ (x & 1)) ?? 7) }
             sum
         })
         "persistent.sorted_remove" => o.num(time(mut c, [(sorted_of(i[0].xs), i[0].xs.clone())]) { p =>
@@ -101,7 +101,7 @@ fn persistent(op: str, i: [Input], mut c: Clock, mut o: Out) -> bool {
         }.to_vec(), mut o)
         "persistent.hash_get" => o.num(time(mut c, [(hash_of(i[0].xs), i[0].xs.clone())]) { p =>
             let sum = 0u64
-            for x in p.1 { sum = mix(sum, match p.0.get_view(x ^ (x & 1)) { .Some(v) => v.to_owned(), .None => 7 }) }
+            for x in p.1 { sum = mix(sum, p.0.get_view(x ^ (x & 1)) ?? 7) }
             sum
         })
         "persistent.hash_remove" => o.num(time(mut c, [(hash_of(i[0].xs), i[0].xs.clone())]) { p =>

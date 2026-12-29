@@ -2,10 +2,10 @@
 
 Trains small models on the CPU: reverse-mode differentiation of FP32 matrices, the two kinds of layer of Qwen3.5 (Gated DeltaNet and softmax attention), and the Muon and AdamW optimizers.
 
-Written here, for [Blood](https://blood-lang.org/) 0.0.25. The matrix products come from [`blas`](../blas), or from Apple's Accelerate through [`autograd_accelerate`](../autograd_accelerate).
+Written here, for [Blood](https://blood-lang.org/) 0.0.26. The matrix products come from [`blas`](../blas), or from Apple's Accelerate through [`autograd_accelerate`](../autograd_accelerate).
 
 ```sh
-blood pkg add github:mizchi/blood_libs@autograd-v0.1.0 --path pkgs/autograd
+blood pkg add github:mizchi/blood_libs@autograd-v0.1.4 --path pkgs/autograd
 ```
 
 Add `blas` and `autograd` with `--caps Scheduler`, which `blas` asks for because of its parallel routines. Training itself runs without a task pool.

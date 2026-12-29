@@ -2,10 +2,10 @@
 
 Matrix products, Gaussian blur and image scaling with the kernels that Apple tunes for each of its GPUs (Metal Performance Shaders).
 
-Covers these kernels of the Rust crate [`objc2-metal-performance-shaders`](https://crates.io/crates/objc2-metal-performance-shaders) 0.3.2, on top of [`metal`](../metal). Written for [Blood](https://blood-lang.org/) 0.0.25.
+Covers these kernels of the Rust crate [`objc2-metal-performance-shaders`](https://crates.io/crates/objc2-metal-performance-shaders) 0.3.2, on top of [`metal`](../metal). Written for [Blood](https://blood-lang.org/) 0.0.26.
 
 ```sh
-blood pkg add github:mizchi/blood_libs@metal_mps-v0.1.3 --path pkgs/metal_mps
+blood pkg add github:mizchi/blood_libs@metal_mps-v0.1.4 --path pkgs/metal_mps
 ```
 
 Add both `metal` and `metal_mps` with `allow_ffi: true`.

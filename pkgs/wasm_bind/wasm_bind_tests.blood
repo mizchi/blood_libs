@@ -77,6 +77,8 @@ test "使う部品だけを書く" {
 test "書いたパッケージの名前と、元のパッケージへの依存" {
     let out = one("pub fn f() {}")?
     assert out.package == "demo_wasm" && out.manifest.contains("Dep { name: \"demo\", caps: [] }") && out.glue.contains("namespace demo_wasm\n")
+    let native = one("pub fn f() {}", Options { caps: ["Scheduler"], allow_ffi: true })?
+    assert native.manifest.contains("Dep { name: \"demo\", caps: [.Scheduler], allow_ffi: true }")
     let nested = bind([Source { path: "a.blood", text: "namespace shop.cart\npub fn f() {}" }], Options { package: "store" })?
     assert nested.package == "shop_cart_wasm" && nested.manifest.contains("Dep { name: \"store\", caps: [] }") && nested.glue.contains("shop.cart.f()")
 }

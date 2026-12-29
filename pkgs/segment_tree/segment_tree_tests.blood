@@ -47,6 +47,21 @@ test "whole ranges change at once" {
     assert m.join(0, 4).max == 6 && m.all().sum == 26 && m.max_right(1) { x => x.max < 7 } == 4 && m.min_left(5) { x => x.sum < 14 } == 3
 }
 
+test "pending changes reach point and range queries on uneven trees" {
+    for n in 1u64..18 {
+        let t: LazySegmentTree<Stats, Add> = LazySegmentTree.from_vec([Stats.of(0) for _ in 0..n])
+        t.apply_range(0, n, Add { value: 2 })
+        t.apply_range(n / 2, n, Add { value: 3 })
+        t.set(n - 1, Stats.of(7))
+        for i in 0..n {
+            let x = if i == n - 1 { 7i64 } else if i < n / 2 { 2 } else { 5 }
+            assert t.get(i) == Stats.of(x)
+        }
+        assert t.join(0, n / 2).sum == 2 * (n / 2).to_i64()
+        assert t.join(n / 2, n).sum == 5 * (n - n / 2).to_i64() + 2
+    }
+}
+
 test "sums that can be taken away" {
     let t: Fenwick<u64> = Fenwick.from_vec([2, 0, 5, 1])
     t.add(3, 4)

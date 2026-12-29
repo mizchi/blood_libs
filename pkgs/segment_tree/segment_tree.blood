@@ -217,31 +217,36 @@ priv fn LazySegmentTree.pull<T: Monoid, F>(mut t: LazySegmentTree<T, F>, i: u64)
 // 節の全体に変更をかける。下の節の分は changes に覚えておき、下へ行くときに渡す。この節の下には葉が 1 << level 個ある。
 @inline(always)
 @overflow(wrap)
-priv fn hit<T: Monoid, F: Monoid + Action<T>>(mut nodes: [T], mut changes: [F], len: u64, i: u64, level: u64, change: F) {
+priv fn LazySegmentTree.hit<T: Monoid, F: Monoid + Action<T>>(mut t: LazySegmentTree<T, F>, i: u64, level: u64, change: F) {
     // この節の下にある値の数。列の後ろに足した分は数えない。
-    let (start, size) = ((i << level) - changes.len(), 1u64 << level)
-    let count = if start + size <= len { size } else { std.num.max(start, len) - start }
-    let x = Action.apply<F>(change, nodes[i], count)
-    nodes[i] = move x
-    if level > 0 { let both = Monoid.join<F>(changes[i], change); changes[i] = move both }
+    let (start, size) = ((i << level) - t.size, 1u64 << level)
+    let count = if start + size <= t.len { size } else { std.num.max(start, t.len) - start }
+    let x = Action.apply<F>(change, t.nodes[i], count)
+    t.nodes[i] = move x
+    if level > 0 { let both = Monoid.join<F>(t.changes[i], change); t.changes[i] = move both }
 }
 // 高さ level の節の変更を、すぐ下の 2 つへ渡す。
 @inline(always)
 @overflow(wrap)
-priv fn hand_down<T: Monoid, F: Monoid + Action<T> + Storable>(mut nodes: [T], mut changes: [F], len: u64, i: u64, level: u64) {
-    let change = std.mem.replace(mut changes[i], Monoid.identity<F>())
-    hit(mut nodes, mut changes, len, 2 * i, level - 1, change)
-    hit(mut nodes, mut changes, len, 2 * i + 1, level - 1, change)
+priv fn LazySegmentTree.hand_down<T: Monoid + Storable, F: Monoid + Action<T> + Storable>(mut t: LazySegmentTree<T, F>, i: u64, level: u64) {
+    let change = std.mem.replace(mut t.changes[i], Monoid.identity<F>())
+    t.hit(2 * i, level - 1, change)
+    t.hit(2 * i + 1, level - 1, change)
 }
-priv fn LazySegmentTree.push_down<T: Monoid, F: Monoid + Action<T> + Storable>(mut t: LazySegmentTree<T, F>, i: u64) {
-    hand_down(mut t.nodes.view_of_mut(), mut t.changes.view_of_mut(), t.len, i, t.levels + i.leading_zeros() - 63)
+priv fn LazySegmentTree.push_down<T: Monoid + Storable, F: Monoid + Action<T> + Storable>(mut t: LazySegmentTree<T, F>, i: u64) {
+    t.hand_down(i, t.levels + i.leading_zeros() - 63)
 }
 
 // 葉までの途中の変更を、すべて下へ渡す。
-priv fn LazySegmentTree.open<T: Monoid, F: Monoid + Action<T> + Storable>(mut t: LazySegmentTree<T, F>, leaf: u64) { for k in 0..t.levels { t.push_down(leaf >> (t.levels - k)) } }
+priv fn LazySegmentTree.open<T: Monoid + Storable, F: Monoid + Action<T> + Storable>(mut t: LazySegmentTree<T, F>, leaf: u64) {
+    for k in 0..t.levels {
+        let level = t.levels - k
+        t.hand_down(leaf >> level, level)
+    }
+}
 
-pub fn LazySegmentTree.get<T: Monoid, F: Monoid + Action<T> + Storable>(mut t: LazySegmentTree<T, F>, i: u64) -> view T from { t } requires i < t.len { t.open(t.size + i); t.nodes[t.size + i] }
-pub fn LazySegmentTree.set<T: Monoid, F: Monoid + Action<T> + Storable>(mut t: LazySegmentTree<T, F>, i: u64, move x: T) requires i < t.len {
+pub fn LazySegmentTree.get<T: Monoid + Storable, F: Monoid + Action<T> + Storable>(mut t: LazySegmentTree<T, F>, i: u64) -> view T from { t } requires i < t.len { t.open(t.size + i); t.nodes[t.size + i] }
+pub fn LazySegmentTree.set<T: Monoid + Storable, F: Monoid + Action<T> + Storable>(mut t: LazySegmentTree<T, F>, i: u64, move x: T) requires i < t.len {
     let at = t.size + i
     t.open(at)
     t.nodes[at] = move x
@@ -249,43 +254,41 @@ pub fn LazySegmentTree.set<T: Monoid, F: Monoid + Action<T> + Storable>(mut t: L
 }
 
 /// Changes one value.
-pub fn LazySegmentTree.apply<T: Monoid, F: Monoid + Action<T> + Storable>(mut t: LazySegmentTree<T, F>, i: u64, change: F) requires i < t.len { t.apply_range(i, i + 1, change) }
+pub fn LazySegmentTree.apply<T: Monoid + Storable, F: Monoid + Action<T> + Storable>(mut t: LazySegmentTree<T, F>, i: u64, change: F) requires i < t.len { t.apply_range(i, i + 1, change) }
 
 /// Changes all values from `from` up to but not including `to`.
 @overflow(wrap)
-pub fn LazySegmentTree.apply_range<T: Monoid, F: Monoid + Action<T> + Storable>(mut t: LazySegmentTree<T, F>, from: u64, to: u64, change: F) requires from <= to && to <= t.len {
+pub fn LazySegmentTree.apply_range<T: Monoid + Storable, F: Monoid + Action<T> + Storable>(mut t: LazySegmentTree<T, F>, from: u64, to: u64, change: F) requires from <= to && to <= t.len {
     if from == to { return }
     t.open_ends(from, to)
-    let (first, last, len, levels) = (t.size + from, t.size + to, t.len, t.levels)
-    let (nodes, changes) = (t.nodes.view_of_mut(), t.changes.view_of_mut())
+    let (first, last) = (t.size + from, t.size + to)
     let (a, b, level) = (first, last, 0u64)
     while a < b {
-        if a % 2 == 1 { hit(mut nodes, mut changes, len, a, level, change); a += 1 }
-        if b % 2 == 1 { b -= 1; hit(mut nodes, mut changes, len, b, level, change) }
+        if a % 2 == 1 { t.hit(a, level, change); a += 1 }
+        if b % 2 == 1 { b -= 1; t.hit(b, level, change) }
         a /= 2
         b /= 2
         level += 1
     }
-    for k in 1..levels + 1 {
-        if first >> k << k != first { let i = first >> k; let x = Monoid.join(nodes[2 * i], nodes[2 * i + 1]); nodes[i] = move x }
-        if last >> k << k != last { let i = (last - 1) >> k; let x = Monoid.join(nodes[2 * i], nodes[2 * i + 1]); nodes[i] = move x }
+    for k in 1..t.levels + 1 {
+        if first >> k << k != first { t.pull(first >> k) }
+        if last >> k << k != last { t.pull((last - 1) >> k) }
     }
 }
 
 // 範囲の両端が節の途中にあるときだけ、その節の変更を下へ渡す。
 @overflow(wrap)
-priv fn LazySegmentTree.open_ends<T: Monoid, F: Monoid + Action<T> + Storable>(mut t: LazySegmentTree<T, F>, from: u64, to: u64) {
-    let (first, last, len, level) = (t.size + from, t.size + to, t.len, t.levels)
-    let (nodes, changes) = (t.nodes.view_of_mut(), t.changes.view_of_mut())
+priv fn LazySegmentTree.open_ends<T: Monoid + Storable, F: Monoid + Action<T> + Storable>(mut t: LazySegmentTree<T, F>, from: u64, to: u64) {
+    let (first, last, level) = (t.size + from, t.size + to, t.levels)
     while level > 0 {
-        if first >> level << level != first { hand_down(mut nodes, mut changes, len, first >> level, level) }
-        if last >> level << level != last { hand_down(mut nodes, mut changes, len, (last - 1) >> level, level) }
+        if first >> level << level != first { t.hand_down(first >> level, level) }
+        if last >> level << level != last { t.hand_down((last - 1) >> level, level) }
         level -= 1
     }
 }
 
 /// All values from `from` up to but not including `to`, joined from left to right.
-pub fn LazySegmentTree.join<T: Monoid, F: Monoid + Action<T> + Storable>(mut t: LazySegmentTree<T, F>, from: u64, to: u64) -> T requires from <= to && to <= t.len {
+pub fn LazySegmentTree.join<T: Monoid + Storable, F: Monoid + Action<T> + Storable>(mut t: LazySegmentTree<T, F>, from: u64, to: u64) -> T requires from <= to && to <= t.len {
     let (left, right) = (Monoid.identity<T>(), Monoid.identity<T>())
     if from == to { return left }
     t.open_ends(from, to)
@@ -304,7 +307,7 @@ pub fn LazySegmentTree.all<T, F>(t: LazySegmentTree<T, F>) -> view T from { t } 
 
 /// The furthest `to` for which `holds(join(from, to))` is true. See `SegmentTree.max_right`.
 @inline
-pub fn LazySegmentTree.max_right<T: Monoid, F: Monoid + Action<T> + Storable>(mut t: LazySegmentTree<T, F>, from: u64, holds: |T| -> bool) -> u64 requires from <= t.len {
+pub fn LazySegmentTree.max_right<T: Monoid + Storable, F: Monoid + Action<T> + Storable>(mut t: LazySegmentTree<T, F>, from: u64, holds: |T| -> bool) -> u64 requires from <= t.len {
     if from == t.len { return from }
     t.open(t.size + from)
     let (at, sum, down) = (t.size + from, Monoid.identity<T>(), false)
@@ -323,7 +326,7 @@ pub fn LazySegmentTree.max_right<T: Monoid, F: Monoid + Action<T> + Storable>(mu
 
 /// The furthest `from` for which `holds(join(from, to))` is true. See `SegmentTree.max_right`.
 @inline
-pub fn LazySegmentTree.min_left<T: Monoid, F: Monoid + Action<T> + Storable>(mut t: LazySegmentTree<T, F>, to: u64, holds: |T| -> bool) -> u64 requires to <= t.len {
+pub fn LazySegmentTree.min_left<T: Monoid + Storable, F: Monoid + Action<T> + Storable>(mut t: LazySegmentTree<T, F>, to: u64, holds: |T| -> bool) -> u64 requires to <= t.len {
     if to == 0 { return 0 }
     t.open(t.size + to - 1)
     let (at, sum, down) = (t.size + to, Monoid.identity<T>(), false)

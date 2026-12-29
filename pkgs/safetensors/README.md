@@ -2,10 +2,10 @@
 
 Reads and writes [safetensors](https://github.com/huggingface/safetensors), the format in which Hugging Face and PyTorch exchange the weights of models.
 
-After the Rust crate [`safetensors`](https://crates.io/crates/safetensors) 0.8.0. Written for [Blood](https://blood-lang.org/) 0.0.25.
+After the Rust crate [`safetensors`](https://crates.io/crates/safetensors) 0.8.0. Written for [Blood](https://blood-lang.org/) 0.0.26.
 
 ```sh
-blood pkg add github:mizchi/blood_libs@safetensors-v0.1.0 --path pkgs/safetensors
+blood pkg add github:mizchi/blood_libs@safetensors-v0.1.4 --path pkgs/safetensors
 ```
 
 ```blood

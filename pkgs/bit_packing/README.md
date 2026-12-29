@@ -2,10 +2,10 @@
 
 Lists of small numbers in as few bits as the largest one needs, packed and unpacked in blocks with SIMD. It is made for the sorted lists of numbers in a search index.
 
-A port of the Rust crate [`bitpacking`](https://crates.io/crates/bitpacking) 0.9.3. Written for [Blood](https://blood-lang.org/) 0.0.23.
+A port of the Rust crate [`bitpacking`](https://crates.io/crates/bitpacking) 0.9.3. Written for [Blood](https://blood-lang.org/) 0.0.26.
 
 ```sh
-blood pkg add github:mizchi/blood_libs@bit_packing-v0.1.0 --path pkgs/bit_packing
+blood pkg add github:mizchi/blood_libs@bit_packing-v0.1.1 --path pkgs/bit_packing
 ```
 
 ```blood

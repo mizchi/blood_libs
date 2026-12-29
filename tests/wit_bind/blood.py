@@ -32,7 +32,7 @@ def build():
     world = source.stem if re.search(rf"\bworld {source.stem}\b(?!-)", wit) else source.stem.split("-")[0]
     (work / "guest" / "guest.blood").write_text(text)
     (work / "guest" / "package.blood").write_text('Package { name: "guest", version: "0.1.0", deps: [Dep { name: "guest_wit" }] }\n')
-    (work / "workspace.blood").write_text('Workspace { members: ["guest", "guest_wit", "guest_glue"], toolchain: "0.0.25" }\n')
+    (work / "workspace.blood").write_text('Workspace { members: ["guest", "guest_wit", "guest_glue"], toolchain: "0.0.26" }\n')
     run(os.environ["WIT_BIND"], source.parent if (source.parent / "deps").is_dir() else source.parent / "test.wit", "--out", work, "--world", world,
         "--package", "guest", "--name", "guest", "--build", "--opt", os.environ.get("OPT", "z"), *extra, cwd=work)
     shutil.copyfile(work / "guest.wasm", out)

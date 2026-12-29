@@ -158,7 +158,7 @@ test "a sorted map behaves like a sorted vector, in every version" {
                     let j = k % kept.len()
                     let (a, b) = (kept[i].1.clone(), kept[j].1.clone())
                     let seen: Vec<(u64, Option<u64>, Option<u64>)> = []
-                    m.diff(kept[i].0, kept[j].0) { change => seen.push(match change { .Added(k, v) => (k.to_owned(), .None, .Some(v.to_owned())), .Removed(k, v) => (k.to_owned(), .Some(v.to_owned()), .None), .Changed(k, v, w) => (k.to_owned(), .Some(v.to_owned()), .Some(w.to_owned())) }) }?
+                    m.diff(kept[i].0, kept[j].0) { change => seen.push(parts(change)) }?
                     let want: Vec<(u64, Option<u64>, Option<u64>)> = []
                     let (p, q) = (0u64, 0u64)
                     while p < a.len() || q < b.len() {
@@ -303,7 +303,7 @@ test "a hash map behaves like a sorted map, in every version" {
 }
 
 priv fn parts(change: Change<u64, u64>) -> (u64, Option<u64>, Option<u64>) {
-    match change { .Added(k, v) => (k.to_owned(), .None, .Some(v.to_owned())), .Removed(k, v) => (k.to_owned(), .Some(v.to_owned()), .None), .Changed(k, v, w) => (k.to_owned(), .Some(v.to_owned()), .Some(w.to_owned())) }
+    match change { .Added(k, v) => (k, .None, .Some(v)), .Removed(k, v) => (k, .Some(v), .None), .Changed(k, v, w) => (k, .Some(v), .Some(w)) }
 }
 
 // どのキーもハッシュが同じ。

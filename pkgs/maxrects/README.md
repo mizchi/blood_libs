@@ -14,9 +14,9 @@ assert bin.insert(2, 4) == .Some((6, 0))
 ## Using the package
 
 ```sh
-blood pkg add github:mizchi/blood_libs@maxrects-v0.1.3 --path pkgs/maxrects
+blood pkg add github:mizchi/blood_libs@maxrects-v0.1.4 --path pkgs/maxrects
 ```
 
-In this workspace add `Dep { name: "maxrects" }` to your package's `deps`. Run `blood test pkgs/maxrects` from the repository root with Blood 0.0.25.
+In this workspace add `Dep { name: "maxrects" }` to your package's `deps`. Run `blood test pkgs/maxrects` from the repository root with Blood 0.0.26.
 
 Adapted from the [Blood experiment](https://github.com/mizchi/gamedesign/tree/main/experiments/blood/kagura) for [Kagura](https://github.com/mizchi/kagura).
